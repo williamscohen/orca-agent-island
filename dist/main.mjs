@@ -7,6 +7,35 @@ import { StringDecoder } from "node:string_decoder";
 
 // src/types.ts
 var MAX_HELPER_PATH_LENGTH = 1024;
+var MAX_AVATAR_KEY_CHARS = 128;
+var MAX_AVATAR_EMOJI_CHARS = 16;
+var MAX_AVATAR_DATA_URI_CHARS = 220 * 1024;
+var AVATAR_KEY_PATTERN = /^[A-Za-z0-9:._-]+$/;
+var AVATAR_BG_PATTERN = /^#[0-9a-fA-F]{6}$/;
+var AVATAR_DATA_URI_PATTERN = /^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/;
+var AVATAR_EMOJI_PATTERN = /^[^\u0000-\u001f\u007f]*$/;
+function isAvatarKey(value) {
+  return typeof value === "string" && value.length >= 1 && value.length <= MAX_AVATAR_KEY_CHARS && AVATAR_KEY_PATTERN.test(value);
+}
+function isAvatarBg(value) {
+  return typeof value === "string" && AVATAR_BG_PATTERN.test(value);
+}
+function isAvatarEmoji(value) {
+  return typeof value === "string" && value.length <= MAX_AVATAR_EMOJI_CHARS && AVATAR_EMOJI_PATTERN.test(value);
+}
+function isAvatarDataUri(value) {
+  return typeof value === "string" && value.length <= MAX_AVATAR_DATA_URI_CHARS && AVATAR_DATA_URI_PATTERN.test(value);
+}
+function isIslandPosition(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value;
+  const x = record.x;
+  const y = record.y;
+  return typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y) && x >= -1e5 && x <= 1e5 && y >= -1e5 && y <= 1e5;
+}
+var MIN_ISLAND_SCALE = 0.6;
+var DEFAULT_ISLAND_SCALE = 0.8;
+var MAX_ISLAND_SCALE = 1.3;
 var ISLAND_STATES = [
   "working",
   "blocked",
@@ -33,6 +62,7 @@ var MAX_SNAPSHOT_ITEMS = 200;
 var WORKER_TO_HELPER_TYPES = [
   "snapshot",
   "config",
+  "avatar",
   "theme",
   "shutdown"
 ];
@@ -112,6 +142,9 @@ function isIslandItem(value) {
   if (!isOptionalText(value.question, 4e3)) return false;
   if (!isOptionalText(value.botName, 256)) return false;
   if (value.itemNumber !== void 0 && !isFiniteNumber(value.itemNumber)) return false;
+  if (value.avatarKey !== void 0 && !isAvatarKey(value.avatarKey)) return false;
+  if (value.avatarBg !== void 0 && !isAvatarBg(value.avatarBg)) return false;
+  if (value.avatarEmoji !== void 0 && !isAvatarEmoji(value.avatarEmoji)) return false;
   return true;
 }
 function isIslandCounts(value) {
@@ -140,7 +173,13 @@ function parseWorkerToHelper(value) {
       if (!isNonNegativeInt(value.revision) || !isBoolean(value.visible)) return null;
       if (!isVisibilityMode(value.visibility) || !isDockEdge(value.dockEdge)) return null;
       if (!isBoolean(value.monitorBot) || value.locale !== "zh-CN") return null;
-      return {
+      if (value.position !== void 0 && value.position !== null && !isIslandPosition(value.position)) {
+        return null;
+      }
+      if (value.scale !== void 0 && !(typeof value.scale === "number" && Number.isFinite(value.scale) && value.scale >= MIN_ISLAND_SCALE && value.scale <= MAX_ISLAND_SCALE)) {
+        return null;
+      }
+      const message = {
         type: "config",
         revision: value.revision,
         visible: value.visible,
@@ -149,6 +188,15 @@ function parseWorkerToHelper(value) {
         monitorBot: value.monitorBot,
         locale: "zh-CN"
       };
+      if (value.position !== void 0) {
+        message.position = value.position === null ? null : { x: value.position.x, y: value.position.y };
+      }
+      if (value.scale !== void 0) message.scale = value.scale;
+      return message;
+    }
+    case "avatar": {
+      if (!isAvatarKey(value.key) || !isAvatarDataUri(value.dataUri)) return null;
+      return { type: "avatar", key: value.key, dataUri: value.dataUri };
     }
     case "theme": {
       if (value.mode !== "light" && value.mode !== "dark") return null;
@@ -482,6 +530,9 @@ function sanitizeSnapshotItem(item) {
   optionalText("sessionId", 512);
   optionalText("question", 4e3);
   optionalText("botName", 256);
+  if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey;
+  if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg;
+  if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji;
   for (const key of ["tokens", "messageCount", "finishedAt", "itemNumber"]) {
     const value = item[key];
     if (value !== void 0 && typeof value === "number" && Number.isFinite(value)) out[key] = value;
@@ -683,8 +734,8 @@ function str(value, max = 512) {
 function num(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
-function basename(path) {
-  const trimmed = path.replace(/[\\/]+$/, "");
+function basename(path2) {
+  const trimmed = path2.replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || trimmed;
 }
@@ -1254,8 +1305,8 @@ var OrcaCliError = class extends Error {
   }
   code;
 };
-function normalizePath(path) {
-  return path.replace(/\\/g, "/").toLowerCase();
+function normalizePath(path2) {
+  return path2.replace(/\\/g, "/").toLowerCase();
 }
 function bundledCliBesideApp(execPath, exists) {
   if (winPath.basename(execPath).toLowerCase() !== "orca.exe") return null;
@@ -1442,7 +1493,7 @@ function classifyExecError(error) {
   return new OrcaCliError("cli_failed", message);
 }
 function defaultExec(file, args, options) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     execFile(file, args, options, (error, stdout, stderr) => {
       if (error) {
         const failure = error;
@@ -1464,14 +1515,14 @@ function defaultExec(file, args, options) {
           );
           return;
         }
-        resolve({
+        resolve2({
           stdout: String(stdout ?? ""),
           stderr: String(stderr ?? ""),
           code: typeof failure.code === "number" ? failure.code : 1
         });
         return;
       }
-      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: 0 });
+      resolve2({ stdout: String(stdout ?? ""), stderr: String(stderr ?? ""), code: 0 });
     });
   });
 }
@@ -1644,6 +1695,416 @@ function createOrcaCli(options = {}) {
   return new OrcaCli(options);
 }
 
+// src/bot-avatar.ts
+import { createHash } from "node:crypto";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import * as path from "node:path";
+var MAX_BOT_FOLDERS = 64;
+var MAX_BOT_JSON_BYTES = 64 * 1024;
+var MAX_MASCOT_BYTES = 64 * 1024;
+var MAX_UPLOAD_BYTES = 160 * 1024;
+var DEFAULT_MASCOT_BG = "#b3dbf4";
+var MASCOT_ID_PATTERN = /^[A-Z][0-9]{1,2}$/;
+var PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+var CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+function errorCode(error) {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = error.code;
+    if (typeof code === "string") return code;
+  }
+  return "";
+}
+function isWithin(parent, child) {
+  const base = path.resolve(parent);
+  const target = path.resolve(child);
+  const rel = path.relative(base, target);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+function bytesEndWith(bytes, magic) {
+  if (bytes.length < magic.length) return false;
+  for (let i = 0; i < magic.length; i++) {
+    if (bytes[i] !== magic[i]) return false;
+  }
+  return true;
+}
+function hasWebpMagic(bytes) {
+  if (bytes.length < 12) return false;
+  return bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP";
+}
+function hasPngMagic(bytes) {
+  return bytesEndWith(bytes, PNG_MAGIC);
+}
+function assetDirForResources(resourcesDir) {
+  return path.join(resourcesDir, "app.asar.unpacked", "out", "renderer", "assets");
+}
+function resourcesDirFromCommand(command) {
+  const cleaned = command.trim().replace(/^"|"$/g, "");
+  if (!cleaned) return null;
+  const normalized = cleaned.replace(/\\/g, "/");
+  const resourceBin = normalized.match(/^(.*?\/resources)\/bin\/[^/]+$/i);
+  if (resourceBin) return resourceBin[1];
+  const appContents = normalized.match(/^(.*?\.app\/Contents)\/MacOS\/[^/]+$/i);
+  if (appContents) return `${appContents[1]}/Resources`;
+  const parent = path.dirname(cleaned);
+  const base = path.basename(parent).toLowerCase();
+  if (base === "resources") return parent;
+  if (base === "bin" && path.basename(path.dirname(parent)).toLowerCase() === "resources") {
+    return path.dirname(parent);
+  }
+  if (path.basename(cleaned).toLowerCase().replace(/\.exe$/, "") === "orca") {
+    return path.join(parent, "resources");
+  }
+  return null;
+}
+function resolveOrcaAssetsDirCandidates(options = {}) {
+  if (options.orcaAssetsDir !== void 0) {
+    const explicit = Array.isArray(options.orcaAssetsDir) ? options.orcaAssetsDir : [options.orcaAssetsDir];
+    return explicit.filter((entry) => typeof entry === "string" && entry.length > 0);
+  }
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const home = options.homeDir ?? (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) ?? homedir();
+  const candidates = [];
+  const seen = /* @__PURE__ */ new Set();
+  const add = (resourcesDir) => {
+    if (!resourcesDir) return;
+    const dir = path.normalize(assetDirForResources(resourcesDir));
+    const key = platform === "win32" ? dir.toLowerCase() : dir;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(dir);
+  };
+  const processResources = process.resourcesPath;
+  const resourcesPath = options.resourcesPath !== void 0 ? options.resourcesPath : processResources;
+  if (typeof resourcesPath === "string" && resourcesPath) add(resourcesPath);
+  const cliCommand = options.cliCommand ?? env.ORCA_CLI_COMMAND ?? null;
+  if (typeof cliCommand === "string" && cliCommand.trim()) {
+    add(resourcesDirFromCommand(cliCommand));
+  }
+  const execPath = options.execPath ?? process.execPath;
+  if (typeof execPath === "string" && execPath.trim()) {
+    add(resourcesDirFromCommand(execPath));
+  }
+  if (options.defaultInstallDirs !== false) {
+    if (platform === "win32") {
+      const localAppData = env.LOCALAPPDATA;
+      if (typeof localAppData === "string" && localAppData) {
+        add(path.join(localAppData, "Programs", "orca", "resources"));
+      }
+    } else if (platform === "darwin") {
+      add("/Applications/Orca.app/Contents/Resources");
+      add(path.join(home, "Applications", "Orca.app", "Contents", "Resources"));
+    }
+  }
+  return candidates;
+}
+function sanitizeEmoji(raw) {
+  const cleaned = raw.replace(CONTROL_CHARS, "").trim();
+  if (!cleaned) return void 0;
+  if (cleaned.length <= 16) return cleaned;
+  let end = 16;
+  const code = cleaned.charCodeAt(end - 1);
+  if (code >= 55296 && code <= 56319) end -= 1;
+  return cleaned.slice(0, end) || void 0;
+}
+function uploadKey(version, bytes) {
+  const digest = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  const safeVersion = version.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 64) || "v";
+  const raw = `upload:${safeVersion}:${digest}`;
+  if (isAvatarKey(raw)) return raw;
+  return `upload:${digest}`;
+}
+function botJsonShape(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value;
+  const id = typeof record.id === "string" ? record.id.trim() : "";
+  const name = typeof record.name === "string" ? record.name.trim() : "";
+  if (!id || !name) return null;
+  if (id.length > 512 || name.length > 256) return null;
+  return { id, name, avatar: record.avatar, avatarColor: record.avatarColor };
+}
+var BotAvatarStore = class {
+  options;
+  botsRoot;
+  log;
+  cache = /* @__PURE__ */ new Map();
+  lastSnapshot = {
+    byId: /* @__PURE__ */ new Map(),
+    byName: /* @__PURE__ */ new Map(),
+    dataUris: {}
+  };
+  constructor(options = {}) {
+    this.options = options;
+    const env = options.env ?? process.env;
+    const platform = options.platform ?? process.platform;
+    const home = options.homeDir ?? (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) ?? homedir();
+    this.botsRoot = options.botsRoot ?? path.join(home, ".orca", "bots");
+    this.log = options.log ?? (() => {
+    });
+  }
+  logBrief(message) {
+    try {
+      this.log(message);
+    } catch {
+    }
+  }
+  async readBoundedRegular(filePath, maxBytes, parentDir) {
+    if (!isWithin(parentDir, filePath)) return null;
+    try {
+      const info = await lstat(filePath);
+      if (!info.isFile() || info.isSymbolicLink()) return null;
+      if (info.size > maxBytes) return null;
+      const bytes = await readFile(filePath);
+      if (bytes.length > maxBytes) return null;
+      return bytes;
+    } catch {
+      return null;
+    }
+  }
+  async findMascotFile(id) {
+    const candidates = resolveOrcaAssetsDirCandidates(this.options);
+    const pattern = new RegExp(`^${id}-[A-Za-z0-9_-]+\\.webp$`);
+    for (const assetsDir of candidates) {
+      let entries;
+      try {
+        entries = (await readdir(assetsDir)).sort();
+      } catch {
+        continue;
+      }
+      for (const name of entries) {
+        if (!pattern.test(name)) continue;
+        if (name.includes("-rim-") || name.includes("-cut-")) continue;
+        const filePath = path.join(assetsDir, name);
+        if (!isWithin(assetsDir, filePath)) continue;
+        try {
+          const info = await lstat(filePath);
+          if (!info.isFile() || info.isSymbolicLink()) continue;
+          if (info.size > MAX_MASCOT_BYTES) {
+            this.logBrief("Bot 吉祥物头像文件过大，已忽略");
+            continue;
+          }
+          return { filePath, sig: `${info.mtimeMs}:${info.size}` };
+        } catch {
+          continue;
+        }
+      }
+    }
+    return null;
+  }
+  async resolveRecord(folder, dir, id, name, avatar, avatarColor) {
+    const avatarString = typeof avatar === "string" ? avatar : "";
+    if (avatarString.startsWith("mascot:")) {
+      const mascotId = avatarString.slice("mascot:".length);
+      if (!MASCOT_ID_PATTERN.test(mascotId)) return { record: null, assetPath: null, assetSig: null };
+      const found = await this.findMascotFile(mascotId);
+      if (!found) return { record: null, assetPath: null, assetSig: null };
+      const bytes = await this.readBoundedRegular(found.filePath, MAX_MASCOT_BYTES, path.dirname(found.filePath));
+      if (!bytes) return { record: null, assetPath: null, assetSig: null };
+      if (!hasWebpMagic(bytes)) {
+        this.logBrief("Bot 吉祥物头像格式无效，已忽略");
+        return { record: null, assetPath: found.filePath, assetSig: found.sig };
+      }
+      const bg = isAvatarBg(avatarColor) ? avatarColor : DEFAULT_MASCOT_BG;
+      const key = `mascot:${mascotId}`;
+      return {
+        record: {
+          id,
+          name,
+          folder,
+          avatarKey: key,
+          avatarBg: bg,
+          dataUri: `data:image/webp;base64,${bytes.toString("base64")}`
+        },
+        assetPath: found.filePath,
+        assetSig: found.sig
+      };
+    }
+    if (avatarString.startsWith("upload:")) {
+      const version = avatarString.slice("upload:".length);
+      const uploadPath = path.join(dir, "avatar.png");
+      if (!isWithin(dir, uploadPath)) return { record: null, assetPath: null, assetSig: null };
+      let info;
+      try {
+        info = await lstat(uploadPath);
+      } catch {
+        return { record: null, assetPath: null, assetSig: null };
+      }
+      if (!info.isFile() || info.isSymbolicLink()) {
+        return { record: null, assetPath: null, assetSig: null };
+      }
+      if (info.size > MAX_UPLOAD_BYTES) {
+        this.logBrief("Bot 上传头像文件过大，已忽略");
+        return { record: null, assetPath: null, assetSig: null };
+      }
+      const bytes = await readFile(uploadPath);
+      if (bytes.length > MAX_UPLOAD_BYTES) {
+        this.logBrief("Bot 上传头像文件过大，已忽略");
+        return { record: null, assetPath: null, assetSig: null };
+      }
+      if (!hasPngMagic(bytes)) {
+        this.logBrief("Bot 上传头像格式无效，已忽略");
+        return { record: null, assetPath: uploadPath, assetSig: `${info.mtimeMs}:${info.size}` };
+      }
+      const key = uploadKey(version, bytes);
+      return {
+        record: {
+          id,
+          name,
+          folder,
+          avatarKey: key,
+          dataUri: `data:image/png;base64,${bytes.toString("base64")}`
+        },
+        assetPath: uploadPath,
+        assetSig: `${info.mtimeMs}:${info.size}`
+      };
+    }
+    const lower = avatarString.toLowerCase();
+    if (lower.startsWith("http:") || lower.startsWith("https:") || lower.startsWith("data:")) {
+      return { record: null, assetPath: null, assetSig: null };
+    }
+    const emoji = sanitizeEmoji(avatarString);
+    if (!emoji) return { record: null, assetPath: null, assetSig: null };
+    return {
+      record: { id, name, folder, avatarEmoji: emoji },
+      assetPath: null,
+      assetSig: null
+    };
+  }
+  async cachedAssetUnchanged(entry) {
+    if (!entry.assetPath) return true;
+    try {
+      const info = await lstat(entry.assetPath);
+      if (!info.isFile() || info.isSymbolicLink()) return false;
+      return `${info.mtimeMs}:${info.size}` === entry.assetSig;
+    } catch {
+      return false;
+    }
+  }
+  /** Rescans the bots root, reusing unchanged entries, and returns a lookup view. */
+  async refresh() {
+    let names;
+    try {
+      const info = await lstat(this.botsRoot);
+      if (!info.isDirectory() || info.isSymbolicLink()) {
+        this.lastSnapshot = { byId: /* @__PURE__ */ new Map(), byName: /* @__PURE__ */ new Map(), dataUris: {} };
+        this.cache.clear();
+        return this.lastSnapshot;
+      }
+      names = (await readdir(this.botsRoot)).sort().slice(0, MAX_BOT_FOLDERS);
+    } catch (error) {
+      if (errorCode(error) !== "ENOENT") {
+        this.logBrief("无法读取 Bot 头像目录，已忽略");
+      }
+      this.lastSnapshot = { byId: /* @__PURE__ */ new Map(), byName: /* @__PURE__ */ new Map(), dataUris: {} };
+      this.cache.clear();
+      return this.lastSnapshot;
+    }
+    const nextCache = /* @__PURE__ */ new Map();
+    const byId = /* @__PURE__ */ new Map();
+    const byName = /* @__PURE__ */ new Map();
+    const dataUris = {};
+    for (const folder of names) {
+      if (!folder || folder === "." || folder === "..") continue;
+      const dir = path.join(this.botsRoot, folder);
+      if (!isWithin(this.botsRoot, dir)) continue;
+      try {
+        const dirInfo = await lstat(dir);
+        if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) continue;
+      } catch {
+        continue;
+      }
+      const jsonPath = path.join(dir, "bot.json");
+      if (!isWithin(dir, jsonPath)) continue;
+      let jsonInfo;
+      try {
+        jsonInfo = await lstat(jsonPath);
+      } catch {
+        continue;
+      }
+      if (!jsonInfo.isFile() || jsonInfo.isSymbolicLink()) continue;
+      if (jsonInfo.size > MAX_BOT_JSON_BYTES) {
+        this.logBrief("Bot 配置文件过大，已忽略");
+        continue;
+      }
+      const botSig = `${jsonInfo.mtimeMs}:${jsonInfo.size}`;
+      const prior = this.cache.get(folder);
+      const hasResolvableAsset = prior !== void 0 && (prior.record !== null || prior.assetPath !== null);
+      if (prior && prior.botSig === botSig && hasResolvableAsset && await this.cachedAssetUnchanged(prior)) {
+        nextCache.set(folder, prior);
+        if (prior.record) {
+          if (!byId.has(prior.record.id)) byId.set(prior.record.id, prior.record);
+          if (!byName.has(prior.record.name)) byName.set(prior.record.name, prior.record);
+          if (prior.record.avatarKey && prior.record.dataUri) {
+            dataUris[prior.record.avatarKey] = prior.record.dataUri;
+          }
+        }
+        continue;
+      }
+      let parsed;
+      try {
+        const bytes = await this.readBoundedRegular(jsonPath, MAX_BOT_JSON_BYTES, dir);
+        if (!bytes) {
+          this.logBrief("Bot 配置文件无法读取，已忽略");
+          continue;
+        }
+        parsed = JSON.parse(bytes.toString("utf8").replace(/^\ufeff/, ""));
+      } catch {
+        this.logBrief("Bot 配置文件格式无效，已忽略");
+        continue;
+      }
+      const shape = botJsonShape(parsed);
+      if (!shape) {
+        this.logBrief("Bot 配置文件字段无效，已忽略");
+        continue;
+      }
+      const resolved = await this.resolveRecord(
+        folder,
+        dir,
+        shape.id,
+        shape.name,
+        shape.avatar,
+        shape.avatarColor
+      );
+      const entry = {
+        botSig,
+        record: resolved.record,
+        assetPath: resolved.assetPath,
+        assetSig: resolved.assetSig
+      };
+      nextCache.set(folder, entry);
+      if (entry.record) {
+        if (!byId.has(entry.record.id)) byId.set(entry.record.id, entry.record);
+        if (!byName.has(entry.record.name)) byName.set(entry.record.name, entry.record);
+        if (entry.record.avatarKey && entry.record.dataUri) {
+          dataUris[entry.record.avatarKey] = entry.record.dataUri;
+        }
+      }
+    }
+    this.cache = nextCache;
+    this.lastSnapshot = { byId, byName, dataUris };
+    return this.lastSnapshot;
+  }
+  /** Returns the last snapshot without touching the filesystem. */
+  getSnapshot() {
+    return this.lastSnapshot;
+  }
+};
+function applyBotAvatarFields(item, record) {
+  if (!record) return item;
+  const next = { ...item };
+  if (isAvatarKey(record.avatarKey)) {
+    next.avatarKey = record.avatarKey;
+    if (typeof record.avatarBg === "string" && AVATAR_BG_PATTERN.test(record.avatarBg) && record.avatarKey.startsWith("mascot:")) {
+      next.avatarBg = record.avatarBg;
+    }
+  }
+  if (typeof record.avatarEmoji === "string" && record.avatarEmoji.length <= 16) {
+    next.avatarEmoji = record.avatarEmoji.replace(CONTROL_CHARS, "");
+  }
+  return next;
+}
+
 // src/bot-tracker.ts
 var DEFAULT_BOT_POLL_INTERVAL_MS = 15e3;
 var DEFAULT_BOT_THROTTLED_INTERVAL_MS = 6e4;
@@ -1690,6 +2151,8 @@ function itemTarget(botName, item, homeChatId) {
 }
 var BotTracker = class {
   cli;
+  avatars;
+  avatarSnapshot = null;
   now;
   log;
   onChange;
@@ -1718,6 +2181,7 @@ var BotTracker = class {
   pollErrorCount = 0;
   constructor(options) {
     this.cli = options.cli;
+    this.avatars = options.avatars;
     this.now = options.now ?? (() => Date.now());
     this.log = options.log ?? (() => {
     });
@@ -1774,6 +2238,7 @@ var BotTracker = class {
         this.timer = null;
       }
       this.entries = [];
+      this.avatarSnapshot = null;
       this.previousNeedsYou.clear();
       this.hasPolled = false;
       this.lastError = null;
@@ -1861,6 +2326,15 @@ var BotTracker = class {
       this.emitChange("poll-error");
       return;
     }
+    if (this.avatars) {
+      try {
+        this.avatarSnapshot = await this.avatars.refresh();
+      } catch {
+        this.log("Bot 头像刷新失败，已忽略");
+      }
+    } else {
+      this.avatarSnapshot = null;
+    }
     const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots);
     const next = [];
     const errors = [];
@@ -1937,7 +2411,7 @@ var BotTracker = class {
     );
     const target = itemTarget(bot.name, item, homeChat?.id ?? null);
     const question = clipText(item.question ?? item.description ?? "", 400);
-    const view = {
+    const baseView = {
       id: `bot:item:${bot.name}:${item.number}`,
       kind: "bot",
       source: "bot_item",
@@ -1954,12 +2428,13 @@ var BotTracker = class {
       botName: bot.name,
       itemNumber: item.number
     };
+    const view = applyBotAvatarFields(baseView, this.avatarFor(bot));
     const fingerprint = `${state}|${item.updatedAt}|${question}|${item.rawStatus}`;
     return { item: view, fingerprint };
   }
   buildChatEntry(bot, chat, now) {
     const title = clipText(chat.title || "未命名 Bot 会话", 200);
-    const view = {
+    const baseView = {
       id: `bot:chat:${bot.name}:${chat.id}`,
       kind: "bot",
       source: "bot_chat",
@@ -1974,7 +2449,19 @@ var BotTracker = class {
       target: { type: "bot_chat", bot: bot.name, chatId: chat.id },
       botName: bot.name
     };
+    const view = applyBotAvatarFields(baseView, this.avatarFor(bot));
     return { item: view, fingerprint: `working|${chat.lastActivityAt ?? 0}` };
+  }
+  avatarFor(bot) {
+    if (!this.avatarSnapshot) return void 0;
+    return this.avatarSnapshot.byId.get(bot.id) ?? this.avatarSnapshot.byName.get(bot.name);
+  }
+  /** Validated raster avatar data URIs from the latest Bot poll (key -> URI). */
+  getAvatarDataUris() {
+    const source = this.avatarSnapshot?.dataUris ?? {};
+    const out = {};
+    for (const [key, uri] of Object.entries(source)) out[key] = uri;
+    return out;
   }
   getEntries() {
     const now = this.now();
@@ -2007,7 +2494,9 @@ var BotTracker = class {
   }
 };
 function entriesSignature(entries) {
-  return entries.map(({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ""}|${item.updatedAt}|${item.target?.type ?? ""}|${item.target && "chatId" in item.target ? item.target.chatId : ""}`).join("\n");
+  return entries.map(
+    ({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ""}|${item.updatedAt}|${item.target?.type ?? ""}|${item.target && "chatId" in item.target ? item.target.chatId : ""}|${item.avatarKey ?? ""}|${item.avatarBg ?? ""}|${item.avatarEmoji ?? ""}`
+  ).join("\n");
 }
 function describeError2(error) {
   if (error instanceof OrcaCliError) return clipText(`${error.code}: ${error.message}`, 300);
@@ -2020,10 +2509,10 @@ function describeError2(error) {
 
 // src/helper-manager.ts
 import { spawn as nodeSpawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash as createHash2, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { access, chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { access, chmod, mkdir, readFile as readFile2, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { join as join2 } from "node:path";
 
 // src/helper-manifest.ts
 import { posix, win32 } from "node:path";
@@ -2081,14 +2570,14 @@ function helperCacheDir(platform, version = HELPER_VERSION, options = {}) {
   const platformName = platform.startsWith("win32") ? "win32" : "darwin";
   const root = helperDataRoot({ ...options, platform: platformName });
   if (!root) return null;
-  const join2 = platformName === "win32" && !root.startsWith("/") ? win32.join : posix.join;
-  return join2(root, version);
+  const join3 = platformName === "win32" && !root.startsWith("/") ? win32.join : posix.join;
+  return join3(root, version);
 }
 function helperCachePath(platform, version = HELPER_VERSION, options = {}) {
   const dir = helperCacheDir(platform, version, options);
   if (!dir) return null;
-  const join2 = platform.startsWith("win32") && !dir.startsWith("/") ? win32.join : posix.join;
-  return join2(dir, helperAssetName(platform));
+  const join3 = platform.startsWith("win32") && !dir.startsWith("/") ? win32.join : posix.join;
+  return join3(dir, helperAssetName(platform));
 }
 
 // src/helper-errors.ts
@@ -2350,7 +2839,7 @@ function abortError() {
 }
 function abortable(promise, signal) {
   if (signal.aborted) return Promise.reject(abortError());
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     const onAbort = () => {
       cleanup();
       reject(abortError());
@@ -2362,7 +2851,7 @@ function abortable(promise, signal) {
     promise.then(
       (value) => {
         cleanup();
-        resolve(value);
+        resolve2(value);
       },
       (error) => {
         cleanup();
@@ -2378,10 +2867,10 @@ function redirectOrigin(url) {
   return `${url.protocol}//${url.host}`;
 }
 function sha256Hex(data) {
-  return createHash("sha256").update(data).digest("hex");
+  return createHash2("sha256").update(data).digest("hex");
 }
-function trimSlash(path) {
-  return path.replace(/[\\/]+$/, "");
+function trimSlash(path2) {
+  return path2.replace(/[\\/]+$/, "");
 }
 function isNodeWindows(platform) {
   return platform === "win32";
@@ -2458,6 +2947,10 @@ var HelperManager = class {
   configRevision = 0;
   theme = null;
   snapshot = null;
+  /** Desired raster avatars (key -> validated data URI). */
+  avatars = /* @__PURE__ */ new Map();
+  /** Avatars already written to the current helper process (cleared on restart). */
+  sentAvatars = /* @__PURE__ */ new Map();
   stopRequested = false;
   constructor(options = {}) {
     this.platform = options.platform !== void 0 ? options.platform : detectPlatform(options.nodePlatform ?? process.platform, options.arch ?? process.arch);
@@ -2640,7 +3133,7 @@ var HelperManager = class {
     }
     let actual = "";
     try {
-      actual = this.hashBytes(await readFile(cachePath));
+      actual = this.hashBytes(await readFile2(cachePath));
     } catch (error) {
       actual = "";
       this.log(`读取缓存 Helper 失败：${describeError3(error)}`);
@@ -2670,8 +3163,8 @@ var HelperManager = class {
     return this.getStatus();
   }
   /** Updates the custom binary path (empty clears it) without starting. */
-  setCustomPath(path) {
-    this.customPath = (path ?? "").trim();
+  setCustomPath(path2) {
+    this.customPath = (path2 ?? "").trim();
   }
   cachePath() {
     if (!this.platform) return null;
@@ -2680,26 +3173,26 @@ var HelperManager = class {
       homeDir: this.homeDir
     });
   }
-  async pathIsFile(path) {
+  async pathIsFile(path2) {
     try {
-      const info = await stat(path);
+      const info = await stat(path2);
       return info.isFile();
     } catch {
       return false;
     }
   }
-  async checkCustomExecutable(path) {
-    if (this.checkExecutable) return this.checkExecutable(path);
+  async checkCustomExecutable(path2) {
+    if (this.checkExecutable) return this.checkExecutable(path2);
     let info;
     try {
-      info = await stat(path);
+      info = await stat(path2);
     } catch {
       return false;
     }
     if (!info.isFile()) return false;
     if (isNodeWindows(this.nodePlatform)) return true;
     try {
-      await access(path, fsConstants.X_OK);
+      await access(path2, fsConstants.X_OK);
       return true;
     } catch {
       return false;
@@ -2760,7 +3253,7 @@ var HelperManager = class {
     const dir = trimSlash(cachePath.slice(0, -helperAssetName(this.platform).length));
     const asset = helperAssetName(this.platform);
     const url = helperDownloadUrl(this.version, this.platform, this.repo);
-    const tempPath = join(dir, `${asset}.part-${randomBytes(6).toString("hex")}`);
+    const tempPath = join2(dir, `${asset}.part-${randomBytes(6).toString("hex")}`);
     this.lastError = null;
     this.phase = "downloading";
     this.emitChange("downloading");
@@ -2794,7 +3287,7 @@ var HelperManager = class {
       }
       this.phase = "verifying";
       this.emitChange("verifying");
-      const onDisk = await readFile(tempPath);
+      const onDisk = await readFile2(tempPath);
       const actual = this.hashBytes(onDisk);
       if (actual.toLowerCase() !== digest) {
         await unlink(tempPath).catch(() => {
@@ -3072,7 +3565,7 @@ actual   ${actual}` }
       const digest = this.manifestDigest;
       let actual = "";
       try {
-        actual = this.hashBytes(await readFile(binaryPath));
+        actual = this.hashBytes(await readFile2(binaryPath));
       } catch (error) {
         actual = "";
         this.log(`启动前读取缓存 Helper 失败：${describeError3(error)}`);
@@ -3146,6 +3639,7 @@ actual   ${actual}` }
       settleReady: null
     };
     this.active = proc;
+    this.sentAvatars.clear();
     this.pid = typeof child.pid === "number" ? child.pid : null;
     child.stdout?.on("data", (chunk) => {
       proc.decoder.push(typeof chunk === "string" ? chunk : new Uint8Array(chunk));
@@ -3173,11 +3667,11 @@ actual   ${actual}` }
     } catch {
     }
     proc.readyTimer = setTimeout(() => this.onReadyTimeout(proc), this.readyTimeoutMs);
-    await new Promise((resolve) => {
+    await new Promise((resolve2) => {
       if (proc.exited || proc.ready) {
-        resolve();
+        resolve2();
       } else {
-        proc.settleReady = resolve;
+        proc.settleReady = resolve2;
       }
     });
     return this.getStatus();
@@ -3248,19 +3742,19 @@ actual   ${actual}` }
   }
   waitForExit(proc, ms) {
     if (proc.exited) return Promise.resolve(true);
-    return new Promise((resolve) => {
+    return new Promise((resolve2) => {
       let settled = false;
       const timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          resolve(false);
+          resolve2(false);
         }
       }, Math.max(0, ms));
       proc.exitWaiters.push(() => {
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          resolve(true);
+          resolve2(true);
         }
       });
     });
@@ -3485,14 +3979,27 @@ actual   ${actual}` }
       monitorBot: input.monitorBot,
       locale: "zh-CN"
     };
+    if (input.position !== void 0) next.position = input.position;
+    if (input.scale !== void 0) next.scale = input.scale;
     const previous = this.config;
-    if (previous && previous.visible === next.visible && previous.visibility === next.visibility && previous.dockEdge === next.dockEdge && previous.monitorBot === next.monitorBot) {
+    if (previous && configsEqual(previous, next)) {
       return;
     }
     this.configRevision = next.revision;
     this.config = next;
     const proc = this.active;
     if (proc?.ready) this.writeMessage(proc, next);
+  }
+  /** Updates the desired avatar set; each unique key/URI is sent once per helper process. */
+  setAvatars(avatars) {
+    const next = /* @__PURE__ */ new Map();
+    for (const [key, dataUri] of Object.entries(avatars)) {
+      if (!isAvatarKey(key) || !isAvatarDataUri(dataUri)) continue;
+      next.set(key, dataUri);
+    }
+    this.avatars = next;
+    const proc = this.active;
+    if (proc?.ready) this.flushAvatars(proc);
   }
   setTheme(mode) {
     if (this.theme?.mode === mode) return;
@@ -3510,6 +4017,14 @@ actual   ${actual}` }
     if (this.config) this.writeMessage(proc, this.config);
     if (this.theme) this.writeMessage(proc, this.theme);
     if (this.snapshot) this.writeMessage(proc, this.snapshot);
+    this.flushAvatars(proc);
+  }
+  flushAvatars(proc) {
+    for (const [key, dataUri] of this.avatars) {
+      if (this.sentAvatars.get(key) === dataUri) continue;
+      const message = { type: "avatar", key, dataUri };
+      if (this.writeMessage(proc, message)) this.sentAvatars.set(key, dataUri);
+    }
   }
   writeMessage(proc, message) {
     if (proc.exited || this.active !== proc) return false;
@@ -3543,6 +4058,16 @@ actual   ${actual}` }
     return PROTOCOL_VERSION;
   }
 };
+function samePosition(a, b) {
+  const ax = a?.x ?? null;
+  const ay = a?.y ?? null;
+  const bx = b?.x ?? null;
+  const by = b?.y ?? null;
+  return ax === bx && ay === by;
+}
+function configsEqual(a, b) {
+  return a.visible === b.visible && a.visibility === b.visibility && a.dockEdge === b.dockEdge && a.monitorBot === b.monitorBot && (a.locale ?? "zh-CN") === (b.locale ?? "zh-CN") && samePosition(a.position, b.position) && a.scale === b.scale;
+}
 
 // src/jump.ts
 function isJumpTarget2(value) {
@@ -3727,7 +4252,8 @@ var PANEL_REQUEST_NAMES = [
   "island.settings.update",
   "island.theme.sync",
   "island.helper.download",
-  "island.helper.restart"
+  "island.helper.restart",
+  "island.position.reset"
 ];
 var PANEL_STATE_EVENT = "island.state";
 
@@ -3737,20 +4263,28 @@ var SETTING_KEYS = [
   "dockEdge",
   "enableBotMonitor",
   "enableNotifications",
-  "helperBinaryPath"
+  "helperBinaryPath",
+  "islandScale"
 ];
 var DEFAULT_SETTINGS = {
   visibility: "when-minimized",
   dockEdge: "right",
   enableBotMonitor: true,
   enableNotifications: true,
-  helperBinaryPath: ""
+  helperBinaryPath: "",
+  islandScale: DEFAULT_ISLAND_SCALE
 };
 function isVisibilityMode2(value) {
   return typeof value === "string" && VISIBILITY_MODES.includes(value);
 }
 function isDockEdge2(value) {
   return typeof value === "string" && DOCK_EDGES.includes(value);
+}
+function roundIslandScale(value) {
+  return Number.isFinite(value) ? Math.round(value * 100) / 100 : DEFAULT_ISLAND_SCALE;
+}
+function isIslandScale(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= MIN_ISLAND_SCALE && value <= MAX_ISLAND_SCALE;
 }
 function normalizeHelperPath(value) {
   if (typeof value !== "string") return "";
@@ -3764,7 +4298,8 @@ function parseSettings(raw) {
     dockEdge: isDockEdge2(record.dockEdge) ? record.dockEdge : DEFAULT_SETTINGS.dockEdge,
     enableBotMonitor: typeof record.enableBotMonitor === "boolean" ? record.enableBotMonitor : DEFAULT_SETTINGS.enableBotMonitor,
     enableNotifications: typeof record.enableNotifications === "boolean" ? record.enableNotifications : DEFAULT_SETTINGS.enableNotifications,
-    helperBinaryPath: normalizeHelperPath(record.helperBinaryPath)
+    helperBinaryPath: normalizeHelperPath(record.helperBinaryPath),
+    islandScale: isIslandScale(record.islandScale) ? roundIslandScale(record.islandScale) : DEFAULT_SETTINGS.islandScale
   };
 }
 function validateSettingsPatch(input) {
@@ -3815,6 +4350,13 @@ function validateSettingsPatch(input) {
         count++;
         break;
       }
+      case "islandScale":
+        if (!isIslandScale(value)) {
+          return { ok: false, error: "悬浮岛大小必须在 0.6 到 1.3 之间。" };
+        }
+        patch.islandScale = roundIslandScale(value);
+        count++;
+        break;
     }
   }
   if (count === 0) return { ok: false, error: "没有需要更新的设置项。" };
@@ -3826,7 +4368,8 @@ function applySettingsPatch(current, patch) {
     dockEdge: patch.dockEdge ?? current.dockEdge,
     enableBotMonitor: patch.enableBotMonitor ?? current.enableBotMonitor,
     enableNotifications: patch.enableNotifications ?? current.enableNotifications,
-    helperBinaryPath: patch.helperBinaryPath !== void 0 ? normalizeHelperPath(patch.helperBinaryPath) : current.helperBinaryPath
+    helperBinaryPath: patch.helperBinaryPath !== void 0 ? normalizeHelperPath(patch.helperBinaryPath) : current.helperBinaryPath,
+    islandScale: patch.islandScale !== void 0 && isIslandScale(patch.islandScale) ? roundIslandScale(patch.islandScale) : current.islandScale
   };
 }
 
@@ -3836,6 +4379,7 @@ var PANEL_ID = "console";
 var VISIBLE_STORAGE_KEY = "islandVisible";
 var HELPER_ENABLED_STORAGE_KEY = "helperEnabled";
 var THEME_STORAGE_KEY = "islandTheme";
+var POSITION_STORAGE_KEY = "islandPosition";
 var NOTIFY_COOLDOWN_MS = 1200;
 function describeError4(error) {
   if (error instanceof Error) return error.message;
@@ -3848,6 +4392,22 @@ function describeError4(error) {
 }
 function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function finiteClamped(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.max(-1e5, Math.min(1e5, value));
+}
+function sanitizeStoredPosition(value) {
+  if (value === null || value === void 0) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value;
+  const x = finiteClamped(record.x);
+  const y = finiteClamped(record.y);
+  if (x === null || y === null) return null;
+  return { x, y };
+}
+function samePosition2(a, b) {
+  return a?.x === b?.x && a?.y === b?.y;
 }
 function toSnapshotItem(item) {
   const out = {
@@ -3873,6 +4433,9 @@ function toSnapshotItem(item) {
   if (item.question !== void 0) out.question = clipText(item.question, 3990);
   if (item.botName !== void 0) out.botName = clipText(item.botName, 250);
   if (item.itemNumber !== void 0) out.itemNumber = item.itemNumber;
+  if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey;
+  if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg;
+  if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji;
   const target = sanitizeJumpTarget(item.target);
   if (target) out.target = target;
   return out;
@@ -3906,7 +4469,9 @@ var AgentIslandRuntime = class {
   helper;
   cli;
   disposables = [];
+  botAvatars;
   settings = { ...DEFAULT_SETTINGS };
+  customPosition = null;
   islandVisible = true;
   helperEnabled = false;
   theme = "dark";
@@ -3960,6 +4525,12 @@ var AgentIslandRuntime = class {
       log,
       onChange: (reason) => this.pushState(`agent:${reason}`)
     });
+    this.botAvatars = overrides.avatarResolver ?? new BotAvatarStore({
+      ...overrides.homeDir !== void 0 ? { homeDir: overrides.homeDir } : {},
+      ...overrides.env ? { env: overrides.env } : {},
+      ...overrides.nodePlatform ? { platform: overrides.nodePlatform } : {},
+      log: (message) => log(message)
+    });
     const cliBridge = {
       listBots: () => this.getCli().listBots(),
       listItems: (bot, options) => this.getCli().listItems(bot, options),
@@ -3967,6 +4538,7 @@ var AgentIslandRuntime = class {
     };
     this.botTracker = new BotTracker({
       cli: cliBridge,
+      avatars: this.botAvatars,
       now: this.now,
       log,
       onChange: (reason) => this.pushState(`bot:${reason}`),
@@ -4099,6 +4671,19 @@ var AgentIslandRuntime = class {
     } catch (error) {
       this.log(`读取 islandTheme 失败：${describeError4(error)}`);
     }
+    try {
+      const position = await this.orca.storage.get(POSITION_STORAGE_KEY);
+      this.customPosition = sanitizeStoredPosition(position);
+    } catch (error) {
+      this.log(`读取 islandPosition 失败：${describeError4(error)}`);
+    }
+  }
+  async persistPosition(position) {
+    try {
+      await this.orca.storage.set(POSITION_STORAGE_KEY, position);
+    } catch (error) {
+      this.log(`写入 ${POSITION_STORAGE_KEY} 失败：${describeError4(error)}`);
+    }
   }
   async persistTheme(mode) {
     try {
@@ -4140,6 +4725,10 @@ var AgentIslandRuntime = class {
     this.botTracker.setEnabled(next.enableBotMonitor);
     this.helper.setCustomPath(next.helperBinaryPath);
     this.updateBotAdaptive();
+    if (!initial && previous.dockEdge !== next.dockEdge) {
+      this.customPosition = null;
+      void this.persistPosition(null);
+    }
     if (!initial && previous.helperBinaryPath !== next.helperBinaryPath) {
       void this.handleCustomPathChanged().catch(
         (error) => this.log(`应用 Helper 路径失败：${describeError4(error)}`)
@@ -4200,10 +4789,18 @@ var AgentIslandRuntime = class {
         break;
       }
       case "dock_moved": {
-        if (this.settings.dockEdge === message.edge) break;
-        this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge });
-        void this.writeSetting("dockEdge", message.edge).catch(() => {
-        });
+        const edgeChanged = this.settings.dockEdge !== message.edge;
+        const hasCoords = typeof message.x === "number" && Number.isFinite(message.x) && typeof message.y === "number" && Number.isFinite(message.y);
+        const nextPosition = hasCoords ? sanitizeStoredPosition({ x: message.x, y: message.y }) : null;
+        const positionChanged = !samePosition2(this.customPosition, nextPosition);
+        if (!edgeChanged && !positionChanged) break;
+        if (edgeChanged) {
+          this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge });
+          void this.writeSetting("dockEdge", message.edge).catch(() => {
+          });
+        }
+        this.customPosition = nextPosition;
+        void this.persistPosition(nextPosition);
         this.pushState("dock-moved");
         break;
       }
@@ -4379,7 +4976,9 @@ var AgentIslandRuntime = class {
       degradedReason,
       protocolVersion: PROTOCOL_VERSION,
       platform: helper.platform,
-      helperVersion: helper.version
+      helperVersion: helper.version,
+      customPosition: this.customPosition ? { ...this.customPosition } : null,
+      avatars: this.botTracker.getAvatarDataUris()
     };
   }
   /** Sends the latest snapshot/config/theme to the helper, updates the status
@@ -4401,10 +5000,13 @@ var AgentIslandRuntime = class {
         visible: this.islandVisible,
         visibility: this.settings.visibility,
         dockEdge: this.settings.dockEdge,
-        monitorBot: this.settings.enableBotMonitor
+        monitorBot: this.settings.enableBotMonitor,
+        position: this.customPosition ? { ...this.customPosition } : null,
+        scale: this.settings.islandScale
       });
       this.helper.setTheme(this.theme);
       this.helper.setSnapshot(snapshot);
+      this.helper.setAvatars(state.avatars ?? {});
       void this.updateStatusBar(state).catch(
         (error) => this.log(`statusBar.update 失败：${describeError4(error)}`)
       );
@@ -4452,7 +5054,8 @@ var AgentIslandRuntime = class {
       "island.settings.update": (input) => this.handleSettingsUpdateRequest(input),
       "island.theme.sync": (input) => this.handleThemeSyncRequest(input),
       "island.helper.download": () => this.handleHelperDownloadRequest(),
-      "island.helper.restart": () => this.handleHelperRestartRequest()
+      "island.helper.restart": () => this.handleHelperRestartRequest(),
+      "island.position.reset": () => this.handlePositionResetRequest()
     };
     for (const name of PANEL_REQUEST_NAMES) {
       try {
@@ -4601,6 +5204,12 @@ var AgentIslandRuntime = class {
   }
   async handleHelperRestartRequest() {
     return this.restartHelper();
+  }
+  async handlePositionResetRequest() {
+    this.customPosition = null;
+    await this.persistPosition(null);
+    this.pushState("position-reset");
+    return { ok: true, state: this.getState() };
   }
   // -------------------------------------------------------------------------
   // Actions
@@ -4806,6 +5415,7 @@ export {
   AgentIslandRuntime,
   HELPER_ENABLED_STORAGE_KEY,
   PANEL_ID,
+  POSITION_STORAGE_KEY,
   STATUS_BAR_ID,
   THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
@@ -4813,6 +5423,7 @@ export {
   deactivate,
   activate as default,
   normalizeHelperPath,
+  sanitizeStoredPosition,
   setRuntimeOverrides,
   toSnapshotItem
 };

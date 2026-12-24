@@ -489,4 +489,52 @@ describe('AgentTracker events', () => {
     expect(transition.entry.id).toBe('agent:pane:')
     expect(tracker.getEntries().length).toBe(before + 1)
   })
+
+  it('retains the workspace path internally only and never exposes it in views', async () => {
+    const { tracker } = await setup()
+    const id = 'agent:ws-1:t1'
+    expect(tracker.getEntryWorkspacePath(id)).toBe('/work/repo-a')
+    expect(tracker.getEntryPaneKey(id)).toBeUndefined()
+    // Pane key is retained internally after an event aliases the entry.
+    tracker.handleAgentEvent(payload({ paneKey: 'pane-t1', state: 'working', receivedAt: T0 + 5 }))
+    expect(tracker.getEntryPaneKey(id)).toBe('pane-t1')
+    const entry = tracker.getEntries().find((row) => row.id === id)
+    expect(entry).toBeDefined()
+    expect('workspacePath' in (entry as object)).toBe(false)
+    expect('paneKey' in (entry as object)).toBe(false)
+    expect(JSON.stringify(tracker.getEntries())).not.toContain('/work/repo-a')
+    expect(JSON.stringify(entry)).not.toContain('pane-t1')
+    expect(JSON.stringify(tracker.getWorkspaces())).not.toContain('workspacePath')
+    expect(tracker.getEntryWorkspacePath('missing')).toBeUndefined()
+    expect(tracker.getEntryPaneKey('missing')).toBeUndefined()
+  })
+
+  it('fills a workspace target for pane-only entries without a terminalId', async () => {
+    const { tracker } = await setup()
+    const paneKey = 'structured-agent-session-12345678-1234-1234-1234-123456789abc:p1'
+    const transition = tracker.handleAgentEvent(
+      payload({ paneKey, terminalId: undefined, title: 'Orca 高级开发', state: 'working', receivedAt: T0 + 10 })
+    )
+    expect(transition.isNew).toBe(true)
+    expect(transition.entry.id).toBe(`agent:pane:${paneKey}`)
+    expect(transition.entry.terminalId).toBeUndefined()
+    expect(transition.entry.workspaceId).toBe('ws-1')
+    expect(transition.entry.target).toEqual({ type: 'workspace', workspaceId: 'ws-1' })
+    expect(tracker.getEntryWorkspacePath(transition.entry.id)).toBe('/work/repo-a')
+    expect(tracker.getEntryPaneKey(transition.entry.id)).toBe(paneKey)
+
+    // Without any workspaceId there is still no bogus target.
+    const orphan = tracker.handleAgentEvent(
+      payload({ workspaceId: null, paneKey: 'orphan-pane', terminalId: undefined, title: 'Tao', state: 'done', receivedAt: T0 + 20 })
+    )
+    expect(orphan.entry.workspaceId).toBeUndefined()
+    expect(orphan.entry.target).toBeUndefined()
+    expect(tracker.getEntryWorkspacePath(orphan.entry.id)).toBeUndefined()
+
+    // A terminalId-bearing entry keeps its terminal target.
+    const regular = tracker.getEntries().find((row) => row.id === 'agent:ws-1:t1')
+    expect(regular?.target).toEqual({ type: 'terminal', workspaceId: 'ws-1', terminalId: 't1' })
+    // The synthesized pane row serializes without the internal path.
+    expect(JSON.stringify(tracker.getEntries().find((row) => row.id === transition.entry.id))).not.toContain('/work/repo-a')
+  })
 })

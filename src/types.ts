@@ -5,7 +5,7 @@
 export type AgentState = 'working' | 'blocked' | 'waiting' | 'done' | 'failed'
 
 /** Where the floating island docks on screen. */
-export type DockEdge = 'left' | 'right' | 'top'
+export type DockEdge = 'left' | 'right' | 'top' | 'bottom'
 
 /** When the floating island is shown while the helper is running. */
 export type VisibilityMode = 'when-minimized' | 'when-unfocused' | 'always'
@@ -274,7 +274,7 @@ export const VISIBILITY_MODES: readonly VisibilityMode[] = [
   'always'
 ]
 
-export const DOCK_EDGES: readonly DockEdge[] = ['left', 'right', 'top']
+export const DOCK_EDGES: readonly DockEdge[] = ['left', 'right', 'top', 'bottom']
 
 export const HELPER_PLATFORMS: readonly HelperPlatform[] = [
   'win32-x64',

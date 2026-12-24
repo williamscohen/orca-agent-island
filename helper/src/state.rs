@@ -142,8 +142,29 @@ impl SessionState {
                 let changed = self.avatars.get(&key).map(String::as_str) != Some(data_uri.as_str());
                 if changed {
                     if !self.avatars.contains_key(&key) && self.avatars.len() >= MAX_AVATARS {
-                        if let Some(oldest) = self.avatars.keys().next().cloned() {
-                            self.avatars.remove(&oldest);
+                        // Evict keys no longer referenced by the current snapshot
+                        // first, so avatars for currently visible items survive a
+                        // long-lived history of old keys; fall back to the oldest
+                        // key only when every cached entry is referenced.
+                        let referenced: Vec<String> = self
+                            .snapshot
+                            .as_ref()
+                            .map(|snapshot| {
+                                snapshot
+                                    .items
+                                    .iter()
+                                    .filter_map(|item| item.avatar_key.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let victim = self
+                            .avatars
+                            .keys()
+                            .find(|candidate| !referenced.iter().any(|r| r == *candidate))
+                            .cloned()
+                            .or_else(|| self.avatars.keys().next().cloned());
+                        if let Some(victim) = victim {
+                            self.avatars.remove(&victim);
                         }
                     }
                     self.avatars.insert(key, data_uri);
@@ -712,6 +733,158 @@ mod tests {
         });
         assert!(replaced.avatar_dirty);
         assert_eq!(state.avatars.len(), MAX_AVATARS);
+    }
+
+    #[test]
+    fn avatar_eviction_prefers_unreferenced_historical_keys() {
+        let mut state = SessionState::new();
+        let uri = "data:image/png;base64,AAAA";
+        let mut active_a = item("active-a");
+        active_a.avatar_key = Some("upload:v1:aaaaaaaa".into());
+        let mut active_b = item("active-b");
+        active_b.avatar_key = Some("upload:v1:bbbbbbbb".into());
+        state.apply(WorkerMessage::Snapshot(snapshot(
+            1,
+            vec![active_a, active_b],
+        )));
+        // Fill the cache with old historical keys first (the alphabetically
+        // smallest keys are unreferenced), then the two active avatars last.
+        for i in 0..MAX_AVATARS - 2 {
+            assert!(
+                state
+                    .apply(WorkerMessage::Avatar {
+                        key: format!("upload:v1:{i:08x}"),
+                        data_uri: uri.into(),
+                    })
+                    .accepted
+            );
+        }
+        for key in ["upload:v1:bbbbbbbb", "upload:v1:aaaaaaaa"] {
+            assert!(
+                state
+                    .apply(WorkerMessage::Avatar {
+                        key: key.into(),
+                        data_uri: uri.into(),
+                    })
+                    .avatar_dirty
+            );
+        }
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        // A new key evicts an unreferenced historical entry, never active ones.
+        let inserted = state.apply(WorkerMessage::Avatar {
+            key: "upload:v1:ffffffff".into(),
+            data_uri: "data:image/webp;base64,BBBB".into(),
+        });
+        assert!(inserted.avatar_dirty);
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        assert!(state.avatars.contains_key("upload:v1:aaaaaaaa"));
+        assert!(state.avatars.contains_key("upload:v1:bbbbbbbb"));
+        assert!(state.avatars.contains_key("upload:v1:ffffffff"));
+        assert!(!state.avatars.contains_key("upload:v1:00000000"));
+        // Evicted keys can be re-sent later and become dirty again.
+        let resent = state.apply(WorkerMessage::Avatar {
+            key: "upload:v1:00000000".into(),
+            data_uri: uri.into(),
+        });
+        assert!(resent.avatar_dirty);
+        assert!(state.avatars.contains_key("upload:v1:00000000"));
+    }
+
+    #[test]
+    fn avatar_eviction_keeps_active_keys_after_more_than_cache_capacity_history() {
+        let mut state = SessionState::new();
+        let uri = "data:image/png;base64,AAAA";
+        let mut active_a = item("active-a");
+        active_a.avatar_key = Some("upload:v1:active-a".into());
+        let mut active_b = item("active-b");
+        active_b.avatar_key = Some("upload:v1:active-b".into());
+        state.apply(WorkerMessage::Snapshot(snapshot(
+            1,
+            vec![active_a, active_b],
+        )));
+        // Push MAX_AVATARS + 8 unreferenced historical keys through the cache;
+        // repeated eviction churns out the oldest ones instead of the active keys.
+        let history = MAX_AVATARS + 8;
+        for i in 0..history {
+            assert!(
+                state
+                    .apply(WorkerMessage::Avatar {
+                        key: format!("upload:v1:hist-{i:03}"),
+                        data_uri: uri.into(),
+                    })
+                    .avatar_dirty
+            );
+        }
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        assert!(!state.avatars.contains_key("upload:v1:hist-000"));
+        for key in ["upload:v1:active-a", "upload:v1:active-b"] {
+            assert!(
+                state
+                    .apply(WorkerMessage::Avatar {
+                        key: key.into(),
+                        data_uri: uri.into(),
+                    })
+                    .avatar_dirty
+            );
+        }
+        assert!(state.avatars.contains_key("upload:v1:active-a"));
+        assert!(state.avatars.contains_key("upload:v1:active-b"));
+        // A fresh key evicts the oldest remaining historical key, not actives.
+        let next = state.apply(WorkerMessage::Avatar {
+            key: "upload:v1:new-key".into(),
+            data_uri: uri.into(),
+        });
+        assert!(next.avatar_dirty);
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        assert!(state.avatars.contains_key("upload:v1:active-a"));
+        assert!(state.avatars.contains_key("upload:v1:active-b"));
+        assert!(state.avatars.contains_key("upload:v1:new-key"));
+        // The evicted historical key can be re-sent and is recorded as dirty.
+        let mut evicted = None;
+        for i in 0..history {
+            let key = format!("upload:v1:hist-{i:03}");
+            if !state.avatars.contains_key(&key) {
+                evicted = Some(key);
+                break;
+            }
+        }
+        let evicted = evicted.expect("an old historical key was evicted");
+        let resent = state.apply(WorkerMessage::Avatar {
+            key: evicted.clone(),
+            data_uri: uri.into(),
+        });
+        assert!(resent.avatar_dirty);
+        assert!(state.avatars.contains_key(&evicted));
+        assert!(state.avatars.contains_key("upload:v1:active-a"));
+        assert!(state.avatars.contains_key("upload:v1:active-b"));
+    }
+
+    #[test]
+    fn avatar_eviction_falls_back_to_oldest_when_all_keys_are_referenced() {
+        let mut state = SessionState::new();
+        let uri = "data:image/png;base64,AAAA";
+        let mut items = Vec::new();
+        for i in 0..MAX_AVATARS {
+            let key = format!("upload:v1:{i:08x}");
+            let mut row = item(&format!("row-{i}"));
+            row.avatar_key = Some(key.clone());
+            items.push(row);
+            state.apply(WorkerMessage::Avatar {
+                key,
+                data_uri: uri.into(),
+            });
+        }
+        state.apply(WorkerMessage::Snapshot(snapshot(1, items)));
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        let inserted = state.apply(WorkerMessage::Avatar {
+            key: "upload:v1:ffffffff".into(),
+            data_uri: uri.into(),
+        });
+        assert!(inserted.avatar_dirty);
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        // Every previous key was referenced, so the oldest is replaced.
+        assert!(!state.avatars.contains_key("upload:v1:00000000"));
+        assert!(state.avatars.contains_key("upload:v1:ffffffff"));
     }
 
     #[test]

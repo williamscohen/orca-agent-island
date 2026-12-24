@@ -74,6 +74,7 @@ pub enum DockEdge {
     Left,
     Right,
     Top,
+    Bottom,
 }
 
 impl DockEdge {
@@ -82,6 +83,7 @@ impl DockEdge {
             "left" => Some(Self::Left),
             "right" => Some(Self::Right),
             "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
             _ => None,
         }
     }
@@ -91,6 +93,7 @@ impl DockEdge {
             Self::Left => "left",
             Self::Right => "right",
             Self::Top => "top",
+            Self::Bottom => "bottom",
         }
     }
 
@@ -992,6 +995,35 @@ mod tests {
             decode_worker_line(bad.to_string().as_bytes()),
             Err(DecodeError::InvalidField("invalid_locale"))
         );
+    }
+
+    #[test]
+    fn dock_edge_bottom_round_trips_and_is_horizontal() {
+        assert_eq!(DockEdge::parse("bottom"), Some(DockEdge::Bottom));
+        assert_eq!(DockEdge::Bottom.as_str(), "bottom");
+        assert!(!DockEdge::Bottom.is_vertical());
+        for edge in [
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Top,
+            DockEdge::Bottom,
+        ] {
+            assert_eq!(DockEdge::parse(edge.as_str()), Some(edge));
+        }
+        assert_eq!(DockEdge::parse("middle"), None);
+        let bottom = json!({
+            "type": "config", "revision": 3, "visible": true,
+            "visibility": "when-minimized", "dockEdge": "bottom",
+            "monitorBot": true, "locale": "zh-CN"
+        });
+        match decode_worker_line(bottom.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Config { revision, config } => {
+                assert_eq!(revision, 3);
+                assert_eq!(config.dock_edge, DockEdge::Bottom);
+                assert!(!config.dock_edge.is_vertical());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

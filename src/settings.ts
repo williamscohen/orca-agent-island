@@ -123,7 +123,7 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
         break
       case 'dockEdge':
         if (!isDockEdge(value)) {
-          return { ok: false, error: '停靠边缘只能是 left、right 或 top。' }
+          return { ok: false, error: '停靠边缘只能是 left、right、top 或 bottom。' }
         }
         patch.dockEdge = value
         count++

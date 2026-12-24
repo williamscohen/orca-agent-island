@@ -81,7 +81,8 @@ body {
   flex-direction: row;
 }
 
-.shell[data-edge="top"] {
+.shell[data-edge="top"],
+.shell[data-edge="bottom"] {
   flex-direction: column;
 }
 
@@ -160,7 +161,8 @@ body {
   gap: 0;
 }
 
-.shell[data-edge="top"] .capsule {
+.shell[data-edge="top"] .capsule,
+.shell[data-edge="bottom"] .capsule {
   flex-direction: row;
   height: var(--capsule-thickness, 48px);
   padding: var(--capsule-pad, 8px);
@@ -189,7 +191,8 @@ body {
   background-size: 5px 5px;
 }
 
-.shell[data-edge="top"] .drag-handle {
+.shell[data-edge="top"] .drag-handle,
+.shell[data-edge="bottom"] .drag-handle {
   left: 3px;
   top: 50%;
   width: 5px;
@@ -396,16 +399,33 @@ body {
 
 .overflow {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   width: var(--avatar-size, 28px);
   height: var(--avatar-size, 28px);
+  padding: 0;
+  margin: 0;
+  border: 0;
   border-radius: 50%;
   background: var(--chip);
   color: var(--text-dim);
+  font-family: inherit;
   font-size: 11px;
   font-weight: 700;
+  line-height: 1;
   letter-spacing: -0.02em;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.overflow:hover,
+.overflow:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+  outline: none;
 }
 
 .idle {
@@ -457,7 +477,8 @@ body {
   transform: translateX(-50%);
 }
 
-.shell[data-edge="top"] .toast {
+.shell[data-edge="top"] .toast,
+.shell[data-edge="bottom"] .toast {
   top: 50%;
   right: 4px;
   transform: translateY(-50%);

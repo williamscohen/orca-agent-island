@@ -1,6 +1,6 @@
 // Pure presentation helpers for the control panel (also covered by tests).
 
-import type { AgentState, BotMonitorView, DockEdge, HelperPhase, HelperPlatform, IslandItemView, VisibilityMode } from '../types'
+import { DEFAULT_ISLAND_SCALE, type AgentState, type BotMonitorView, type DockEdge, type HelperPhase, type HelperPlatform, type IslandItemView, type VisibilityMode } from '../types'
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -122,6 +122,20 @@ export function phaseTone(phase: HelperPhase): Tone {
   }
 }
 
+/** Converts the panel slider's integer percentage input (60..130) to the
+ *  persisted 0.01-step scale. `114` -> `1.14`; invalid input keeps fallback. */
+export function parseScaleInputValue(
+  raw: string,
+  fallback: number = DEFAULT_ISLAND_SCALE
+): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return fallback
+  const numeric = Number(trimmed)
+  if (!Number.isFinite(numeric)) return fallback
+  const pct = Math.max(60, Math.min(130, Math.round(numeric)))
+  return Math.round(pct) / 100
+}
+
 export const VISIBILITY_LABELS: Record<VisibilityMode, string> = {
   'when-minimized': '仅 Orca 最小化时',
   'when-unfocused': 'Orca 失去焦点时',
@@ -131,7 +145,8 @@ export const VISIBILITY_LABELS: Record<VisibilityMode, string> = {
 export const DOCK_LABELS: Record<DockEdge, string> = {
   left: '左侧',
   right: '右侧',
-  top: '顶部'
+  top: '顶部',
+  bottom: '底部'
 }
 
 export function platformLabel(platform: HelperPlatform | null): string {
@@ -178,7 +193,7 @@ export function botHint(bot: BotMonitorView, now: number): string {
   if (!bot.enabled) return '已关闭：不会轮询 orca bot 列表。'
   if (bot.lastError) {
     const relative = bot.lastPolledAt
-      ? `（上次成功 ${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}）`
+      ? `（上次成功 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>）`
       : ''
     return `轮询异常：${escapeHtml(bot.lastError)}${relative}`
   }

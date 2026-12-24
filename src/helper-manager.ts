@@ -1501,6 +1501,12 @@ export class HelperManager {
       next.set(key, dataUri)
     }
     this.avatars = next
+    // Forget per-process delivery bookkeeping for keys no longer in the target
+    // set, so a key evicted and later re-added (with the same URI) is sent
+    // again instead of being mistaken for already delivered.
+    for (const key of [...this.sentAvatars.keys()]) {
+      if (!next.has(key)) this.sentAvatars.delete(key)
+    }
     const proc = this.active
     if (proc?.ready) this.flushAvatars(proc)
   }

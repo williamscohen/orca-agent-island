@@ -37,12 +37,10 @@ use wry::{WebView, WebViewBuilder};
 
 use crate::drag::{drag_origin, drag_should_finish};
 use crate::engine::Engine;
-use crate::layout::{place_detailed, PixelRect, WorkArea};
+use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
 use crate::platform::{platform_name, UserEvent};
-use crate::protocol::{
-    decode_worker_line, read_bounded_lines, CustomPosition, HelperMessage, MAX_LINE_BYTES,
-};
+use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
 use crate::ui::build_page_html;
 
 fn now_ms() -> f64 {
@@ -395,22 +393,33 @@ impl MacApp {
         let rect = self.points_rect(primary_height);
         let (cx, cy) = rect.center();
         let work = work_area_for_point(&screens, primary_height, cx, cy);
-        // Free placement: keep the current dock edge and clamp the released
-        // capsule top-left into the owning/nearest screen work area. No edge
-        // snapping or re-centering.
-        let max_x = work.right() - rect.width as f64;
-        let max_y = work.bottom() - rect.height as f64;
-        let x = (rect.x as f64).max(work.x).min(max_x.max(work.x));
-        let y = (rect.y as f64).max(work.y).min(max_y.max(work.y));
-        let position = CustomPosition { x, y };
-        let edge = self.engine.state.config.dock_edge;
+        let current_edge = self.engine.state.config.dock_edge;
+        let item_count = self
+            .engine
+            .state
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.items.len())
+            .unwrap_or(0);
+        // Smart free-drag settle: top/bottom zone becomes horizontal, the
+        // screen half picks left/right, and the released anchor is preserved
+        // (no snap back to centre) inside the owning screen work area.
+        let (edge, position) = settle_free_drag(
+            rect,
+            work,
+            1.0,
+            current_edge,
+            item_count,
+            self.engine.state.config.scale,
+        );
+        self.engine.state.set_dock_edge(edge);
         self.engine.state.set_position(Some(position));
         self.engine.state.expanded = false;
         self.last_rect = None;
         emit_message(&HelperMessage::DockMoved {
             edge,
-            x: Some(x),
-            y: Some(y),
+            x: Some(position.x),
+            y: Some(position.y),
         });
         self.sync_window(now);
     }

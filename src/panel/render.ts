@@ -54,6 +54,45 @@ const EMPTY_PENDING: ReadonlySet<string> = new Set()
 // Icons (inline SVG, no external resources)
 // ---------------------------------------------------------------------------
 
+const AGENT_BRAND_PATHS: Record<string, string> = {
+  claude:
+    '<path fill="currentColor" d="M12 2l1.8 6.4L20 6l-4.4 4.3L22 12l-6.4 1.8L20 18l-6.2-2.2L12 22l-1.8-6.2L4 18l4.4-4.2L2 12l6.4-1.7L4 6l6.2 2.4z"/>',
+  codex:
+    '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/>',
+  antigravity:
+    '<path fill="currentColor" d="M12 3l9 16H3z"/><circle fill="currentColor" cx="12" cy="14" r="2.3"/>',
+  gemini:
+    '<path fill="currentColor" d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10z"/>',
+  deepseek:
+    '<path fill="currentColor" d="M3 14c3-5 7-7 11-6 2-3 5-4 7-4-1 2-1 4-2 5 2 1 3 3 2 6-2 3-6 5-10 4-4-1-7-2-8-5z"/>',
+  cursor:
+    '<path fill="currentColor" d="M5 3l14 8-6 2-3 6z"/>',
+  opencode:
+    '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 5l-2 14"/>'
+}
+const AGENT_BRAND_KEYS = ['antigravity', 'opencode', 'deepseek', 'gemini', 'claude', 'cursor', 'codex']
+
+/** Static 24px icon for a known Coding Agent; no xmlns, URLs or links. */
+export function renderAgentBrandSvg(agent: string, bgStyle: string): string | null {
+  const normalized = agent.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!normalized) return null
+  let key: string | null = null
+  if (normalized === 'dsh') {
+    key = 'deepseek'
+  } else {
+    for (const candidate of AGENT_BRAND_KEYS) {
+      if (normalized.includes(candidate)) {
+        key = candidate
+        break
+      }
+    }
+  }
+  if (!key) return null
+  const paths = AGENT_BRAND_PATHS[key]
+  if (!paths) return null
+  return `<span class="item-avatar item-avatar-brand" aria-hidden="true"${bgStyle}><svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`
+}
+
 const ICON_PATHS: Record<string, string> = {
   island:
     '<path d="M12 3l8 4.5-8 4.5-8-4.5L12 3z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/>',
@@ -127,10 +166,14 @@ function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string
   const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : ''
   const bgStyle = bg ? ` style="background-color:${bg}"` : ''
   if (isSafePanelAvatarUri(uri)) {
-    return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" loading="lazy"></span>`
+    return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
   }
   if (isAvatarEmoji(item.avatarEmoji)) {
     return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`
+  }
+  if (item.agent) {
+    const brand = renderAgentBrandSvg(item.agent, bgStyle)
+    if (brand) return brand
   }
   const label = item.botName || item.agent || item.title || '?'
   return `<span class="item-avatar item-avatar-initial" aria-hidden="true"${bgStyle}>${escapeHtml(initialOf(label))}</span>`
@@ -147,6 +190,8 @@ function dockHint(edge: IslandSettings['dockEdge'], custom: { x: number; y: numb
       return '悬浮岛吸附在屏幕右边缘。'
     case 'top':
       return '悬浮岛吸附在屏幕顶部居中位置。'
+    case 'bottom':
+      return '悬浮岛吸附在屏幕底部居中位置。'
   }
 }
 
@@ -393,7 +438,7 @@ export function renderSettings(
       </div>
       <div class="setting-control setting-control-range">
         <div class="range-row">
-          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="5" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="悬浮岛大小">
+          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="1" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="悬浮岛大小">
           <span class="range-value" id="setting-islandScale-value">${escapeHtml(scalePct)}%</span>
           ${
             scaleIsDefault
@@ -530,6 +575,118 @@ export function renderView(state: IslandStateView, context: PanelRenderContext =
     </div>
   </div>
   <div class="footer-note">Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。</div>`
+}
+
+export const PANEL_SLOT_IDS = [
+  'slot-topbar',
+  'slot-notice',
+  'slot-banner',
+  'slot-kpis',
+  'slot-items',
+  'slot-settings',
+  'slot-helper',
+  'slot-footer'
+] as const
+
+export type PanelSlotId = (typeof PANEL_SLOT_IDS)[number]
+
+export const PANEL_FOOTER_HTML =
+  '<div class="footer-note">Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。</div>'
+
+/** Fixed, stable panel skeleton: every later update replaces only the
+ *  `#slot-*` container whose real content actually changed. */
+export function renderPanelSkeleton(): string {
+  return `<div id="panel-skeleton">
+    <div id="slot-topbar"></div>
+    <div id="slot-notice"></div>
+    <div id="slot-banner"></div>
+    <div class="layout">
+      <div class="col">
+        <div id="slot-kpis"></div>
+        <div id="slot-items"></div>
+      </div>
+      <div class="col">
+        <div id="slot-settings"></div>
+        <div id="slot-helper"></div>
+      </div>
+    </div>
+    <div id="slot-footer"></div>
+  </div>`
+}
+
+export function renderFooter(): string {
+  return PANEL_FOOTER_HTML
+}
+
+export function renderPanelSections(
+  state: IslandStateView,
+  context: PanelRenderContext = {}
+): Record<PanelSlotId, string> {
+  const pending = context.pending ?? EMPTY_PENDING
+  const notice = context.notice ?? null
+  const pathDraft = context.pathDraft ?? null
+  const pathDirty = context.pathDirty === true
+  const now = typeof context.now === 'number' && Number.isFinite(context.now) ? context.now : Date.now()
+  return {
+    'slot-topbar': renderTopbar(state, pending),
+    'slot-notice': renderNotice(notice),
+    'slot-banner': state.degraded ? renderBanner() : '',
+    'slot-kpis': renderKpis(state),
+    'slot-items': renderItems(state, pending),
+    'slot-settings': renderSettings(state, { pending, pathDirty, now }),
+    'slot-helper': renderHelper(state, { pending, pathDraft, pathDirty }),
+    'slot-footer': renderFooter()
+  }
+}
+
+/** Removes clock-only text so unchanged sections keep a stable signature:
+ *  elapsed spans are refreshed in place by `tick()`, and relative-time text
+ *  follows the timestamp attribute (which remains part of the signature). */
+export function normalizePanelSectionHtml(slot: PanelSlotId, html: string): string {
+  if (slot === 'slot-items') {
+    return html.replace(
+      /(<span data-elapsed-id="[^"]*">)[^<]*(<\/span>)/g,
+      '$1·$2'
+    )
+  }
+  if (slot === 'slot-settings') {
+    return html.replace(
+      /(<span data-relative-ts="[^"]*">)[^<]*(<\/span>)/g,
+      '$1·$2'
+    )
+  }
+  return html
+}
+
+export function panelSectionSignature(slot: PanelSlotId, html: string): string {
+  return normalizePanelSectionHtml(slot, html)
+}
+
+export interface PanelSlotUpdate {
+  slot: PanelSlotId
+  html: string
+}
+
+/** Pure incremental plan: only sections whose normalized HTML signature
+ *  changed are returned for innerHTML replacement; unchanged sections keep
+ *  their existing DOM untouched. While the scale slider is dragged the
+ *  settings slot is left pending unchanged. */
+export function planPanelSlotUpdates(
+  previous: Partial<Record<PanelSlotId, string>>,
+  sections: Record<PanelSlotId, string>,
+  options: { skipSettings?: boolean } = {}
+): { signatures: Partial<Record<PanelSlotId, string>>; updates: PanelSlotUpdate[] } {
+  const signatures: Partial<Record<PanelSlotId, string>> = { ...previous }
+  const updates: PanelSlotUpdate[] = []
+  for (const slot of PANEL_SLOT_IDS) {
+    if (slot === 'slot-settings' && options.skipSettings === true) continue
+    const html = sections[slot]
+    const signature = panelSectionSignature(slot, html)
+    if (previous[slot] === signature) continue
+    signatures[slot] = signature
+    updates.push({ slot, html })
+  }
+  return { signatures, updates }
 }
 
 export function renderLoading(loading: boolean, connectError: string | null): string {

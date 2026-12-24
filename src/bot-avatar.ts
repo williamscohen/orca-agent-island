@@ -49,6 +49,8 @@ export interface BotAvatarSnapshot {
   byName: ReadonlyMap<string, BotAvatarRecord>
   /** `avatarKey -> dataUri` for every raster avatar found in this scan. */
   dataUris: Readonly<Record<string, string>>
+  /** Resolved bots root for this scan; used only for worker-side path matching. */
+  botsRoot?: string
 }
 
 export interface BotAvatarOptions {
@@ -226,11 +228,7 @@ export class BotAvatarStore {
   private readonly botsRoot: string
   private readonly log: (message: string) => void
   private cache = new Map<string, CacheEntry>()
-  private lastSnapshot: BotAvatarSnapshot = {
-    byId: new Map(),
-    byName: new Map(),
-    dataUris: {}
-  }
+  private lastSnapshot: BotAvatarSnapshot
 
   constructor(options: BotAvatarOptions = {}) {
     this.options = options
@@ -241,6 +239,12 @@ export class BotAvatarStore {
       (platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) ??
       homedir()
     this.botsRoot = options.botsRoot ?? path.join(home, '.orca', 'bots')
+    this.lastSnapshot = {
+      byId: new Map(),
+      byName: new Map(),
+      dataUris: {},
+      botsRoot: this.botsRoot
+    }
     this.log = options.log ?? (() => {})
   }
 
@@ -409,7 +413,12 @@ export class BotAvatarStore {
     try {
       const info = await lstat(this.botsRoot)
       if (!info.isDirectory() || info.isSymbolicLink()) {
-        this.lastSnapshot = { byId: new Map(), byName: new Map(), dataUris: {} }
+        this.lastSnapshot = {
+          byId: new Map(),
+          byName: new Map(),
+          dataUris: {},
+          botsRoot: this.botsRoot
+        }
         this.cache.clear()
         return this.lastSnapshot
       }
@@ -418,7 +427,12 @@ export class BotAvatarStore {
       if (errorCode(error) !== 'ENOENT') {
         this.logBrief('无法读取 Bot 头像目录，已忽略')
       }
-      this.lastSnapshot = { byId: new Map(), byName: new Map(), dataUris: {} }
+      this.lastSnapshot = {
+        byId: new Map(),
+        byName: new Map(),
+        dataUris: {},
+        botsRoot: this.botsRoot
+      }
       this.cache.clear()
       return this.lastSnapshot
     }
@@ -510,7 +524,7 @@ export class BotAvatarStore {
     }
 
     this.cache = nextCache
-    this.lastSnapshot = { byId, byName, dataUris }
+    this.lastSnapshot = { byId, byName, dataUris, botsRoot: this.botsRoot }
     return this.lastSnapshot
   }
 
@@ -518,6 +532,30 @@ export class BotAvatarStore {
   getSnapshot(): BotAvatarSnapshot {
     return this.lastSnapshot
   }
+}
+
+/**
+ * True when `workspacePath` resolves to the Bot folder itself or to a path
+ * strictly inside `<botsRoot>/<record.folder>` with a real separator boundary
+ * (so `/bots/alpha-two` never matches `/bots/alpha`). Both sides are resolved
+ * and, on Windows, compared case-insensitively like the filesystem does.
+ */
+export function isWorkspaceInBotFolder(
+  workspacePath: string,
+  botsRoot: string,
+  folder: string
+): boolean {
+  if (!workspacePath || !botsRoot || !folder) return false
+  if (folder === '.' || folder === '..' || /[\\/]/.test(folder)) return false
+  let base = path.resolve(botsRoot, folder)
+  let target = path.resolve(workspacePath)
+  if (process.platform === 'win32') {
+    base = base.toLowerCase()
+    target = target.toLowerCase()
+  }
+  const rel = path.relative(base, target)
+  if (rel === '') return true
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
 }
 
 /** Copies only validated avatar fields from a record onto an item view. */

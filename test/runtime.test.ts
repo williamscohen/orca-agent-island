@@ -13,13 +13,16 @@ import {
   THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
   activateWith,
+  botChatIdFromPane,
   deactivate,
+  matchBotRecordForAgentItem,
+  panelStateSignature,
   type AgentIslandRuntime,
   type RuntimeOverrides
 } from '../src/main'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
 import type { BotAvatarRecord, BotAvatarSnapshot } from '../src/bot-avatar'
-import { MAX_LINE_BYTES, decodeWorkerLine } from '../src/protocol'
+import { MAX_LINE_BYTES, decodeHelperLine, decodeWorkerLine } from '../src/protocol'
 import type {
   HelperPlatform,
   IslandActionResult,
@@ -694,7 +697,7 @@ describe('panel requests', () => {
     })
     const runtime = await boot(mock, createFakeCli())
 
-    const invalid = (await mock.request('island.settings.update', { dockEdge: 'bottom' })) as IslandActionResult
+    const invalid = (await mock.request('island.settings.update', { dockEdge: 'diagonal' })) as IslandActionResult
     expect(invalid.ok).toBe(false)
     expect(invalid.error).toContain('停靠边缘')
     const unknownKey = (await mock.request('island.settings.update', { nope: true })) as IslandActionResult
@@ -1599,6 +1602,18 @@ describe('free drag position, island scale and Bot avatars', () => {
       const last = configState(child).at(-1) as { scale?: number } | undefined
       return last?.scale === 0.6
     })
+
+    // Exact 114% slider value persists unchanged through settings and helper config.
+    const exact = (await mock.request('island.settings.update', { islandScale: 1.14 })) as IslandActionResult
+    expect(exact.ok).toBe(true)
+    expect(exact.state?.settings.islandScale).toBe(1.14)
+    expect(mock.settingsStore.islandScale).toBe(1.14)
+    expect(runtime.getState().settings.islandScale).toBe(1.14)
+    expect(mock.host.callsOf('settings.set')).toContainEqual({ key: 'islandScale', value: 1.14 })
+    await waitFor(() => {
+      const last = configState(child).at(-1) as { scale?: number } | undefined
+      return last?.scale === 1.14
+    })
   })
 
   it('attaches resolved Bot avatars by id then name, includes data URIs and sends avatar messages to the helper', async () => {
@@ -1681,5 +1696,622 @@ describe('free drag position, island scale and Bot avatars', () => {
     for (const msg of allLines(child).filter((m) => m.type === 'snapshot')) {
       expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Round 6: Agent/Bot avatar enrichment, bottom edge, dock race, push dedupe
+// ---------------------------------------------------------------------------
+
+describe('AgentTracker Bot enrichment and first-frame avatar index', () => {
+  const PNG_A = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x41])
+  const PNG_B = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42])
+  const PNG_URI_A = `data:image/png;base64,${PNG_A.toString('base64')}`
+  const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
+  const PNG_URI_UNUSED = `data:image/png;base64,${PNG_A.toString('base64')}`
+  const STRUCTURED_UUID = '12345678-1234-1234-1234-123456789abc'
+  const STRUCTURED_UUID_2 = 'abcdef01-2345-6789-abcd-ef0123456789'
+
+  function workspaceRow(id: string, name: string, workspacePath: string): Record<string, unknown> {
+    return {
+      id,
+      kind: 'worktree',
+      name,
+      path: workspacePath,
+      branch: 'feat/x',
+      status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: clock.t - 1000 }
+    }
+  }
+
+  function agentRow(terminalId: string, title = `Terminal ${terminalId}`): Record<string, unknown> {
+    return {
+      terminalId,
+      title,
+      agent: 'claude',
+      state: 'working',
+      stateStartedAt: clock.t - 1000,
+      sessionId: null,
+      task: null
+    }
+  }
+
+  function baseSnapshot(botsRoot: string): {
+    snapshot: BotAvatarSnapshot
+    records: Record<string, BotAvatarRecord>
+  } {
+    const alpha: BotAvatarRecord = {
+      id: 'bot-alpha',
+      name: '高级开发',
+      folder: 'alpha',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233',
+      dataUri: PNG_URI_A
+    }
+    const cicd: BotAvatarRecord = {
+      id: 'bot-cicd',
+      name: 'CICD',
+      folder: 'cicd',
+      avatarEmoji: '🤖'
+    }
+    const tao: BotAvatarRecord = {
+      id: 'bot-tao',
+      name: 'Tao',
+      folder: 'tao',
+      avatarKey: 'mascot:A2',
+      dataUri: PNG_URI_B
+    }
+    const unused: BotAvatarRecord = {
+      id: 'bot-unused',
+      name: 'Unused Bot',
+      folder: 'unused',
+      avatarKey: 'mascot:UNUSED',
+      dataUri: PNG_URI_UNUSED
+    }
+    const byId = new Map<string, BotAvatarRecord>([
+      [alpha.id, alpha],
+      [cicd.id, cicd],
+      [tao.id, tao],
+      [unused.id, unused]
+    ])
+    const byName = new Map<string, BotAvatarRecord>([
+      [alpha.name, alpha],
+      ['CICD', cicd],
+      [tao.name, tao],
+      [unused.name, unused]
+    ])
+    const snapshot: BotAvatarSnapshot = {
+      byId,
+      byName,
+      dataUris: {
+        'mascot:A1': PNG_URI_A,
+        'mascot:A2': PNG_URI_B,
+        'mascot:UNUSED': PNG_URI_UNUSED
+      },
+      botsRoot
+    }
+    return { snapshot, records: { alpha, cicd, tao, unused } }
+  }
+
+  it('extracts structured Bot chat ids from pane keys, terminal ids and ids only', () => {
+    const uuid = STRUCTURED_UUID
+    expect(botChatIdFromPane({ id: 'agent:pane:x' }, `structured-agent-session-${uuid}:pane-1`)).toBe(uuid)
+    expect(botChatIdFromPane({ id: 'agent:pane:x' }, 'unrelated')).toBeNull()
+    expect(botChatIdFromPane({ id: 'agent:pane:structured-agent-session-ABCdef01-2345-6789-abcd-ef0123456789:p' })).toBe(
+      'ABCdef01-2345-6789-abcd-ef0123456789'
+    )
+    expect(
+      botChatIdFromPane({
+        id: 'agent:w1:t1',
+        terminalId: `structured-agent-session-${STRUCTURED_UUID_2}:t`
+      })
+    ).toBe(STRUCTURED_UUID_2)
+    expect(botChatIdFromPane({ id: `structured-agent-session-${uuid}:raw` })).toBe(uuid)
+    expect(botChatIdFromPane({ id: 'agent:pane:structured-agent-session-not-a-uuid:p' })).toBeNull()
+    expect(botChatIdFromPane({ id: 'agent:pane:structured-agent-session-:p' })).toBeNull()
+  })
+
+  it('matches Bot records by workspace path boundary, exact name and pane title', () => {
+    const botsRoot = path.join(tempRoot, 'bots')
+    const { snapshot, records } = baseSnapshot(botsRoot)
+    const folder = path.join(botsRoot, 'alpha')
+    expect(
+      matchBotRecordForAgentItem({ id: 'agent:w1:t1', title: 'T', workspaceName: 'whatever' }, folder, snapshot)
+    ).toBe(records.alpha)
+    expect(
+      matchBotRecordForAgentItem({ id: 'agent:w1:t1', title: 'T', workspaceName: 'whatever' }, path.join(folder, 'sub'), snapshot)
+    ).toBe(records.alpha)
+    // Sibling folder prefix must not match alpha.
+    expect(
+      matchBotRecordForAgentItem({ id: 'agent:w2:t2', title: 'T', workspaceName: 'alpha-extra' }, path.join(botsRoot, 'alpha-extra'), snapshot)
+    ).toBeUndefined()
+    // Exact workspaceName fallback when the path is outside every Bot folder.
+    expect(
+      matchBotRecordForAgentItem({ id: 'agent:w3:t3', title: 'T', workspaceName: 'CICD' }, path.join(tempRoot, 'work', 'w3'), snapshot)
+    ).toBe(records.cicd)
+    // Pane-only items without a workspaceName fall back to exact title.
+    expect(matchBotRecordForAgentItem({ id: 'agent:pane:p', title: 'Tao' }, undefined, snapshot)).toBe(records.tao)
+    expect(matchBotRecordForAgentItem({ id: 'agent:w1:t1', title: 'Tao' }, undefined, snapshot)).toBeUndefined()
+    expect(matchBotRecordForAgentItem({ id: 'agent:pane:p', title: 'tao' }, undefined, snapshot)).toBeUndefined()
+    // Snapshot without botsRoot skips path matching but still matches by name.
+    const noRoot: BotAvatarSnapshot = { byId: snapshot.byId, byName: snapshot.byName, dataUris: snapshot.dataUris }
+    expect(
+      matchBotRecordForAgentItem({ id: 'agent:w1:t1', title: 'T', workspaceName: '高级开发' }, folder, noRoot)
+    ).toBe(records.alpha)
+    expect(matchBotRecordForAgentItem({ id: 'agent:w1:t1', title: 'T', workspaceName: 'nope' }, folder, noRoot)).toBeUndefined()
+    expect(matchBotRecordForAgentItem({ id: 'agent:w1:t1', title: 'T' }, folder, null)).toBeUndefined()
+  })
+
+  it('enriches AgentTracker rows with matching Bot avatars, names and bot_chat targets without exposing paths', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const { snapshot } = baseSnapshot(botsRoot)
+    const workspaces = [
+      workspaceRow('w1', 'alpha', path.join(botsRoot, 'alpha')),
+      workspaceRow('w2', 'alpha-extra', path.join(botsRoot, 'alpha-extra')),
+      workspaceRow('w3', 'CICD', path.join(tempRoot, 'elsewhere', 'w3'))
+    ]
+    const agents = {
+      w1: [agentRow('t1')],
+      w2: [agentRow('t2')],
+      w3: [agentRow('t3')]
+    }
+    const mock = createMockOrca({ settings: { enableBotMonitor: false } })
+    addSnapshotHost(mock, { workspaces, agents, sessions: [] })
+    let refreshes = 0
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        refreshes += 1
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, createFakeCli(), { avatarResolver })
+    expect(refreshes).toBeGreaterThanOrEqual(1)
+
+    // Structured pane event without a terminalId under the alpha Bot folder.
+    const structuredPane = `structured-agent-session-${STRUCTURED_UUID}:pane-1`
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey: structuredPane,
+      title: 'Orca 高级开发',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    // Plain pane-only event outside any workspace, matched by exact title.
+    await mock.emit('agent.status.changed', {
+      workspaceId: null,
+      paneKey: 'plain-pane',
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    // Pane-only event with a workspace fallback target but no structured chat id.
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey: 'plain-pane-ws',
+      title: 'Orca 继续开发',
+      state: 'working',
+      receivedAt: clock.t + 30
+    })
+
+    const state = (await requestState(mock)) as IslandStateView
+    const byId = new Map(state.items.map((item) => [item.id, item]))
+    const row1 = byId.get('agent:w1:t1')!
+    expect(row1).toMatchObject({
+      botName: '高级开发',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233',
+      target: { type: 'terminal', workspaceId: 'w1', terminalId: 't1' }
+    })
+    const row2 = byId.get('agent:w2:t2')!
+    expect(row2.botName).toBeUndefined()
+    expect(row2.avatarKey).toBeUndefined()
+    expect(row2.avatarEmoji).toBeUndefined()
+    const row3 = byId.get('agent:w3:t3')!
+    expect(row3).toMatchObject({ botName: 'CICD', avatarEmoji: '🤖' })
+    expect(row3.target).toEqual({ type: 'terminal', workspaceId: 'w3', terminalId: 't3' })
+
+    const structured = byId.get(`agent:pane:${structuredPane}`)!
+    expect(structured).toMatchObject({
+      botName: '高级开发',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233',
+      target: { type: 'bot_chat', bot: '高级开发', chatId: STRUCTURED_UUID }
+    })
+    expect(structured.terminalId).toBeUndefined()
+    expect(structured.workspaceName).toBe('alpha')
+
+    const tao = byId.get('agent:pane:plain-pane')!
+    expect(tao).toMatchObject({
+      botName: 'Tao',
+      avatarKey: 'mascot:A2'
+    })
+    expect(tao.target).toBeUndefined()
+
+    const plainWs = byId.get('agent:pane:plain-pane-ws')!
+    expect(plainWs.botName).toBe('高级开发')
+    expect(plainWs.target).toEqual({ type: 'workspace', workspaceId: 'w1' })
+
+    // Only referenced avatar keys are shipped; unreferenced historical keys are omitted.
+    expect(state.avatars).toEqual({
+      'mascot:A1': PNG_URI_A,
+      'mascot:A2': PNG_URI_B
+    })
+    expect(state.avatars).not.toHaveProperty('mascot:UNUSED')
+
+    // No full workspace/Bot path leaks into panel state or logs.
+    const serialized = JSON.stringify(state)
+    expect(serialized).not.toContain(botsRoot)
+    expect(serialized).not.toContain(path.join(tempRoot, 'elsewhere'))
+    expect(serialized).not.toContain('workspacePath')
+    expect(serialized).not.toContain('paneKey')
+    for (const line of mock.logs) {
+      expect(line).not.toContain(botsRoot)
+      expect(line).not.toContain(path.join(tempRoot, 'elsewhere'))
+    }
+  })
+
+  it('refreshes the local avatar index before the first frame even with Bot monitor disabled', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const { snapshot } = baseSnapshot(botsRoot)
+    const workspaces = [workspaceRow('w1', 'alpha', path.join(botsRoot, 'alpha'))]
+    const mock = createMockOrca({
+      settings: { enableBotMonitor: false },
+      storage: { [VISIBLE_STORAGE_KEY]: false }
+    })
+    addSnapshotHost(mock, { workspaces, agents: { w1: [DEFAULT_AGENT] }, sessions: [DEFAULT_SESSION] })
+    const cli = createFakeCli({ bots: [], items: () => [], chats: () => [] })
+    let refreshes = 0
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        refreshes += 1
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, cli, { avatarResolver })
+    expect(refreshes).toBe(1)
+    expect(cli.calls.listItems).toEqual([])
+    expect(runtime.getState().botMonitor.lastPolledAt).toBeNull()
+    const item = runtime.getState().items.find((row) => row.id === 'agent:w1:t1')!
+    expect(item).toMatchObject({
+      botName: '高级开发',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233'
+    })
+    expect(runtime.getState().avatars).toEqual({ 'mascot:A1': PNG_URI_A })
+  })
+
+  it('ignores a failing initial avatar refresh with a generic log and no sensitive details', async () => {
+    const mock = createMockOrca({ settings: { enableBotMonitor: false } })
+    addSnapshotHost(mock)
+    const cli = createFakeCli({ bots: [], items: () => [], chats: () => [] })
+    const secret = path.join(tempRoot, 'secret-bot-root')
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        throw new Error(`unreadable ${secret}`)
+      }
+    }
+    const runtime = await boot(mock, cli, { avatarResolver })
+    expect(runtime.getState().items).toHaveLength(1)
+    expect(mock.logs).toContain('[agent-island] 本地 Bot 头像索引初始化失败，已忽略')
+    for (const line of mock.logs) {
+      expect(line).not.toContain(secret)
+      expect(line).not.toContain('unreadable')
+    }
+  })
+})
+
+describe('bottom dock edge and dock_moved settings echo', () => {
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'round6-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function readySpawn() {
+    return createFakeSpawn((child) => {
+      child.sendReady('win32-x64', '0.1.0')
+    })
+  }
+
+  function allLines(child: FakeChildType): Array<Record<string, unknown>> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+
+  function configState(child: FakeChildType): Array<Record<string, unknown>> {
+    return allLines(child).filter((msg) => msg.type === 'config')
+  }
+
+  function installSettingsHost(mock: MockOrca): void {
+    mock.host.on('settings.get', () => ({ settings: { ...mock.settingsStore } }))
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+  }
+
+  it('accepts bottom in settings update, forwards it to the helper and reports it in state', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true, [POSITION_STORAGE_KEY]: { x: 12, y: 34 } }
+    })
+    addSnapshotHost(mock)
+    installSettingsHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await waitFor(() => runtime.getState().helper.running === true)
+    const child = spawn.records[0].child
+
+    const updated = (await mock.request('island.settings.update', { dockEdge: 'bottom' })) as IslandActionResult
+    expect(updated.ok).toBe(true)
+    expect(updated.state?.settings.dockEdge).toBe('bottom')
+    expect(updated.state?.customPosition).toBeNull()
+    expect(runtime.getState().settings.dockEdge).toBe('bottom')
+    expect(mock.settingsStore.dockEdge).toBe('bottom')
+    expect(mock.storageStore[POSITION_STORAGE_KEY]).toBeNull()
+    await waitFor(() => {
+      const last = configState(child).at(-1) as { dockEdge?: string } | undefined
+      return last?.dockEdge === 'bottom'
+    })
+    expect(decodeWorkerLine(JSON.stringify({
+      type: 'dock_moved',
+      edge: 'bottom',
+      x: 10,
+      y: 900
+    })).ok).toBe(false)
+    expect(decodeHelperLine(JSON.stringify({
+      type: 'dock_moved',
+      edge: 'bottom',
+      x: 10,
+      y: 900
+    })).ok).toBe(true)
+  })
+
+  it('keeps customPosition after the asynchronous dockEdge write echo, but clears it on a user settings change', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [HELPER_ENABLED_STORAGE_KEY]: true,
+        [POSITION_STORAGE_KEY]: { x: 55, y: 66 }
+      }
+    })
+    addSnapshotHost(mock)
+    installSettingsHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await waitFor(() => runtime.getState().helper.running === true)
+    const child = spawn.records[0].child
+    expect(runtime.getState().customPosition).toEqual({ x: 55, y: 66 })
+
+    // Release near the top edge: helper reports top plus physical coordinates.
+    child.emitStdout(`${JSON.stringify({ type: 'dock_moved', edge: 'top', x: 120, y: 130 })}\n`)
+    await waitFor(() => runtime.getState().settings.dockEdge === 'top' && runtime.getState().customPosition?.x === 120)
+    expect(runtime.getState().customPosition).toEqual({ x: 120, y: 130 })
+    expect(mock.host.callsOf('settings.set')).toContainEqual({ key: 'dockEdge', value: 'top' })
+
+    // Let all microtasks and a manual settings-change echo settle; the async
+    // onDidChange must not clear the position that dock_moved just persisted.
+    await runtime.flushState()
+    await mock.triggerSettingsChange('dockEdge')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await runtime.flushState()
+    expect(runtime.getState().settings.dockEdge).toBe('top')
+    expect(runtime.getState().customPosition).toEqual({ x: 120, y: 130 })
+    expect(mock.storageStore[POSITION_STORAGE_KEY]).toEqual({ x: 120, y: 130 })
+
+    // User actively changing the edge from the panel still clears it.
+    const userChange = (await mock.request('island.settings.update', { dockEdge: 'bottom' })) as IslandActionResult
+    expect(userChange.ok).toBe(true)
+    expect(userChange.state?.customPosition).toBeNull()
+    expect(runtime.getState().customPosition).toBeNull()
+    await waitFor(() => mock.storageStore[POSITION_STORAGE_KEY] === null)
+  })
+})
+
+describe('panel push dedupe and stable state signature', () => {
+  const PNG_A = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x41])
+  const PNG_B = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42])
+  const PNG_URI_A = `data:image/png;base64,${PNG_A.toString('base64')}`
+  const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
+
+  function readySpawn() {
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+  }
+
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'dedupe-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function panelPosts(mock: MockOrca): IslandStateView[] {
+    return mock.posts
+      .filter((post) => post.event === PANEL_STATE_EVENT)
+      .map((post) => post.payload as IslandStateView)
+  }
+
+  it('changes the signature only for real state differences, not generatedAt or live elapsed clocks', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli(), { skipSnapshot: false })
+    const state = runtime.getState()
+    const base = panelStateSignature(state)
+    expect(panelStateSignature({ ...state, generatedAt: state.generatedAt + 5000 })).toBe(base)
+    // Nonterminal elapsed time is clock-derived and must not change the signature.
+    const working = state.items.find((item) => item.state === 'working')!
+    const elapsedItems = state.items.map((item) =>
+      item.id === working.id ? { ...item, elapsedMs: item.elapsedMs + 9999 } : item
+    )
+    expect(panelStateSignature({ ...state, items: elapsedItems })).toBe(base)
+    // Rebuilt objects with identical content keep the same signature.
+    expect(panelStateSignature({
+      ...state,
+      settings: { ...state.settings },
+      counts: { ...state.counts },
+      helper: { ...state.helper },
+      botMonitor: { ...state.botMonitor },
+      items: state.items.map((item) => ({ ...item })),
+      avatars: Object.fromEntries(Object.entries(state.avatars ?? {}).reverse())
+    })).toBe(base)
+
+    // Every real field change produces a different signature.
+    expect(panelStateSignature({ ...state, islandVisible: !state.islandVisible })).not.toBe(base)
+    expect(panelStateSignature({ ...state, counts: { ...state.counts, total: state.counts.total + 1 } })).not.toBe(base)
+    expect(panelStateSignature({ ...state, settings: { ...state.settings, dockEdge: 'bottom' } })).not.toBe(base)
+    expect(panelStateSignature({ ...state, customPosition: { x: 1, y: 2 } })).not.toBe(base)
+    expect(panelStateSignature({ ...state, helper: { ...state.helper, running: !state.helper.running } })).not.toBe(base)
+    expect(panelStateSignature({ ...state, botMonitor: { ...state.botMonitor, throttled: !state.botMonitor.throttled } })).not.toBe(base)
+    expect(panelStateSignature({ ...state, avatars: { ...(state.avatars ?? {}), 'mascot:NEW': PNG_URI_A } })).not.toBe(base)
+    const retitled = state.items.map((item) =>
+      item.id === working.id ? { ...item, title: `${item.title}!` } : item
+    )
+    expect(panelStateSignature({ ...state, items: retitled })).not.toBe(base)
+  })
+
+  it('deduplicates no-op panel posts and pushes immediately for real changes', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [HELPER_ENABLED_STORAGE_KEY]: true,
+        [POSITION_STORAGE_KEY]: { x: 10, y: 20 }
+      }
+    })
+    addSnapshotHost(mock)
+    mock.host.on('settings.get', () => ({ settings: { ...mock.settingsStore } }))
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await waitFor(() => runtime.getState().helper.running === true)
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const child = spawn.records[0].child
+
+    // Clock-only progress: generatedAt and working elapsedMs change, no panel push.
+    mock.posts.length = 0
+    clock.t += 2500
+    await runtime.flushState()
+    expect(panelPosts(mock)).toHaveLength(0)
+
+    // Repeating the same Orca visibility push is deduplicated.
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: true, orcaFocused: true })}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(panelPosts(mock)).toHaveLength(0)
+
+    // botMonitor.throttled change (foreground -> background) pushes immediately.
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: false, orcaFocused: false })}\n`)
+    await waitFor(() => runtime.getState().botMonitor.throttled === false)
+    expect(panelPosts(mock)).toHaveLength(1)
+    mock.posts.length = 0
+
+    // No-change background visibility still does not post.
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: false, orcaFocused: false })}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(panelPosts(mock)).toHaveLength(0)
+    // Returning to foreground changes throttled again -> immediate push.
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: true, orcaFocused: true })}\n`)
+    await waitFor(() => runtime.getState().botMonitor.throttled === true)
+    expect(panelPosts(mock)).toHaveLength(1)
+    mock.posts.length = 0
+
+    // items + counts change -> immediate push.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'blocked', receivedAt: clock.t + 100 }))
+    expect(panelPosts(mock).length).toBeGreaterThanOrEqual(1)
+    expect(runtime.getState().counts.blocked).toBe(1)
+    mock.posts.length = 0
+
+    // settings change -> immediate push.
+    const settingsResult = (await mock.request('island.settings.update', { islandScale: 1.1 })) as IslandActionResult
+    expect(settingsResult.ok).toBe(true)
+    expect(panelPosts(mock).length).toBeGreaterThanOrEqual(1)
+    mock.posts.length = 0
+
+    // customPosition change -> immediate push.
+    child.emitStdout(`${JSON.stringify({ type: 'dock_moved', edge: 'right', x: 320, y: 410 })}\n`)
+    await waitFor(() => runtime.getState().customPosition?.x === 320)
+    expect(panelPosts(mock).length).toBeGreaterThanOrEqual(1)
+    mock.posts.length = 0
+
+    // islandVisible change -> immediate push.
+    const toggle = (await mock.request('island.toggle', { visible: false })) as IslandActionResult
+    expect(toggle.ok).toBe(true)
+    expect(toggle.state?.islandVisible).toBe(false)
+    expect(panelPosts(mock).length).toBeGreaterThanOrEqual(1)
+    mock.posts.length = 0
+
+    // helper status change (fatal error + exit) -> immediate push.
+    child.emitStdout(`${JSON.stringify({ type: 'error', code: 'fatal_x', message: '不可恢复', fatal: true })}\n`)
+    child.exit(1, null)
+    await waitFor(() => runtime.getState().degraded === true)
+    expect(panelPosts(mock).length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('pushes immediately when only the referenced avatar data changes', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const record: BotAvatarRecord = {
+      id: 'bot-alpha',
+      name: '高级开发',
+      folder: 'alpha',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233',
+      dataUri: PNG_URI_A
+    }
+    let current: BotAvatarSnapshot = {
+      byId: new Map([[record.id, record]]),
+      byName: new Map([[record.name, record]]),
+      dataUris: { 'mascot:A1': PNG_URI_A },
+      botsRoot
+    }
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        return current
+      },
+      getSnapshot(): BotAvatarSnapshot {
+        return current
+      }
+    }
+    const mock = createMockOrca({ settings: { enableBotMonitor: false } })
+    addSnapshotHost(mock, {
+      workspaces: [
+        {
+          id: 'w1',
+          kind: 'worktree',
+          name: 'alpha',
+          path: path.join(botsRoot, 'alpha'),
+          branch: 'feat/x',
+          status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: clock.t - 1000 }
+        }
+      ],
+      agents: { w1: [DEFAULT_AGENT] },
+      sessions: [DEFAULT_SESSION]
+    })
+    const runtime = await boot(mock, createFakeCli({ bots: [], items: () => [], chats: () => [] }), {
+      avatarResolver
+    })
+    expect(runtime.getState().avatars).toEqual({ 'mascot:A1': PNG_URI_A })
+    mock.posts.length = 0
+
+    // Change only the avatar data URI while items/settings stay identical.
+    current = { ...current, dataUris: { 'mascot:A1': PNG_URI_B } }
+    await runtime.flushState()
+    expect(panelPosts(mock)).toHaveLength(1)
+    const last = panelPosts(mock).at(-1) as IslandStateView
+    expect(last.avatars).toEqual({ 'mascot:A1': PNG_URI_B })
+    mock.posts.length = 0
+
+    // A repeat push with no further change stays deduplicated.
+    await runtime.flushState()
+    expect(panelPosts(mock)).toHaveLength(0)
   })
 })

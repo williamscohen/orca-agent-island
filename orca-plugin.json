@@ -96,12 +96,14 @@
         "enum": [
           "left",
           "right",
-          "top"
+          "top",
+          "bottom"
         ],
         "enumLabels": [
           "左侧",
           "右侧",
-          "顶部"
+          "顶部",
+          "底部"
         ]
       },
       {

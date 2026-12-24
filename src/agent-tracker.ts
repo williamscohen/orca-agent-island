@@ -157,6 +157,9 @@ interface AgentEntry {
   paneKey?: string
   terminalTitle?: string
   taskTitle?: string
+  /** Internal workspace filesystem path used only for local Bot-avatar
+   *  matching in the worker; never copied into `IslandItemView` or snapshots. */
+  workspacePath?: string
 }
 
 export interface AgentTrackerOptions {
@@ -445,6 +448,7 @@ export class AgentTracker {
         taskTitle: taskTitle || undefined,
         ...(subtitle ? { subtitle } : {}),
         ...(workspace?.id ? { workspaceId: workspace.id } : {}),
+        ...(workspace?.path ? { workspacePath: workspace.path } : {}),
         ...(workspaceName ? { workspaceName } : {}),
         ...(agent.agent ? { agent: agent.agent } : {}),
         ...(agent.terminalId ? { terminalId: agent.terminalId } : {}),
@@ -628,7 +632,7 @@ export class AgentTracker {
             : receivedAt,
         updatedAt: receivedAt,
         ...(workspaceName ? { workspaceName, subtitle: workspaceName } : {}),
-        ...(wsId ? { workspaceId: wsId } : {}),
+        ...(wsId ? { workspaceId: wsId, ...(workspace?.path ? { workspacePath: workspace.path } : {}) } : {}),
         ...(payload.terminalId ? { terminalId: payload.terminalId } : {}),
         ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
         ...(payload.title ? { terminalTitle: payload.title } : {}),
@@ -645,6 +649,7 @@ export class AgentTracker {
         entry.workspaceName = workspace.name
         if (!entry.subtitle) entry.subtitle = workspace.name
       }
+      if (workspace?.path) entry.workspacePath = workspace.path
       if (payload.terminalId) {
         entry.terminalId = payload.terminalId
         if (!entry.target) entry.target = this.targetFor(entry.workspaceId, payload.terminalId)
@@ -672,8 +677,14 @@ export class AgentTracker {
     )
 
     this.paneAliases.set(payload.paneKey, entry.id)
-    if (payload.terminalId && !entry.target) {
-      entry.target = this.targetFor(entry.workspaceId, payload.terminalId, entry.sessionId)
+    if (!entry.target) {
+      if (entry.terminalId) {
+        entry.target = this.targetFor(entry.workspaceId, entry.terminalId, entry.sessionId)
+      } else if (entry.workspaceId) {
+        // Pane-only events (e.g. structured-agent-session panes without a
+        // terminal id) must still be jumpable via their workspace target.
+        entry.target = { type: 'workspace', workspaceId: entry.workspaceId }
+      }
     }
 
     const transition: AgentTransition = {
@@ -832,6 +843,17 @@ export class AgentTracker {
 
   getWorkspaces(): WorkspaceRow[] {
     return [...this.workspaces.values()]
+  }
+
+  /** Internal-only lookup for worker-side Bot avatar matching. The path is
+   *  never included in views, snapshots, logs or helper payloads. */
+  getEntryWorkspacePath(id: string): string | undefined {
+    return this.entries.get(id)?.workspacePath
+  }
+
+  /** Internal-only pane key lookup used by worker-side Bot chat target fill. */
+  getEntryPaneKey(id: string): string | undefined {
+    return this.entries.get(id)?.paneKey
   }
 
   getFocusedWorkspaceId(): string | null {

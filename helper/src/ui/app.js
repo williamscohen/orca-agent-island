@@ -114,6 +114,7 @@
   var dragStartEdge = null;
   var dragStartPosition = null;
   var suppressNextClick = false;
+  var capsuleScrollOffset = 0;
   var avatarCache = Object.create(null);
   var failedAvatars = Object.create(null);
 
@@ -154,9 +155,20 @@
     return typeof value === 'string' && value.length > 0 ? value : fallback;
   }
 
+  function hasCachedAvatar(item) {
+    var key = isValidAvatarKey(item.avatarKey) ? item.avatarKey : null;
+    if (!key || failedAvatars[key]) {
+      return false;
+    }
+    return isValidAvatarDataUri(avatarCache[key]);
+  }
+
   function displayName(item) {
     var name;
-    if (item.kind === 'bot') {
+    var preferBotName =
+      item.kind === 'bot' ||
+      (typeof item.botName === 'string' && item.botName.length > 0 && hasCachedAvatar(item));
+    if (preferBotName) {
       name = textOr(item.botName, '');
       if (!name) {
         name = textOr(item.agent, '');
@@ -370,6 +382,9 @@
     if (!normalized) {
       return null;
     }
+    if (normalized === 'dsh') {
+      return BRAND_ICONS.deepseek;
+    }
     for (var i = 0; i < BRAND_KEYS.length; i += 1) {
       var key = BRAND_KEYS[i];
       if (normalized.indexOf(key) !== -1) {
@@ -461,7 +476,18 @@
         continue;
       }
       if (info.item && info.item.avatarKey === key) {
-        paintAvatar(nodes[k], info.item, info.name, info.isRow);
+        var newName = displayName(info.item);
+        paintAvatar(nodes[k], info.item, newName, info.isRow);
+        var nameEl = nodes[k].__rowNameEl;
+        if (nameEl) {
+          nameEl.textContent = newName;
+        }
+        var slotHost = nodes[k].__slotHost;
+        if (slotHost) {
+          var label = newName + ' · ' + taskTitle(info.item);
+          slotHost.setAttribute('aria-label', label);
+          slotHost.title = label;
+        }
       }
     }
   }
@@ -533,6 +559,9 @@
     if (edge === 'top') {
       return 'bottom';
     }
+    if (edge === 'bottom') {
+      return 'top';
+    }
     return 'left';
   }
 
@@ -577,6 +606,7 @@
 
     var avatar = el('span', 'avatar');
     paintAvatar(avatar, item, name, false);
+    avatar.__slotHost = slot;
     slot.appendChild(avatar);
 
     if (item.state === 'done' && item.unread) {
@@ -611,6 +641,18 @@
     return slot;
   }
 
+  function capsuleMaxOffset(itemCount) {
+    return Math.max(0, itemCount - MAX_CAPSULE_ITEMS);
+  }
+
+  function clampCapsuleOffset(itemCount) {
+    if (!isFinite(capsuleScrollOffset)) {
+      capsuleScrollOffset = 0;
+    }
+    capsuleScrollOffset = Math.max(0, Math.min(capsuleMaxOffset(itemCount), Math.round(capsuleScrollOffset)));
+    return capsuleScrollOffset;
+  }
+
   function renderCapsule(items) {
     capsule.textContent = '';
 
@@ -624,18 +666,66 @@
       idle.appendChild(el('i'));
       idle.appendChild(el('i'));
       capsule.appendChild(idle);
+      clampCapsuleOffset(0);
       return;
     }
 
-    var shown = items.slice(0, MAX_CAPSULE_ITEMS);
+    clampCapsuleOffset(items.length);
+    var shown = items.slice(capsuleScrollOffset, capsuleScrollOffset + MAX_CAPSULE_ITEMS);
     for (var i = 0; i < shown.length; i += 1) {
       capsule.appendChild(buildSlot(shown[i]));
     }
     if (items.length > MAX_CAPSULE_ITEMS) {
-      var overflow = el('div', 'overflow', '+' + (items.length - MAX_CAPSULE_ITEMS));
-      overflow.title = '还有 ' + (items.length - MAX_CAPSULE_ITEMS) + ' 项，悬停查看';
+      var atBottom = capsuleScrollOffset >= capsuleMaxOffset(items.length);
+      var remaining = items.length - (capsuleScrollOffset + MAX_CAPSULE_ITEMS);
+      var overflow = el('button', 'overflow', atBottom ? '▲' : '+' + remaining);
+      overflow.type = 'button';
+      var overflowLabel = atBottom
+        ? '已到底部，点击展开全部详情'
+        : '还有 ' + remaining + ' 项，点击展开全部详情';
+      overflow.title = overflowLabel;
+      overflow.setAttribute('aria-label', overflowLabel);
+      overflow.addEventListener('click', function (event) {
+        if (typeof event.stopPropagation === 'function') {
+          event.stopPropagation();
+        }
+        if (typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
+        send({ type: 'hover', hovered: !state.expanded });
+      });
       capsule.appendChild(overflow);
     }
+  }
+
+  function currentSortedItems() {
+    var snapshot = state.snapshot;
+    return snapshot && Array.isArray(snapshot.items) ? sortedItems(snapshot.items) : [];
+  }
+
+  function scrollCapsule(deltaY, deltaX) {
+    var items = currentSortedItems();
+    if (items.length <= MAX_CAPSULE_ITEMS) {
+      return false;
+    }
+    var delta = typeof deltaY === 'number' && deltaY !== 0 ? deltaY : deltaX;
+    if (typeof delta !== 'number' || delta === 0 || !isFinite(delta)) {
+      return false;
+    }
+    var next = Math.max(
+      0,
+      Math.min(capsuleMaxOffset(items.length), capsuleScrollOffset + (delta > 0 ? 1 : -1))
+    );
+    if (next === capsuleScrollOffset) {
+      return false;
+    }
+    capsuleScrollOffset = next;
+    renderCapsule(items);
+    return true;
   }
 
   /* ---------------- Card rendering ---------------- */
@@ -658,7 +748,9 @@
 
     var body = el('div', 'row-body');
     var top = el('div', 'row-top');
-    top.appendChild(el('span', 'row-name', name));
+    var nameEl = el('span', 'row-name', name);
+    avatar.__rowNameEl = nameEl;
+    top.appendChild(nameEl);
     var time = el('span', 'row-time', formatElapsed(elapsedFor(item)));
     top.appendChild(time);
     body.appendChild(top);
@@ -796,6 +888,7 @@
 
     var snapshot = state.snapshot;
     var items = snapshot && Array.isArray(snapshot.items) ? sortedItems(snapshot.items) : [];
+    clampCapsuleOffset(items.length);
 
     renderCapsule(items);
 
@@ -852,7 +945,12 @@
       state.theme = payload.theme;
     }
     var edgeChangedDuringDrag = false;
-    if (payload.dockEdge === 'left' || payload.dockEdge === 'right' || payload.dockEdge === 'top') {
+    if (
+      payload.dockEdge === 'left' ||
+      payload.dockEdge === 'right' ||
+      payload.dockEdge === 'top' ||
+      payload.dockEdge === 'bottom'
+    ) {
       // A drag whose settled dock edge changed has completed. State pushes
       // during the gesture (expanded collapse, snapshots) must not cancel a
       // pending pointer press or native drag.
@@ -885,6 +983,7 @@
       state.receivedAtLocal = payload.receivedAtLocal;
     }
     state.snapshot = snapshot;
+    clampCapsuleOffset(nextItems.length);
 
     var map = Object.create(null);
     for (var i = 0; i < nextItems.length; i += 1) {
@@ -1008,9 +1107,20 @@
     document.documentElement.addEventListener('mouseenter', requestExpand);
     document.documentElement.addEventListener('mouseleave', requestCollapse);
 
+    capsule.addEventListener('pointerenter', requestExpand);
+
     // Any press inside the capsule (background, drag grip, or a slot) can
     // become a drag; releases below the 4px threshold still act as clicks.
     capsule.addEventListener('pointerdown', beginDrag);
+    capsule.addEventListener('wheel', function (event) {
+      if (dragging) {
+        return;
+      }
+      var handled = scrollCapsule(event.deltaY, event.deltaX);
+      if (handled && typeof event.preventDefault === 'function') {
+        event.preventDefault();
+      }
+    });
 
     window.addEventListener('pointermove', continueDrag);
     window.addEventListener('pointerup', endDrag);

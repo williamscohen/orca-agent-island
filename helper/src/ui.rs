@@ -356,7 +356,27 @@ mod tests {
         assert!(APP_JS.contains("--slot-size"));
         assert!(APP_JS.contains("--card-width"));
         assert!(APP_JS.contains("capsule.addEventListener('pointerdown', beginDrag)"));
+        assert!(APP_JS.contains("capsule.addEventListener('pointerenter', requestExpand)"));
+        assert!(APP_JS.contains("capsule.addEventListener('wheel'"));
         assert!(APP_JS.contains("suppressNextClick"));
         assert!(APP_JS.contains("payload.position"));
+        // Issue 1: DeepSeek terminal agent id `dsh` maps to the DeepSeek icon and
+        // agent rows enriched with a cached Bot avatar prefer botName.
+        assert!(APP_JS.contains("normalized === 'dsh'"));
+        assert!(APP_JS.contains("preferBotName"));
+        assert!(APP_JS.contains("hasCachedAvatar(item)"));
+        // Issue 2: overflow is a real button with click toggle, dynamic label
+        // and capsule wheel scrolling, clamped at both ends.
+        assert!(APP_JS.contains("el('button', 'overflow'"));
+        assert!(APP_JS.contains("send({ type: 'hover', hovered: !state.expanded })"));
+        assert!(APP_JS.contains("scrollCapsule(event.deltaY, event.deltaX)"));
+        assert!(APP_JS.contains("capsuleScrollOffset"));
+        assert!(APP_JS.contains("capsuleMaxOffset"));
+        assert!(APP_JS.contains("atBottom ? '▲' : '+' + remaining"));
+        // Issue 4: bottom dock edge accepted and opens the card upward.
+        assert!(APP_JS.contains("payload.dockEdge === 'bottom'"));
+        assert!(APP_JS.contains("if (edge === 'bottom')"));
+        assert!(STYLES_CSS.contains(".shell[data-edge=\"bottom\"] .capsule"));
+        assert!(STYLES_CSS.contains("cursor: pointer"));
     }
 }

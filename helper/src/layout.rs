@@ -20,6 +20,9 @@ pub const BADGE_AT_DEFAULT: f64 = 13.0;
 pub const CARD_SIZE_AT_SCALE_ONE: f64 = 336.0;
 pub const CARD_GAP: f64 = 6.0;
 pub const EDGE_MARGIN_AT_SCALE_ONE: f64 = 10.0;
+/// Distance from the top/bottom edge (logical px) that settles a free drag
+/// into a horizontal capsule. Multiplied by the monitor DPI scale.
+pub const HORIZONTAL_ZONE_PX: f64 = 96.0;
 
 /// Integer logical-pixel dimensions derived from the display scale (0.6..1.3).
 ///
@@ -105,7 +108,7 @@ impl ScaledMetrics {
                 width: shadow * 2.0 + thickness,
                 height: shadow * 2.0 + long,
             },
-            (DockEdge::Top, false) => LogicalSize {
+            (DockEdge::Top | DockEdge::Bottom, false) => LogicalSize {
                 width: shadow * 2.0 + long,
                 height: shadow * 2.0 + thickness,
             },
@@ -113,7 +116,7 @@ impl ScaledMetrics {
                 width: shadow * 2.0 + card_w + gap + thickness,
                 height: shadow * 2.0 + long.max(card_h),
             },
-            (DockEdge::Top, true) => LogicalSize {
+            (DockEdge::Top | DockEdge::Bottom, true) => LogicalSize {
                 width: shadow * 2.0 + long.max(card_w),
                 height: shadow * 2.0 + thickness + gap + card_h,
             },
@@ -293,6 +296,7 @@ pub fn default_card_side(edge: DockEdge) -> CardSide {
         DockEdge::Left => CardSide::Right,
         DockEdge::Right => CardSide::Left,
         DockEdge::Top => CardSide::Bottom,
+        DockEdge::Bottom => CardSide::Top,
     }
 }
 
@@ -325,7 +329,7 @@ pub fn capsule_rect_logical(
     let gap = metrics.card_gap as f64;
     match (edge, expanded) {
         (DockEdge::Left | DockEdge::Right, false) => (shadow, shadow, thickness, long),
-        (DockEdge::Top, false) => (shadow, shadow, long, thickness),
+        (DockEdge::Top | DockEdge::Bottom, false) => (shadow, shadow, long, thickness),
         (DockEdge::Left | DockEdge::Right, true) => {
             let card_w = metrics.card_width as f64;
             let card_h = metrics.card_height as f64;
@@ -337,11 +341,13 @@ pub fn capsule_rect_logical(
             let y = shadow + (inner_h - long) / 2.0;
             (x, y, thickness, long)
         }
-        (DockEdge::Top, true) => {
+        (DockEdge::Top | DockEdge::Bottom, true) => {
             let card_w = metrics.card_width as f64;
             let card_h = metrics.card_height as f64;
             let inner_w = long.max(card_w);
             let x = shadow + (inner_w - long) / 2.0;
+            // Top opens the card below the capsule; Bottom opens it above and
+            // anchors the capsule at the window's bottom edge.
             let y = match side {
                 CardSide::Top => shadow + card_h + gap,
                 _ => shadow,
@@ -439,12 +445,14 @@ pub fn place_detailed(
         let min_x = work.x + margin;
         let max_x = work.right() - margin - w;
         let min_y = work.y + margin;
+        let max_y = work.bottom() - margin - h;
         let centered_x = work.x + (work.width - w) / 2.0;
         let centered_y = work.y + (work.height - h) / 2.0;
         let (raw_x, raw_y) = match edge {
             DockEdge::Left => (min_x, centered_y),
             DockEdge::Right => (max_x, centered_y),
             DockEdge::Top => (centered_x, min_y),
+            DockEdge::Bottom => (centered_x, max_y),
         };
         (
             clamp_axis(raw_x, work.x, work.width, margin, w).round(),
@@ -506,20 +514,99 @@ pub fn place_with_position(
     .rect
 }
 
-/// Pick the nearest allowed dock edge (left, right or top) for a dragged
-/// window whose centre is at `(cx, cy)` in the same space as `work`.
+/// Pick the nearest allowed dock edge (left, right, top or bottom) for a
+/// dragged window whose centre is at `(cx, cy)` in the same space as `work`.
 pub fn nearest_edge(cx: f64, cy: f64, work: WorkArea) -> DockEdge {
     let dl = (cx - work.x).abs();
     let dr = (cx - work.right()).abs();
     let dt = (cy - work.y).abs();
-    // Prefer top when its distance ties or is smallest; then left, then right.
-    if dt <= dl && dt <= dr {
+    let db = (cy - work.bottom()).abs();
+    // Prefer top, then bottom, then left, then right on equal distances.
+    if dt <= dl && dt <= dr && dt <= db {
         DockEdge::Top
+    } else if db <= dl && db <= dr {
+        DockEdge::Bottom
     } else if dl <= dr {
         DockEdge::Left
     } else {
         DockEdge::Right
     }
+}
+
+/// Settles a finished free drag into a dock edge and the new top-left anchor.
+///
+/// Releasing near the top or bottom edge (within `HORIZONTAL_ZONE_PX * DPI`)
+/// settles into a horizontal Top/Bottom capsule; otherwise the side of the
+/// work-area midpoint picks a vertical Left/Right capsule. The anchor never
+/// snaps back to the screen centre: orientation-preserving drags keep the
+/// released top-left, vertical->horizontal keeps the released horizontal
+/// centre (and top/bottom edge), horizontal->vertical keeps the centre (or the
+/// near-side margin) and all coordinates are clamped into `work`.
+pub fn settle_free_drag(
+    rect: PixelRect,
+    work: WorkArea,
+    dpi_scale: f64,
+    current_edge: DockEdge,
+    item_count: usize,
+    ui_scale: f64,
+) -> (DockEdge, CustomPosition) {
+    let dpi = valid_dpi(dpi_scale);
+    let metrics = ScaledMetrics::for_scale(ui_scale);
+    let zone = HORIZONTAL_ZONE_PX * dpi;
+    let (cx, cy) = rect.center();
+    let rect_left = rect.x as f64;
+    let rect_top = rect.y as f64;
+    let rect_right = rect.right();
+    let rect_bottom = rect.bottom();
+    let d_left = (rect_left - work.x).abs();
+    let d_right = (rect_right - work.right()).abs();
+    let d_top = (rect_top - work.y).abs();
+    let d_bottom = (rect_bottom - work.bottom()).abs();
+
+    let near_top = (d_top <= zone && d_top <= d_left && d_top <= d_right) || cy <= work.y + zone;
+    let near_bottom = (d_bottom <= zone && d_bottom <= d_left && d_bottom <= d_right)
+        || cy >= work.bottom() - zone;
+    let new_edge = if near_top {
+        DockEdge::Top
+    } else if near_bottom {
+        DockEdge::Bottom
+    } else if cx <= work.x + work.width / 2.0 {
+        DockEdge::Left
+    } else {
+        DockEdge::Right
+    };
+
+    let collapsed = metrics.logical_window_size(new_edge, false, item_count);
+    let new_w = to_pixel_size(collapsed.width, dpi) as f64;
+    let new_h = to_pixel_size(collapsed.height, dpi) as f64;
+    let (raw_x, raw_y) = if current_edge.is_vertical() == new_edge.is_vertical() {
+        // Same orientation: keep the released top-left, only clamp into work.
+        (rect_left, rect_top)
+    } else if new_edge.is_vertical() {
+        // Horizontal -> vertical: keep the released centre, or preserve the
+        // near-side margin when the old horizontal rectangle hugged that side.
+        let x = if new_edge == DockEdge::Left && d_left <= zone {
+            work.x + (rect_left - work.x)
+        } else if new_edge == DockEdge::Right && d_right <= zone {
+            work.right() - (work.right() - rect_right) - new_w
+        } else {
+            cx - new_w / 2.0
+        };
+        (x, cy - new_h / 2.0)
+    } else {
+        // Vertical -> horizontal: keep the released horizontal centre; Top
+        // keeps the released top edge and Bottom aligns the new bottom edge.
+        let x = cx - new_w / 2.0;
+        let y = if new_edge == DockEdge::Bottom {
+            rect_bottom - new_h
+        } else {
+            rect_top
+        };
+        (x, y)
+    };
+    let x = clamp_free_axis(raw_x, work.x, work.width, new_w);
+    let y = clamp_free_axis(raw_y, work.y, work.height, new_h);
+    (new_edge, CustomPosition { x, y })
 }
 
 /// Convert window centre (in platform coordinates) to a dock edge. Edge-snap
@@ -696,8 +783,9 @@ mod tests {
         assert_eq!(nearest_edge(20.0, 400.0, w), DockEdge::Left);
         assert_eq!(nearest_edge(980.0, 400.0, w), DockEdge::Right);
         assert_eq!(nearest_edge(500.0, 20.0, w), DockEdge::Top);
-        // Dragged below the work area: left and right tie as closest edges.
-        assert_eq!(nearest_edge(500.0, 900.0, w), DockEdge::Left);
+        // Dragged below the work area: the bottom edge is now closest.
+        assert_eq!(nearest_edge(500.0, 900.0, w), DockEdge::Bottom);
+        assert_eq!(nearest_edge(500.0, 790.0, w), DockEdge::Bottom);
     }
 
     #[test]
@@ -1009,5 +1097,289 @@ mod tests {
         assert!(expanded.rect.x >= 0 && expanded.rect.y >= 0);
         assert!(expanded.rect.x + expanded.rect.width as i32 <= 1920);
         assert!(expanded.rect.y + expanded.rect.height as i32 <= 1040);
+    }
+
+    #[test]
+    fn bottom_dock_is_horizontal_centered_bottom_with_card_above() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        let collapsed = place(DockEdge::Bottom, false, 3, w, 1.0);
+        assert_eq!(collapsed.y, 1040 - 8 - 60);
+        assert_eq!(collapsed.height, 60);
+        assert_eq!(collapsed.width, 136);
+        assert_eq!(collapsed.x, ((1920.0_f64 - 136.0) / 2.0).round() as i32);
+        assert_eq!(default_card_side(DockEdge::Bottom), CardSide::Top);
+        let p = place_detailed(DockEdge::Bottom, false, 3, w, 1.0, 0.8, None);
+        assert_eq!(p.card_side, CardSide::Top);
+        assert_eq!(p.capsule_width, 124.0);
+        assert_eq!(p.capsule_height, 48.0);
+        let expanded = place_detailed(DockEdge::Bottom, true, 2, w, 1.0, 0.8, None);
+        assert_eq!(expanded.card_side, CardSide::Top);
+        assert_eq!(
+            expanded.rect.y + expanded.rect.height as i32,
+            collapsed.y + collapsed.height as i32
+        );
+        assert_eq!(
+            logical_window_size(DockEdge::Bottom, false, 3),
+            logical_window_size(DockEdge::Top, false, 3)
+        );
+        assert_eq!(
+            logical_window_size(DockEdge::Bottom, true, 2),
+            logical_window_size(DockEdge::Top, true, 2)
+        );
+        // Capsule keeps its bottom screen position when the card opens above.
+        let collapsed_capsule_y = collapsed.y as f64 + p.capsule_y;
+        let expanded_capsule_y = expanded.rect.y as f64 + expanded.capsule_y;
+        assert!((collapsed_capsule_y - expanded_capsule_y).abs() <= 1.0);
+    }
+
+    #[test]
+    fn bottom_dock_supports_negative_origin_and_mixed_dpi() {
+        let w = work(-1920.0, -200.0, 1920.0, 1080.0);
+        let r = place(DockEdge::Bottom, false, 1, w, 1.0);
+        assert_eq!(r.y, -200 + 1080 - 8 - 60);
+        assert_eq!(r.height, 60);
+        let dpi = place(
+            DockEdge::Bottom,
+            false,
+            3,
+            work(0.0, 0.0, 2560.0, 1400.0),
+            1.5,
+        );
+        assert_eq!(dpi.width, 204);
+        assert_eq!(dpi.height, 90);
+        assert_eq!(dpi.y, 1400 - 12 - 90);
+    }
+
+    #[test]
+    fn settle_free_drag_top_zone_becomes_horizontal_preserving_x() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        // Vertical drag released 10px from the top: horizontal Top, centre of
+        // the released rect is kept (830), never recentered on the screen.
+        let rect = PixelRect {
+            x: 800,
+            y: 10,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 762.0, y: 10.0 });
+        assert_eq!(pos.x + 136.0 / 2.0, 830.0);
+        // Exact HORIZONTAL_ZONE_PX boundary counts as horizontal.
+        let boundary = PixelRect {
+            x: 300,
+            y: 96,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(boundary, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 262.0, y: 96.0 });
+        // One pixel below the boundary stays vertical with the released top-left.
+        let outside = PixelRect {
+            x: 300,
+            y: 97,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(outside, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 300.0, y: 97.0 });
+        // A vertical free drag near the left or right edge stays vertical.
+        let left = PixelRect {
+            x: 10,
+            y: 400,
+            width: 60,
+            height: 136,
+        };
+        assert_eq!(
+            settle_free_drag(left, w, 1.0, DockEdge::Left, 3, 0.8),
+            (DockEdge::Left, CustomPosition { x: 10.0, y: 400.0 })
+        );
+        let right = PixelRect {
+            x: 1850,
+            y: 400,
+            width: 60,
+            height: 136,
+        };
+        assert_eq!(
+            settle_free_drag(right, w, 1.0, DockEdge::Right, 3, 0.8),
+            (
+                DockEdge::Right,
+                CustomPosition {
+                    x: 1850.0,
+                    y: 400.0
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn settle_free_drag_bottom_zone_becomes_horizontal_aligning_bottom() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        // Near the bottom, centre x preserved and new bottom matches release bottom.
+        let rect = PixelRect {
+            x: 800,
+            y: 884,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Bottom);
+        assert_eq!(pos, CustomPosition { x: 762.0, y: 960.0 });
+        assert_eq!(pos.y + 60.0, rect.bottom());
+        assert_eq!(pos.x + 136.0 / 2.0, rect.center().0);
+        // Overshooting the work area clamps the bottom anchor inside work.
+        let beyond = PixelRect {
+            x: 800,
+            y: 950,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(beyond, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Bottom);
+        assert_eq!(pos, CustomPosition { x: 762.0, y: 980.0 });
+    }
+
+    #[test]
+    fn settle_free_drag_horizontal_to_vertical_preserves_center_or_side_margin() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        // Horizontal capsule dropped mid-screen on the right half -> Right,
+        // keeping the released centre (1068, 530).
+        let centered = PixelRect {
+            x: 1000,
+            y: 500,
+            width: 136,
+            height: 60,
+        };
+        let (edge, pos) = settle_free_drag(centered, w, 1.0, DockEdge::Top, 3, 0.8);
+        assert_eq!(edge, DockEdge::Right);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1038.0,
+                y: 462.0
+            }
+        );
+        assert_eq!(pos.x + 30.0, centered.center().0);
+        assert_eq!(pos.y + 68.0, centered.center().1);
+        // Near the left edge: keep the 20px left margin instead of recentering.
+        let near_left = PixelRect {
+            x: 20,
+            y: 500,
+            width: 136,
+            height: 60,
+        };
+        let (edge, pos) = settle_free_drag(near_left, w, 1.0, DockEdge::Top, 3, 0.8);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 20.0, y: 462.0 });
+        // Near the right edge: keep the 24px right margin.
+        let near_right = PixelRect {
+            x: 1760,
+            y: 500,
+            width: 136,
+            height: 60,
+        };
+        let (edge, pos) = settle_free_drag(near_right, w, 1.0, DockEdge::Top, 3, 0.8);
+        assert_eq!(edge, DockEdge::Right);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1836.0,
+                y: 462.0
+            }
+        );
+        assert_eq!(w.right() - (pos.x + 60.0), 24.0);
+    }
+
+    #[test]
+    fn settle_free_drag_preserves_top_left_same_orientation_and_clamps() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        // Horizontal -> horizontal near top keeps the released top-left.
+        let top = PixelRect {
+            x: 1500,
+            y: 10,
+            width: 136,
+            height: 60,
+        };
+        assert_eq!(
+            settle_free_drag(top, w, 1.0, DockEdge::Top, 3, 0.8),
+            (DockEdge::Top, CustomPosition { x: 1500.0, y: 10.0 })
+        );
+        // Negative/over-range coordinates clamp into the work area without
+        // snapping to the centre.
+        let negative = PixelRect {
+            x: -500,
+            y: -500,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(negative, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 0.0, y: 0.0 });
+        let over = PixelRect {
+            x: 5000,
+            y: 5000,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(over, w, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Bottom);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1920.0 - 136.0,
+                y: 1040.0 - 60.0
+            }
+        );
+    }
+
+    #[test]
+    fn settle_free_drag_scales_zone_and_sizes_with_dpi_and_negative_monitor() {
+        let w = work(0.0, 0.0, 2400.0, 1300.0);
+        // 96 logical px * 1.25 DPI = 120 physical px zone; horizontal size is
+        // 136*1.25=170, vertical 60*1.25=75.
+        let inside = PixelRect {
+            x: 1000,
+            y: 110,
+            width: 75,
+            height: 170,
+        };
+        let (edge, pos) = settle_free_drag(inside, w, 1.25, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 952.5, y: 110.0 });
+        assert_eq!(pos.x + 170.0 / 2.0, inside.center().0);
+        let outside = PixelRect {
+            x: 1000,
+            y: 121,
+            width: 75,
+            height: 170,
+        };
+        let (edge, pos) = settle_free_drag(outside, w, 1.25, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1000.0,
+                y: 121.0
+            }
+        );
+
+        let negative_work = work(-1920.0, -180.0, 1920.0, 1080.0);
+        let rect = PixelRect {
+            x: -1000,
+            y: -175,
+            width: 60,
+            height: 136,
+        };
+        let (edge, pos) = settle_free_drag(rect, negative_work, 1.0, DockEdge::Right, 3, 0.8);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: -1038.0,
+                y: -175.0
+            }
+        );
     }
 }

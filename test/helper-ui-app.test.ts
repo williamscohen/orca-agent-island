@@ -91,6 +91,7 @@ interface BootedApp {
   card: FakeElement
   toast: FakeElement
   fireInterval(ms: number): void
+  fireTimeout(ms: number): void
   pointerDown(target?: FakeElement): void
   pointerMove(x: number, y: number, pointerId?: number): void
   pointerUp(pointerId?: number): void
@@ -131,7 +132,7 @@ function bootApp(): BootedApp {
   const windowListeners = new Map<string, Listener[]>()
   const clock = { now: 1_700_000_000_000 }
   const intervals: { id: number; ms: number; fn: () => void }[] = []
-  const timeouts = new Map<number, () => void>()
+  const timeouts = new Map<number, { fn: () => void; ms: number }>()
   let nextTimer = 1
   class FakeDate extends Date {
     static override now(): number {
@@ -154,9 +155,9 @@ function bootApp(): BootedApp {
     window: windowObj,
     document,
     Date: FakeDate,
-    setTimeout: (fn: () => void, _ms: number): number => {
+    setTimeout: (fn: () => void, ms: number): number => {
       const id = nextTimer++
-      timeouts.set(id, fn)
+      timeouts.set(id, { fn, ms })
       return id
     },
     clearTimeout: (id: number): void => {
@@ -201,6 +202,12 @@ function bootApp(): BootedApp {
     if (!timer) throw new Error(`no interval registered for ${ms}ms`)
     timer.fn()
   }
+  const fireTimeout = (ms: number): void => {
+    const entry = [...timeouts.entries()].find(([, timer]) => timer.ms === ms)
+    if (!entry) throw new Error(`no timeout registered for ${ms}ms`)
+    timeouts.delete(entry[0])
+    entry[1].fn()
+  }
   return {
     sent,
     clock,
@@ -211,6 +218,7 @@ function bootApp(): BootedApp {
     card,
     toast,
     fireInterval,
+    fireTimeout,
     pointerDown,
     pointerMove,
     pointerUp,
@@ -808,6 +816,239 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       expanded: true
     }))
     expect(app.shell.getAttribute('data-card-side')).toBe('right')
+    expect(app.sent).toEqual([])
+  })
+})
+
+function itemsPayload(app: BootedApp, items: Record<string, unknown>[], overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return makePayload(app, {
+    snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items },
+    ...overrides
+  })
+}
+
+function wheelEvent(app: BootedApp, deltaY: number, deltaX: number): { prevented: boolean } {
+  const prevented = { value: false }
+  app.capsule.dispatch('wheel', {
+    deltaY,
+    deltaX,
+    preventDefault: () => {
+      prevented.value = true
+    }
+  })
+  return { prevented: prevented.value }
+}
+
+describe('helper app.js overflow button, capsule wheel scrolling and pointerenter hover', () => {
+  const manyItems = (count: number): Record<string, unknown>[] =>
+    Array.from({ length: count }, (_, index) =>
+      makeItem(`many-${String(index).padStart(2, '0')}`, { title: `任务 ${index}` })
+    )
+
+  it('renders the overflow as an accessible button that immediately toggles expanded/collapsed', () => {
+    const app = bootApp()
+    const eleven = manyItems(11)
+    app.applyState(itemsPayload(app, eleven, { expanded: false, visible: true }))
+    app.sent.length = 0
+    const overflow = app.capsule.querySelector('.overflow')!
+    expect(overflow).not.toBeNull()
+    expect(overflow.tagName).toBe('button')
+    expect(overflow.type).toBe('button')
+    expect(overflow.textContent).toBe('+3')
+    expect(overflow.title).toBe('还有 3 项，点击展开全部详情')
+    expect(overflow.getAttribute('aria-label')).toBe('还有 3 项，点击展开全部详情')
+
+    const expandClick = { value: false }
+    overflow.dispatch('click', slotEvent(expandClick))
+    expect(expandClick.value).toBe(true)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+
+    // After the native/Host side expands, clicking again collapses immediately.
+    app.applyState(itemsPayload(app, eleven, { expanded: true, visible: true }))
+    app.sent.length = 0
+    const expandedOverflow = app.capsule.querySelector('.overflow')!
+    expandedOverflow.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+  })
+
+  it('suppresses the first overflow click after a real drag and leaves short presses clickable', () => {
+    const app = bootApp()
+    const eleven = manyItems(11)
+    app.applyState(itemsPayload(app, eleven, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    app.pointerUp()
+    app.sent.length = 0
+    const overflow = app.capsule.querySelector('.overflow')!
+    const suppressed = { value: false }
+    overflow.dispatch('click', slotEvent(suppressed))
+    expect(suppressed.value).toBe(true)
+    expect(app.sent).toEqual([])
+    // The next genuine click is no longer suppressed.
+    overflow.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+  })
+
+  it('scrolls through all capsule items with vertical or horizontal wheel and clamps per snapshot', () => {
+    const app = bootApp()
+    const eleven = manyItems(11)
+    const allIds = eleven.map((item) => String(item.id))
+    app.applyState(itemsPayload(app, eleven, { expanded: false, visible: true }))
+    app.sent.length = 0
+    const visibleIds = (): string[] =>
+      app.capsule.querySelectorAll('.slot').map((slot) => slot.getAttribute('data-id') ?? '')
+    const overflowText = (): string => app.capsule.querySelector('.overflow')?.textContent ?? ''
+    const initial = visibleIds()
+    expect(initial).toHaveLength(8)
+    expect(app.capsule.children).toHaveLength(10) // grip + 8 slots + overflow
+    expect(overflowText()).toBe('+3')
+    const seen = new Set(initial)
+    const hidden = allIds.filter((id) => !seen.has(id))
+    expect(hidden).toHaveLength(3)
+
+    const first = wheelEvent(app, 1, 0)
+    expect(first.prevented).toBe(true)
+    const afterOne = visibleIds()
+    expect(afterOne).toHaveLength(8)
+    expect(afterOne).toEqual([...initial.slice(1), hidden[0]])
+    expect(app.capsule.children).toHaveLength(10) // slot count/height stays fixed
+    expect(overflowText()).toBe('+2')
+    expect(app.sent).toEqual([])
+
+    // Wheel deltaX also scrolls; negative/positive moves one slot per event.
+    expect(wheelEvent(app, 0, -1).prevented).toBe(true)
+    expect(visibleIds()).toEqual(initial)
+    expect(overflowText()).toBe('+3')
+    expect(wheelEvent(app, 0, 1).prevented).toBe(true)
+    expect(visibleIds()).toEqual(afterOne)
+    expect(overflowText()).toBe('+2')
+
+    // Reach the bottom: overflow shows ▲ and a bottom-specific label.
+    while (overflowText() !== '▲') {
+      wheelEvent(app, 1, 0)
+    }
+    const bottomIds = visibleIds()
+    expect(bottomIds).toHaveLength(8)
+    expect(app.capsule.children).toHaveLength(10)
+    for (const id of hidden) expect(bottomIds).toContain(id)
+    const bottomOverflow = app.capsule.querySelector('.overflow')!
+    expect(bottomOverflow.textContent).toBe('▲')
+    expect(bottomOverflow.title).toBe('已到底部，点击展开全部详情')
+    expect(bottomOverflow.getAttribute('aria-label')).toBe('已到底部，点击展开全部详情')
+    // Further scrolling at the bottom is a no-op and does not prevent default.
+    expect(wheelEvent(app, 5, 0).prevented).toBe(false)
+    expect(wheelEvent(app, 0, -5).prevented).toBe(true)
+    expect(overflowText()).toBe('+1')
+
+    // Reaching bottom again and receiving a smaller snapshot clamps the offset.
+    wheelEvent(app, 1, 0)
+    expect(overflowText()).toBe('▲')
+    app.applyState(itemsPayload(app, manyItems(9), { expanded: false, visible: true }))
+    const clamped = visibleIds()
+    expect(clamped).toHaveLength(8)
+    expect(overflowText()).toBe('▲')
+    expect(clamped).not.toContain('many-00')
+    // Snapshot with <= 8 items clears overflow and rejects wheel scrolling.
+    app.applyState(itemsPayload(app, manyItems(4), { expanded: false, visible: true }))
+    expect(visibleIds()).toHaveLength(4)
+    expect(app.capsule.querySelector('.overflow')).toBeNull()
+    expect(wheelEvent(app, 1, 0).prevented).toBe(false)
+    expect(wheelEvent(app, 0, 1).prevented).toBe(false)
+    expect(app.sent).toEqual([])
+  })
+
+  it('binds pointerenter on the capsule to request expansion without waiting for document mouseenter', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.capsule.dispatch('pointerenter', {})
+    expect(app.sent).toEqual([])
+    app.fireTimeout(60)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+  })
+})
+
+describe('helper app.js dsh brand, late Bot avatar naming and bottom edge', () => {
+  it('maps the dsh shell agent to the static DeepSeek brand icon', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('dsh-agent', { kind: 'agent', agent: 'dsh' }),
+      makeItem('deepseek-agent', { kind: 'agent', agent: 'deepseek' })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const rows = app.card.querySelectorAll('.row')
+    const dshRow = rows.find((row) => row.getAttribute('data-id') === 'dsh-agent')!
+    const dsRow = rows.find((row) => row.getAttribute('data-id') === 'deepseek-agent')!
+    const dshAvatar = dshRow.querySelector('.row-avatar')!
+    const dsAvatar = dsRow.querySelector('.row-avatar')!
+    const dshGlyph = dshAvatar.querySelector('.avatar-glyph')?.innerHTML ?? ''
+    const dsGlyph = dsAvatar.querySelector('.avatar-glyph')?.innerHTML ?? ''
+    expect(dshGlyph).toContain('<svg class="brand-icon"')
+    expect(dshGlyph).toBe(dsGlyph)
+    expect(dshGlyph).not.toContain('xmlns')
+    expect(dshGlyph).not.toContain('http://')
+    expect(dshGlyph).not.toContain('https://')
+    expect(dshAvatar.className).toContain('avatar-brand')
+    const slots = app.capsule.querySelectorAll('.slot')
+    const dshSlot = slots.find((slot) => slot.getAttribute('data-id') === 'dsh-agent')!
+    const dsSlot = slots.find((slot) => slot.getAttribute('data-id') === 'deepseek-agent')!
+    expect(dshSlot.querySelector('.avatar-glyph')?.innerHTML).toBe(dsSlot.querySelector('.avatar-glyph')?.innerHTML)
+  })
+
+  it('prefers the real Bot name once an Agent-looking item gets a cached avatar, updating names in place', () => {
+    const app = bootApp()
+    const item = makeItem('av-bot', {
+      kind: 'agent',
+      agent: 'claude',
+      botName: '高级开发',
+      avatarKey: 'mascot:Z9',
+      avatarBg: '#112233',
+      title: '任务 av-bot'
+    })
+    app.applyState(itemsPayload(app, [item], { expanded: true, visible: true }))
+    const row = app.card.querySelectorAll('.row').find((entry) => entry.getAttribute('data-id') === 'av-bot')!
+    const slot = app.capsule.querySelectorAll('.slot').find((entry) => entry.getAttribute('data-id') === 'av-bot')!
+    // No raster data yet: the Agent label stays primary.
+    expect(row.querySelector('.row-name')?.textContent).toBe('claude')
+    expect(slot.getAttribute('aria-label')).toBe('claude · 任务 av-bot')
+    const rowAvatar = row.querySelector('.row-avatar')!
+    expect(rowAvatar.querySelector('.avatar-img')).toBeNull()
+    expect(rowAvatar.className).toContain('avatar-brand')
+
+    // Late avatar arrives: real Bot avatar and Bot name replace the fallback in place.
+    expect(app.window.__agentIsland.setAvatar('mascot:Z9', SAFE_PNG_URI)).toBe(true)
+    expect(row.querySelector('.row-name')?.textContent).toBe('高级开发')
+    expect(rowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    expect(rowAvatar.style.backgroundColor).toBe('#112233')
+    expect(rowAvatar.getAttribute('data-avatar-key')).toBe('mascot:Z9')
+    expect(slot.getAttribute('aria-label')).toBe('高级开发 · 任务 av-bot')
+    expect(slot.title).toBe('高级开发 · 任务 av-bot')
+    const slotAvatar = slot.querySelector('.avatar')!
+    expect(slotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    expect(slotAvatar.getAttribute('data-avatar-key')).toBe('mascot:Z9')
+  })
+
+  it('accepts the bottom dock edge as horizontal with the detail card opening upward', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { dockEdge: 'bottom', expanded: false, visible: true }))
+    expect(app.shell.getAttribute('data-edge')).toBe('bottom')
+    expect(app.shell.getAttribute('data-card-side')).toBe('top')
+    app.sent.length = 0
+    app.applyState(makePayload(app, { dockEdge: 'bottom', expanded: true, visible: true }))
+    expect(app.shell.getAttribute('data-edge')).toBe('bottom')
+    expect(app.shell.getAttribute('data-card-side')).toBe('top')
+    expect(app.sent).toEqual([])
+    // A drag that settles on the bottom edge clears an in-flight drag.
+    app.applyState(makePayload(app, { dockEdge: 'top', expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    app.applyState(makePayload(app, { dockEdge: 'bottom', expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerMove(80, 30)
     expect(app.sent).toEqual([])
   })
 })

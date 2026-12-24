@@ -1,8 +1,18 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
+  PANEL_FOOTER_HTML,
+  PANEL_SLOT_IDS,
+  normalizePanelSectionHtml,
+  panelSectionSignature,
+  planPanelSlotUpdates,
+  renderAgentBrandSvg,
   renderFatalNoOrca,
+  renderFooter,
   renderHelper,
   renderLoading,
+  renderPanelSections,
+  renderPanelSkeleton,
   renderView,
   type PanelNotice
 } from '../src/panel/render'
@@ -360,7 +370,7 @@ const SAFE_PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x4
 const SAFE_WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
 
 function assertSafeAvatarDom(root: DomNode, html: string): void {
-  const allowedImgAttrs = new Set(['class', 'src', 'alt', 'width', 'height', 'loading'])
+  const allowedImgAttrs = new Set(['class', 'src', 'alt', 'width', 'height', 'decoding'])
   for (const el of allElements(root)) {
     if (el.tag === 'img') {
       expect(el.attrs.class).toBe('item-avatar-img')
@@ -419,7 +429,7 @@ describe('panel Bot avatars, custom position and island scale', () => {
     const items: IslandItemView[] = [
       botRow({ id: 'bot:item:writer:1', avatarKey: 'mascot:A1', avatarBg: '#AaBbCc', avatarEmoji: '🦄' }),
       botRow({ id: 'bot:item:writer:2', botName: 'Emoji Bot', avatarEmoji: '🤖' }),
-      botRow({ id: 'bot:item:writer:3', botName: 'Initial Bot' })
+      botRow({ id: 'bot:item:writer:3', botName: 'Initial Bot', agent: 'mystery' })
     ]
     const html = renderView(
       stateWithItems(items, { avatars: { 'mascot:A1': SAFE_PNG_URI, 'mascot:B2': SAFE_WEBP_URI } }),
@@ -439,8 +449,9 @@ describe('panel Bot avatars, custom position and island scale', () => {
       alt: '',
       width: '24',
       height: '24',
-      loading: 'lazy'
+      decoding: 'sync'
     })
+    expect('loading' in img.attrs).toBe(false)
     expect(byClass(doc, 'item-avatar-emoji')).toHaveLength(1)
     expect(textOf(avatars[1])).toBe('🤖')
     expect(byClass(doc, 'item-avatar-initial')).toHaveLength(1)
@@ -511,11 +522,12 @@ describe('panel Bot avatars, custom position and island scale', () => {
       expect(el.attrs.style).toBeUndefined()
     }
     // Short markup-like emoji strings stay literal text (escaped in HTML), while
-    // invalid emoji fields fall back to the Bot initial.
+    // invalid emoji fields fall back to the known Coding Agent brand SVG.
     expect(textOf(avatars[0])).toBe(xss('avatarEmoji').slice(0, 16))
     expect(textOf(avatars[1])).toBe('<b>💥</b>')
-    expect(textOf(avatars[2])).toBe('W')
-    expect(textOf(avatars[3])).toBe('W')
+    expect(avatars[2].attrs.class).toBe('item-avatar item-avatar-brand')
+    expect(avatars[3].attrs.class).toBe('item-avatar item-avatar-brand')
+    expect(allElements(avatars[2]).some((el) => el.tag === 'svg')).toBe(true)
     // Non-object avatar maps degrade instead of throwing.
     for (const avatars of [null, [], 'x', 3] as unknown as IslandStateView['avatars'][]) {
       const fallbackHtml = renderView(stateWithItems(
@@ -575,7 +587,7 @@ describe('panel Bot avatars, custom position and island scale', () => {
       type: 'range',
       min: '60',
       max: '130',
-      step: '5',
+      step: '1',
       value: '80',
       'data-setting': 'islandScale',
       'aria-label': '悬浮岛大小'
@@ -610,5 +622,231 @@ describe('panel Bot avatars, custom position and island scale', () => {
       expect(textOf(byId(invalidDoc, 'setting-islandScale-value')!)).toBe('80%')
       expect(allElements(invalidDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
     }
+  })
+})
+
+describe('panel incremental skeleton, static agent brand avatars and slider precision', () => {
+  const AGENT_BRAND_AGENTS = ['claude', 'codex', 'antigravity', 'gemini', 'deepseek', 'cursor', 'opencode']
+
+  function relativeState(): IslandStateView {
+    const base = stateWithItems([botRow({ id: 'bot:item:writer:9', title: 'Alpha' })], {
+      customPosition: { x: 12, y: 34 },
+      settings: { ...evilState().settings, dockEdge: 'bottom', islandScale: 1.14 }
+    })
+    return {
+      ...base,
+      botMonitor: {
+        ...base.botMonitor,
+        enabled: true,
+        ok: true,
+        lastError: null,
+        lastPolledAt: NOW - 5000,
+        throttled: false,
+        pollIntervalMs: 120_000
+      }
+    }
+  }
+
+  it('mounts a fixed eight-slot skeleton and maps every section to its slot', () => {
+    expect(PANEL_SLOT_IDS).toEqual([
+      'slot-topbar',
+      'slot-notice',
+      'slot-banner',
+      'slot-kpis',
+      'slot-items',
+      'slot-settings',
+      'slot-helper',
+      'slot-footer'
+    ])
+    const skeleton = renderPanelSkeleton()
+    const doc = parseHtml(skeleton)
+    assertSafeDom(doc, skeleton)
+    for (const slot of PANEL_SLOT_IDS) {
+      expect(byId(doc, slot), slot).not.toBeNull()
+      expect(byId(doc, slot)?.tag).toBe('div')
+    }
+    expect(byId(doc, 'panel-skeleton')).not.toBeNull()
+    expect(renderFooter()).toBe(PANEL_FOOTER_HTML)
+
+    const sections = renderPanelSections(relativeState(), { now: NOW })
+    expect(Object.keys(sections).sort()).toEqual([...PANEL_SLOT_IDS].sort())
+    expect(sections['slot-footer']).toBe(PANEL_FOOTER_HTML)
+    expect(sections['slot-banner']).toBe('')
+    expect(renderPanelSections({ ...relativeState(), degraded: true }, { now: NOW })['slot-banner']).not.toBe('')
+    // Full renderView still embeds every section for the legacy/XSS templates.
+    const full = renderView(relativeState(), { now: NOW })
+    for (const slot of PANEL_SLOT_IDS) {
+      expect(full, slot).toContain(sections[slot])
+    }
+  })
+
+  it('normalizes clock-only text in signatures and ignores unchanged sections', () => {
+    const itemsHtml = '<div class="item-meta"><span data-elapsed-id="a">42 秒</span></div>'
+    expect(panelSectionSignature('slot-items', itemsHtml)).toBe(
+      panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟'))
+    )
+    expect(panelSectionSignature('slot-items', itemsHtml)).not.toBe(
+      panelSectionSignature('slot-items', itemsHtml.replace('data-elapsed-id="a"', 'data-elapsed-id="b"'))
+    )
+    expect(panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟'))).not.toBe(
+      panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟').replace('class="item-meta"', 'class="item-meta changed"'))
+    )
+    const settingsHtml = '<span data-relative-ts="123">5 秒前</span>'
+    expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
+      panelSectionSignature('slot-settings', settingsHtml.replace('5 秒前', '10 分钟前'))
+    )
+    expect(panelSectionSignature('slot-settings', settingsHtml)).not.toBe(
+      panelSectionSignature('slot-settings', settingsHtml.replace('data-relative-ts="123"', 'data-relative-ts="124"'))
+    )
+    expect(normalizePanelSectionHtml('slot-footer', '<span data-elapsed-id="a">42 秒</span>')).toBe(
+      '<span data-elapsed-id="a">42 秒</span>'
+    )
+
+    const state = relativeState()
+    const early = renderPanelSections(state, { now: NOW })
+    const later = renderPanelSections(state, { now: NOW + 600_000 })
+    // Clock advance changes only relative-time text inside the settings slot.
+    expect(early['slot-items']).toBe(later['slot-items'])
+    expect(early['slot-settings']).not.toBe(later['slot-settings'])
+    expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
+      panelSectionSignature('slot-settings', later['slot-settings'])
+    )
+    // A new elapsedMs from a later snapshot changes items HTML text only; the
+    // normalized signature stays equal so the slot is refreshed by tick().
+    const elapsedState = {
+      ...state,
+      items: [botRow({ id: 'bot:item:writer:9', title: 'Alpha', elapsedMs: 5000 })]
+    }
+    const elapsedSections = renderPanelSections(elapsedState, { now: NOW })
+    expect(early['slot-items']).not.toBe(elapsedSections['slot-items'])
+    expect(panelSectionSignature('slot-items', early['slot-items'])).toBe(
+      panelSectionSignature('slot-items', elapsedSections['slot-items'])
+    )
+  })
+
+  it('plans only changed slots, preserves settings while dragging and updates everything on first mount', () => {
+    const stateA = stateWithItems([botRow({ id: 'bot:item:writer:1', title: 'Alpha' })], {
+      customPosition: { x: 12, y: 34 }
+    })
+    const sectionsA = renderPanelSections(stateA, { now: NOW })
+    const first = planPanelSlotUpdates({}, sectionsA)
+    expect(first.updates.map((update) => update.slot)).toEqual([...PANEL_SLOT_IDS])
+    expect(Object.keys(first.signatures).sort()).toEqual([...PANEL_SLOT_IDS].sort())
+
+    // Clock-only advance produces no updates at all: zero innerHTML rewrites.
+    const clockOnly = planPanelSlotUpdates(first.signatures, renderPanelSections(stateA, { now: NOW + 300_000 }))
+    expect(clockOnly.updates).toEqual([])
+
+    // A title change touches only the items slot.
+    const stateB = {
+      ...stateA,
+      items: [botRow({ id: 'bot:item:writer:1', title: 'Beta' })]
+    }
+    const sectionsB = renderPanelSections(stateB, { now: NOW + 300_000 })
+    const titlePlan = planPanelSlotUpdates(first.signatures, sectionsB)
+    expect(titlePlan.updates.map((update) => update.slot)).toEqual(['slot-items'])
+    expect(titlePlan.updates[0].html).toBe(sectionsB['slot-items'])
+
+    // Settings change while dragging the slider is deferred entirely.
+    const stateC = { ...stateB, settings: { ...stateB.settings, islandScale: 1.14 } }
+    const sectionsC = renderPanelSections(stateC, { now: NOW + 300_000 })
+    const skipped = planPanelSlotUpdates(titlePlan.signatures, sectionsC, { skipSettings: true })
+    expect(skipped.updates).toEqual([])
+    expect(skipped.signatures['slot-settings']).toBe(titlePlan.signatures['slot-settings'])
+
+    // When settings and items both change during a drag, only items update.
+    const stateD = {
+      ...stateB,
+      settings: { ...stateB.settings, islandScale: 1.14 },
+      items: [botRow({ id: 'bot:item:writer:1', title: 'Gamma' })]
+    }
+    const sectionsD = renderPanelSections(stateD, { now: NOW + 300_000 })
+    const dragWithItems = planPanelSlotUpdates(titlePlan.signatures, sectionsD, { skipSettings: true })
+    expect(dragWithItems.updates.map((update) => update.slot)).toEqual(['slot-items'])
+
+    // Once the drag finishes the pending settings change lands.
+    const afterDrag = planPanelSlotUpdates(dragWithItems.signatures, renderPanelSections(stateD, { now: NOW + 300_000 }))
+    expect(afterDrag.updates.map((update) => update.slot)).toEqual(['slot-settings'])
+    expect(afterDrag.updates[0].html).toContain('step="1"')
+    expect(afterDrag.updates[0].html).toContain('value="114"')
+  })
+
+  it('drives incremental slot updates and in-place clocks from panel/main.ts', () => {
+    const panelMain = readFileSync(new URL('../src/panel/main.ts', import.meta.url), 'utf8')
+    expect(panelMain).toContain('renderPanelSkeleton()')
+    expect(panelMain).toContain('planPanelSlotUpdates')
+    expect(panelMain).toContain('skipSettings: sliderDragging')
+    expect(panelMain).toContain('container.innerHTML = update.html')
+    expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-elapsed-id]')")
+    expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-relative-ts]')")
+    expect(panelMain).toContain('el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now))')
+    expect(panelMain).toContain('el.textContent = formatRelativeTime(ts, now)')
+    expect(panelMain).not.toContain('root.innerHTML = renderView')
+    expect(panelMain).not.toContain('renderView(')
+    const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    expect(panelStyles).toContain('#panel-skeleton')
+    expect(panelStyles).toContain("[id^='slot-']")
+    expect(panelStyles).toContain('display: contents')
+  })
+
+  it('renders concise static inline SVG brand avatars with no xmlns, links or scripts', () => {
+    for (const agent of AGENT_BRAND_AGENTS) {
+      const svg = renderAgentBrandSvg(agent, '')
+      expect(svg, agent).not.toBeNull()
+      expect(svg!, agent).toContain('class="item-avatar item-avatar-brand"')
+      expect(svg!, agent).toContain('<svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24"')
+      expect(svg!, agent).not.toContain('xmlns')
+      expect(svg!, agent).not.toContain('http://')
+      expect(svg!, agent).not.toContain('https://')
+      expect(svg!, agent).not.toContain('<script')
+      expect(svg!, agent).not.toContain('onerror')
+      const doc = parseHtml(svg!)
+      assertSafeDom(doc, svg!)
+      expect(byClass(doc, 'item-avatar-brand')).toHaveLength(1)
+      expect(allElements(doc).some((el) => el.tag === 'svg')).toBe(true)
+      expect(allElements(doc).some((el) => 'xmlns' in el.attrs)).toBe(false)
+    }
+    // DeepSeek shell agent id maps to the same static brand glyph.
+    expect(renderAgentBrandSvg('dsh', '')).toBe(renderAgentBrandSvg('deepseek', ''))
+    expect(renderAgentBrandSvg('claude-code', '')).toBe(renderAgentBrandSvg('claude', ''))
+    expect(renderAgentBrandSvg('MysteryAgent', '')).toBeNull()
+    expect(renderAgentBrandSvg('', '')).toBeNull()
+
+    const html = renderView(
+      stateWithItems([
+        botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'dsh' })
+      ]),
+      { now: NOW }
+    )
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const avatar = byClass(doc, 'item-avatar-brand')[0]
+    expect(avatar).toBeDefined()
+    expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
+    expect(allElements(avatar).some((el) => el.tag === 'img')).toBe(false)
+    // The full HTML uses no external URLs or lazy-loaded data images.
+    expect(html).not.toContain('loading="lazy"')
+    const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
+    expect(renderSource).not.toContain('loading="lazy"')
+    expect(renderSource).toContain('decoding="sync"')
+  })
+
+  it('shows the exact 114% slider value for islandScale 1.14 with step 1', () => {
+    const state = stateWithItems([botRow({})], {
+      settings: { ...evilState().settings, islandScale: 1.14 }
+    })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const input = byId(doc, 'setting-islandScale')!
+    expect(input.attrs).toMatchObject({
+      type: 'range',
+      min: '60',
+      max: '130',
+      step: '1',
+      value: '114'
+    })
+    expect(textOf(byId(doc, 'setting-islandScale-value')!)).toBe('114%')
+    expect(byClass(doc, 'setting-hint').map(textOf).join('\n')).toContain('60%–130%')
   })
 })

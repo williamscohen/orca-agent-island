@@ -1236,6 +1236,52 @@ describe('HelperManager avatar and free-position protocol state', () => {
     await manager.dispose()
   })
 
+  it('forgets per-process bookkeeping for dropped avatar keys so evicted keys resend when re-added', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const avatarLines = (): Array<Record<string, unknown>> =>
+      parseLines(child).filter((msg) => msg.type === 'avatar')
+
+    manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:abcdef0123456789': PNG_URI })
+    expect(avatarLines()).toEqual([
+      { type: 'avatar', key: 'mascot:A1', dataUri: WEBP_URI },
+      { type: 'avatar', key: 'upload:v1:abcdef0123456789', dataUri: PNG_URI }
+    ])
+
+    // Evict B while A stays active: no new wire message, but B must be forgotten.
+    manager.setAvatars({ 'mascot:A1': WEBP_URI })
+    expect(avatarLines()).toHaveLength(2)
+
+    // Re-adding B with the exact same URI must resend it.
+    manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:abcdef0123456789': PNG_URI })
+    expect(avatarLines().slice(2)).toEqual([
+      { type: 'avatar', key: 'upload:v1:abcdef0123456789', dataUri: PNG_URI }
+    ])
+
+    // Evicting everything and re-adding both resends both in target order.
+    manager.setAvatars({})
+    expect(avatarLines()).toHaveLength(3)
+    manager.setAvatars({ 'upload:v1:abcdef0123456789': PNG_URI, 'mascot:B2': WEBP_URI })
+    expect(avatarLines().slice(3)).toEqual([
+      { type: 'avatar', key: 'upload:v1:abcdef0123456789', dataUri: PNG_URI },
+      { type: 'avatar', key: 'mascot:B2', dataUri: WEBP_URI }
+    ])
+    // Invalid-only entries also clear stale bookkeeping and send nothing.
+    manager.setAvatars({ 'bad key': PNG_URI })
+    expect(avatarLines()).toHaveLength(5)
+    manager.setAvatars({ 'mascot:A1': WEBP_URI })
+    expect(avatarLines().slice(5)).toEqual([
+      { type: 'avatar', key: 'mascot:A1', dataUri: WEBP_URI }
+    ])
+    for (const msg of avatarLines()) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+    await manager.dispose()
+  })
+
   it('flushes saved config and avatars when the helper becomes ready, then replays all after restart', async () => {
     const custom = await createCustomBinary()
     const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))

@@ -19,9 +19,18 @@ import {
   VISIBILITY_LABELS,
   currentElapsed,
   formatElapsed,
-  formatRelativeTime
+  formatRelativeTime,
+  parseScaleInputValue
 } from './format'
-import { renderFatalNoOrca, renderLoading, renderView } from './render'
+import {
+  PANEL_SLOT_IDS,
+  planPanelSlotUpdates,
+  renderFatalNoOrca,
+  renderLoading,
+  renderPanelSections,
+  renderPanelSkeleton,
+  type PanelSlotId
+} from './render'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -44,6 +53,8 @@ let scaleDraft: number | null = null
 let scaleLiveTimer: ReturnType<typeof setTimeout> | null = null
 let scaleLiveValue: number | null = null
 let scaleRequestSeq = 0
+let skeletonMounted = false
+const sectionSignatures: Partial<Record<PanelSlotId, string>> = {}
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -165,9 +176,15 @@ function restoreFocus(
   }
 }
 
+function resetPanelSkeleton(): void {
+  skeletonMounted = false
+  for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot]
+}
+
 function render(): void {
   if (!root) return
   if (!frame) {
+    resetPanelSkeleton()
     root.innerHTML = renderFatalNoOrca()
     return
   }
@@ -178,11 +195,36 @@ function render(): void {
       ? ([active.selectionStart, active.selectionEnd] as const)
       : null
   if (!current) {
+    resetPanelSkeleton()
     root.innerHTML = renderLoading(loading, connectError)
     restoreFocus(activeId, selection)
     return
   }
-  root.innerHTML = renderView(current, { pending, notice, pathDraft, pathDirty, now: Date.now() })
+  if (!skeletonMounted || !document.getElementById('slot-topbar')) {
+    // First render mounts the fixed skeleton once; later state pushes only
+    // replace the individual slot whose real content signature changed.
+    root.innerHTML = renderPanelSkeleton()
+    skeletonMounted = true
+    for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot]
+  }
+  const sections = renderPanelSections(current, {
+    pending,
+    notice,
+    pathDraft,
+    pathDirty,
+    now: Date.now()
+  })
+  const plan = planPanelSlotUpdates(sectionSignatures, sections, {
+    skipSettings: sliderDragging
+  })
+  for (const slot of PANEL_SLOT_IDS) {
+    if (plan.signatures[slot] !== undefined) sectionSignatures[slot] = plan.signatures[slot]
+  }
+  for (const update of plan.updates) {
+    const container = document.getElementById(update.slot)
+    if (container) container.innerHTML = update.html
+  }
+  tick()
   restoreFocus(activeId, selection)
 }
 
@@ -254,15 +296,6 @@ async function updateSettings(
     const result = await frame!.plugin.request('island.settings.update', patch)
     handleActionResult(result, okText, '保存设置失败。')
   })
-}
-
-function parseScaleInputValue(raw: string): number {
-  const numeric = Number(raw)
-  if (!Number.isFinite(numeric)) {
-    return current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE
-  }
-  const pct = Math.max(60, Math.min(130, Math.round(numeric)))
-  return Math.round(pct) / 100
 }
 
 function clearScaleLiveTimer(): void {
@@ -574,7 +607,7 @@ function onPointerDown(event: Event): void {
   const target = event.target as HTMLElement | null
   if (target instanceof HTMLInputElement && target.id === 'setting-islandScale') {
     sliderDragging = true
-    scaleDraft = parseScaleInputValue(target.value)
+    scaleDraft = parseScaleInputValue(target.value, current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE)
   }
 }
 
@@ -587,7 +620,7 @@ function onInput(event: Event): void {
   const target = event.target as HTMLElement | null
   if (target instanceof HTMLInputElement && target.id === 'setting-islandScale') {
     sliderDragging = true
-    const scale = parseScaleInputValue(target.value)
+    const scale = parseScaleInputValue(target.value, current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE)
     scaleDraft = scale
     updateScaleReadout(scale)
     scheduleScaleLiveUpdate(scale)
@@ -650,12 +683,12 @@ function boot(): void {
     frame.plugin.on('island.state', (state) => {
       if (!adoptState(state)) return
       if (sliderDragging) {
-        // Keep the locally dragged value and avoid rebuilding the range input
-        // under the pointer; the final `change`/`pointerup` commits it.
+        // Keep the locally dragged value; `render()` skips the settings slot
+        // while dragging so the range input under the pointer is not rebuilt,
+        // while other sections still receive real updates.
         if (scaleDraft !== null && current) {
           current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
         }
-        return
       }
       render()
     })

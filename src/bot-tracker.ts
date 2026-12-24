@@ -131,6 +131,8 @@ interface BotEntryInternal {
 
 export interface BotAvatarResolver {
   refresh(): Promise<BotAvatarSnapshot>
+  /** Optional synchronous view of the latest session refresh (BotAvatarStore). */
+  getSnapshot?(): BotAvatarSnapshot
 }
 
 export interface BotTrackerOptions {
@@ -509,6 +511,11 @@ export class BotTracker {
   private avatarFor(bot: BotInfo): BotAvatarRecord | undefined {
     if (!this.avatarSnapshot) return undefined
     return this.avatarSnapshot.byId.get(bot.id) ?? this.avatarSnapshot.byName.get(bot.name)
+  }
+
+  /** Latest avatar lookup snapshot from the last successful Bot poll, if any. */
+  getAvatarSnapshot(): BotAvatarSnapshot | null {
+    return this.avatarSnapshot
   }
 
   /** Validated raster avatar data URIs from the latest Bot poll (key -> URI). */

@@ -13,6 +13,7 @@ import {
   applyBotAvatarFields,
   hasPngMagic,
   hasWebpMagic,
+  isWorkspaceInBotFolder,
   resolveOrcaAssetsDirCandidates
 } from '../src/bot-avatar'
 import type { IslandItemView } from '../src/types'
@@ -484,5 +485,40 @@ describe('bot-avatar validation, safety and cache', () => {
     await writeFile(fileRoot, 'not a dir')
     const fileStore = new BotAvatarStore({ botsRoot: fileRoot, log: (m) => logs.push(m) })
     expect((await fileStore.refresh()).byId.size).toBe(0)
+  })
+})
+
+describe('bot-avatar workspace folder matching', () => {
+  it('exposes botsRoot on refresh snapshots including empty/error results', async () => {
+    const snap = await store().refresh()
+    expect(snap.botsRoot).toBe(path.resolve(botsRoot))
+    const missing = new BotAvatarStore({ botsRoot: path.join(root, 'nope'), log: () => {} })
+    expect((await missing.refresh()).botsRoot).toBe(path.resolve(root, 'nope'))
+  })
+
+  it('matches only workspaces inside the exact bot folder boundary', () => {
+    const folderDir = path.resolve(botsRoot, 'alpha')
+    expect(isWorkspaceInBotFolder(folderDir, botsRoot, 'alpha')).toBe(true)
+    expect(isWorkspaceInBotFolder(path.join(folderDir, 'sub', 'nested'), botsRoot, 'alpha')).toBe(true)
+    // Sibling prefixes must never be treated as descendants.
+    expect(isWorkspaceInBotFolder(path.join(botsRoot, 'alpha-extra'), botsRoot, 'alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(path.join(botsRoot, 'alpha2'), botsRoot, 'alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(path.join(botsRoot, 'alphabet', 'sub'), botsRoot, 'alpha')).toBe(false)
+    // Other folders and paths outside botsRoot do not match.
+    expect(isWorkspaceInBotFolder(path.join(botsRoot, 'beta'), botsRoot, 'alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(path.resolve(root, 'work', 'alpha'), botsRoot, 'alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(path.join(botsRoot, 'alpha', '..', 'beta'), botsRoot, 'alpha')).toBe(false)
+    // Relative/textual traversal in the folder name is rejected.
+    expect(isWorkspaceInBotFolder(folderDir, botsRoot, '..')).toBe(false)
+    expect(isWorkspaceInBotFolder(folderDir, botsRoot, '../alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(folderDir, botsRoot, 'sub/alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(folderDir, botsRoot, '')).toBe(false)
+    expect(isWorkspaceInBotFolder('', botsRoot, 'alpha')).toBe(false)
+    expect(isWorkspaceInBotFolder(folderDir, '', 'alpha')).toBe(false)
+    // Windows case-insensitive drive/path comparison.
+    if (process.platform === 'win32') {
+      expect(isWorkspaceInBotFolder(folderDir.toUpperCase(), botsRoot, 'alpha')).toBe(true)
+      expect(isWorkspaceInBotFolder(path.join(folderDir, 'SUB'), botsRoot, 'ALPHA')).toBe(true)
+    }
   })
 })

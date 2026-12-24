@@ -39,7 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::drag::{drag_should_finish, drag_window_rect};
 use crate::engine::{Effects, Engine};
-use crate::layout::{place_detailed, PixelRect, WorkArea};
+use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
 use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
 use crate::platform::{platform_name, UserEvent};
 use crate::protocol::{
@@ -574,30 +574,42 @@ impl WinApp {
         };
         let rect = drag.current_rect;
         let (cx, cy) = rect.center();
-        let (work, _scale) = self.work_and_scale_for_point(cx.round() as i32, cy.round() as i32);
-        // Free placement: keep the current dock edge and clamp the released
-        // capsule top-left inside the owning/nearest monitor work area. No
-        // edge snapping or re-centering.
-        let max_x = work.right() - rect.width as f64;
-        let max_y = work.bottom() - rect.height as f64;
-        let x = (rect.x as f64).max(work.x).min(max_x.max(work.x)).round() as i32;
-        let y = (rect.y as f64).max(work.y).min(max_y.max(work.y)).round() as i32;
-        let clamped = PixelRect { x, y, ..rect };
-        let position = CustomPosition {
-            x: x as f64,
-            y: y as f64,
-        };
-        let edge = self.engine.state.config.dock_edge;
+        let (work, scale) = self.work_and_scale_for_point(cx.round() as i32, cy.round() as i32);
+        let current_edge = self.engine.state.config.dock_edge;
+        let item_count = self
+            .engine
+            .state
+            .snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.items.len())
+            .unwrap_or(0);
+        // Smart free-drag settle: near top/bottom becomes a horizontal capsule,
+        // elsewhere the screen half picks a vertical edge, while preserving the
+        // released position/centre instead of snapping back to the centre.
+        let (edge, position) = settle_free_drag(
+            rect,
+            work,
+            scale,
+            current_edge,
+            item_count,
+            self.engine.state.config.scale,
+        );
         let mut fx = Effects::default();
+        if self.engine.state.set_dock_edge(edge) {
+            fx.ui = true;
+            fx.layout = true;
+        }
         if self.engine.state.set_position(Some(position)) {
             fx.ui = true;
             fx.layout = true;
         }
         self.engine.state.expanded = false;
+        let x = position.x.round() as i32;
+        let y = position.y.round() as i32;
         fx.push(HelperMessage::DockMoved {
             edge,
-            x: Some(clamped.x as f64),
-            y: Some(clamped.y as f64),
+            x: Some(x as f64),
+            y: Some(y as f64),
         });
         emit_all(&fx.emit);
         self.last_rect = None;

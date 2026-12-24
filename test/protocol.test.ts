@@ -190,11 +190,11 @@ describe('decode fault tolerance', () => {
     const cases = [
       { type: 'theme', mode: 'sepia' },
       { type: 'config', revision: -1, visible: true, visibility: 'always', dockEdge: 'left', monitorBot: true, locale: 'zh-CN' },
-      { type: 'config', revision: 1, visible: true, visibility: 'always', dockEdge: 'bottom', monitorBot: true, locale: 'zh-CN' },
+      { type: 'config', revision: 1, visible: true, visibility: 'always', dockEdge: 'diagonal', monitorBot: true, locale: 'zh-CN' },
       { type: 'config', revision: 1, visible: true, visibility: 'always', dockEdge: 'left', monitorBot: true, locale: 'en-US' },
       { type: 'ready', protocol: 2, helperVersion: '0.1.0', platform: 'win32-x64' },
       { type: 'ready', protocol: 1, helperVersion: '0.1.0', platform: 'linux-x64' },
-      { type: 'dock_moved', edge: 'bottom' },
+      { type: 'dock_moved', edge: 'diagonal' },
       { type: 'dock_moved', edge: 'left', x: 'nope' },
       { type: 'focus_terminal', workspaceId: 'ws' },
       { type: 'open_bot_chat', bot: '', chatId: 'c1' },
@@ -692,5 +692,33 @@ describe('avatar, free position and scale protocol extensions', () => {
     expect(sanitized.items[0].avatarBg).toBeUndefined()
     expect(sanitized.items[0].avatarEmoji).toBeUndefined()
     expect(decodeWorkerLine(encodeWorkerMessage(sanitized)).ok).toBe(true)
+  })
+})
+
+describe('bottom dock edge protocol round-trips', () => {
+  it('encodes and decodes config with each dock edge including bottom', () => {
+    for (const dockEdge of ['left', 'right', 'top', 'bottom'] as const) {
+      const config: ConfigMessage = { ...CONFIG, dockEdge }
+      const line = encodeWorkerMessage(config)
+      const decoded = decodeWorkerLine(line)
+      expect(decoded.ok, dockEdge).toBe(true)
+      if (decoded.ok) expect(decoded.message).toEqual(config)
+    }
+    expect(decodeWorkerLine(JSON.stringify({ ...CONFIG, dockEdge: 'bottom' })).ok).toBe(true)
+    expect(decodeWorkerLine(JSON.stringify({ ...CONFIG, dockEdge: 'diagonal' })).ok).toBe(false)
+  })
+
+  it('encodes and decodes dock_moved on the bottom edge with optional coordinates', () => {
+    for (const message of [
+      { type: 'dock_moved' as const, edge: 'bottom' as const, x: 42, y: 900.5 },
+      { type: 'dock_moved' as const, edge: 'bottom' as const },
+      { type: 'dock_moved' as const, edge: 'bottom' as const, x: -300, y: -450 }
+    ]) {
+      const decoded = decodeHelperLine(encodeHelperMessage(message))
+      expect(decoded.ok, JSON.stringify(message)).toBe(true)
+      if (decoded.ok) expect(decoded.message).toEqual(message)
+    }
+    expect(decodeHelperLine(JSON.stringify({ type: 'dock_moved', edge: 'bottom', x: 'nope' })).ok).toBe(false)
+    expect(decodeHelperLine(JSON.stringify({ type: 'dock_moved', edge: 'diagonal' })).ok).toBe(false)
   })
 })

@@ -11,6 +11,7 @@ import {
   formatRelativeTime,
   formatTokens,
   isUnreadFinished,
+  parseScaleInputValue,
   phaseLabel,
   phaseTone,
   platformLabel,
@@ -167,7 +168,7 @@ describe('labels and tones', () => {
     expect(VISIBILITY_LABELS['when-minimized']).toBe('仅 Orca 最小化时')
     expect(VISIBILITY_LABELS['when-unfocused']).toBe('Orca 失去焦点时')
     expect(VISIBILITY_LABELS.always).toBe('始终显示')
-    expect(DOCK_LABELS).toEqual({ left: '左侧', right: '右侧', top: '顶部' })
+    expect(DOCK_LABELS).toEqual({ left: '左侧', right: '右侧', top: '顶部', bottom: '底部' })
     expect(platformLabel('win32-x64')).toContain('Windows')
     expect(platformLabel('darwin-arm64')).toContain('Apple Silicon')
     expect(platformLabel('darwin-x64')).toContain('Intel')
@@ -199,7 +200,7 @@ describe('botHint', () => {
     expect(hint).not.toContain('<img')
     expect(hint).toContain('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;quoted&quot;')
     expect(hint).toContain('30 秒前')
-    expect(hint).toContain('（上次成功 30 秒前）')
+    expect(hint).toContain(`（上次成功 <span data-relative-ts="${now - 30_000}">30 秒前</span>）`)
     expect(hint).toContain('轮询异常：')
   })
 
@@ -239,5 +240,27 @@ describe('item helpers', () => {
     expect(currentElapsed({ state: 'failed', elapsedMs: 2_000 }, 1000, 9000)).toBe(2_000)
     expect(currentElapsed({ state: 'working', elapsedMs: 5_000 }, Number.NaN, 9000)).toBe(5_000)
     expect(currentElapsed({ state: 'working', elapsedMs: -10 }, 1000, 500)).toBe(0)
+  })
+})
+
+describe('island scale slider input parsing', () => {
+  it('maps exact percent inputs including 1.14 / 114 without snapping to 5% steps', () => {
+    expect(parseScaleInputValue('114')).toBe(1.14)
+    expect(parseScaleInputValue('80')).toBe(0.8)
+    expect(parseScaleInputValue('60')).toBe(0.6)
+    expect(parseScaleInputValue('130')).toBe(1.3)
+    expect(parseScaleInputValue('113')).toBe(1.13)
+    expect(parseScaleInputValue('115')).toBe(1.15)
+    expect(parseScaleInputValue('112.9')).toBe(1.13)
+  })
+
+  it('clamps the percent range and falls back for non-finite raw values', () => {
+    expect(parseScaleInputValue('59')).toBe(0.6)
+    expect(parseScaleInputValue('131')).toBe(1.3)
+    expect(parseScaleInputValue('')).toBe(0.8)
+    expect(parseScaleInputValue('abc')).toBe(0.8)
+    expect(parseScaleInputValue('NaN')).toBe(0.8)
+    expect(parseScaleInputValue('Infinity')).toBe(0.8)
+    expect(parseScaleInputValue('junk', 1.14)).toBe(1.14)
   })
 })

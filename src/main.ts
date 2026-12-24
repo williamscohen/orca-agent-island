@@ -23,7 +23,13 @@ import {
   type BotCli,
   type BotTrackerOptions
 } from './bot-tracker'
-import { BotAvatarStore } from './bot-avatar'
+import {
+  BotAvatarStore,
+  applyBotAvatarFields,
+  isWorkspaceInBotFolder,
+  type BotAvatarRecord,
+  type BotAvatarSnapshot
+} from './bot-avatar'
 import { createOrcaCli, type OrcaCli } from './cli'
 import {
   HelperManager,
@@ -80,6 +86,90 @@ export const HELPER_ENABLED_STORAGE_KEY = 'helperEnabled'
 export const THEME_STORAGE_KEY = 'islandTheme'
 export const POSITION_STORAGE_KEY = 'islandPosition'
 const NOTIFY_COOLDOWN_MS = 1200
+
+const BOT_CHAT_PANE_PATTERN = /^structured-agent-session-([0-9a-f-]{36}):/i
+
+/** Extracts the structured Bot chat id from a pane key / entry id, if any. */
+export function botChatIdFromPane(
+  item: Pick<IslandItemView, 'id' | 'terminalId'>,
+  paneKey?: string
+): string | null {
+  const candidates: (string | undefined)[] = [
+    paneKey,
+    item.terminalId,
+    item.id.startsWith('agent:pane:') ? item.id.slice('agent:pane:'.length) : undefined,
+    item.id
+  ]
+  for (const candidate of candidates) {
+    if (!candidate) continue
+    const match = BOT_CHAT_PANE_PATTERN.exec(candidate)
+    if (match) return match[1]
+  }
+  return null
+}
+
+/** Picks the local Bot record for an AgentTracker item: workspace path first,
+ *  then exact workspace name, then (pane-only entries without a workspace
+ *  name) the exact title. */
+export function matchBotRecordForAgentItem(
+  item: Pick<IslandItemView, 'id' | 'title' | 'workspaceName'>,
+  workspacePath: string | undefined,
+  snapshot: BotAvatarSnapshot | null | undefined
+): BotAvatarRecord | undefined {
+  if (!snapshot) return undefined
+  if (workspacePath && snapshot.botsRoot) {
+    const seen = new Set<string>()
+    const records: BotAvatarRecord[] = []
+    for (const record of [...snapshot.byId.values(), ...snapshot.byName.values()]) {
+      const key = `${record.id}\u0000${record.folder}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      records.push(record)
+    }
+    for (const record of records) {
+      if (isWorkspaceInBotFolder(workspacePath, snapshot.botsRoot, record.folder)) return record
+    }
+  }
+  if (item.workspaceName) {
+    return snapshot.byName.get(item.workspaceName)
+  }
+  if (item.id.startsWith('agent:pane:')) {
+    return snapshot.byName.get(item.title)
+  }
+  return undefined
+}
+
+/** Stable panel-state signature: ignores generatedAt and clock-derived
+ *  nonterminal elapsed times so no-op pushes do not post duplicates. */
+export function panelStateSignature(state: IslandStateView): string {
+  const items = state.items.map((item) => {
+    const terminal = item.state === 'done' || item.state === 'failed'
+    if (terminal) return item
+    const copy: Omit<IslandItemView, 'elapsedMs'> & { elapsedMs?: number } = { ...item }
+    delete copy.elapsedMs
+    return copy
+  })
+  const avatars = state.avatars
+    ? Object.keys(state.avatars)
+        .sort()
+        .map((key) => [key, state.avatars?.[key] ?? ''])
+    : []
+  return JSON.stringify({
+    settings: state.settings,
+    islandVisible: state.islandVisible,
+    counts: state.counts,
+    items,
+    helper: state.helper,
+    botMonitor: state.botMonitor,
+    degraded: state.degraded,
+    degradedReason: state.degradedReason,
+    protocolVersion: state.protocolVersion,
+    platform: state.platform,
+    helperVersion: state.helperVersion,
+    customPosition: state.customPosition,
+    avatars
+  })
+}
 
 export interface RuntimeOverrides {
   /** Helper platform override (`null` = unsupported, for tests). */
@@ -208,6 +298,9 @@ export class AgentIslandRuntime {
   private readonly disposables: { dispose(): void }[] = []
 
   private readonly botAvatars: BotAvatarResolver
+  private initialAvatarSnapshot: BotAvatarSnapshot | null = null
+  private suppressDockEdgeClear: string | null = null
+  private lastPanelStateSignature: string | null = null
   private settings: IslandSettings = { ...DEFAULT_SETTINGS }
   private customPosition: IslandPosition | null = null
   private islandVisible = true
@@ -325,6 +418,15 @@ export class AgentIslandRuntime {
 
     await this.loadSettings()
     await this.loadStorageFlags()
+
+    // Refresh the local Bot avatar index once before the first state frame so
+    // AgentTracker rows already have Bot avatars/names even when the Bot
+    // monitor is disabled or its first poll has not completed yet.
+    try {
+      this.initialAvatarSnapshot = await this.botAvatars.refresh()
+    } catch {
+      this.log('本地 Bot 头像索引初始化失败，已忽略')
+    }
 
     this.registerCommandHandlers()
     this.registerPanelHandlers()
@@ -520,8 +622,21 @@ export class AgentIslandRuntime {
     this.helper.setCustomPath(next.helperBinaryPath)
     this.updateBotAdaptive()
     if (!initial && previous.dockEdge !== next.dockEdge) {
-      this.customPosition = null
-      void this.persistPosition(null)
+      if (this.suppressDockEdgeClear === next.dockEdge) {
+        this.suppressDockEdgeClear = null
+      } else {
+        this.suppressDockEdgeClear = null
+        this.customPosition = null
+        void this.persistPosition(null)
+      }
+    } else if (
+      !initial &&
+      this.suppressDockEdgeClear !== null &&
+      next.dockEdge === this.suppressDockEdgeClear
+    ) {
+      // The helper write echo arrived without an edge delta (the runtime had
+      // already applied dock_moved synchronously); consume the marker.
+      this.suppressDockEdgeClear = null
     }
     if (!initial && previous.helperBinaryPath !== next.helperBinaryPath) {
       void this.handleCustomPathChanged().catch((error) =>
@@ -604,10 +719,15 @@ export class AgentIslandRuntime {
         if (!edgeChanged && !positionChanged) break
         if (edgeChanged) {
           this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge })
-          void this.writeSetting('dockEdge', message.edge).catch(() => {})
+          this.suppressDockEdgeClear = message.edge
         }
+        // Update customPosition synchronously before writing settings so the
+        // asynchronous settings.onDidChange echo can never clear it.
         this.customPosition = nextPosition
         void this.persistPosition(nextPosition)
+        if (edgeChanged) {
+          void this.writeSetting('dockEdge', message.edge).catch(() => {})
+        }
         this.pushState('dock-moved')
         break
       }
@@ -781,10 +901,39 @@ export class AgentIslandRuntime {
 
   /** Builds the state view shown in the panel. */
   getState(): IslandStateView {
-    const agentItems = this.tracker.getEntries()
+    const avatarSnapshot =
+      this.botTracker.getAvatarSnapshot() ??
+      this.botAvatars.getSnapshot?.() ??
+      this.initialAvatarSnapshot
+    const agentItems = this.tracker.getEntries().map((raw) => {
+      const workspacePath = this.tracker.getEntryWorkspacePath(raw.id)
+      const record = matchBotRecordForAgentItem(raw, workspacePath, avatarSnapshot)
+      if (!record) return raw
+      let item = applyBotAvatarFields(raw, record)
+      if (!item.botName) item = { ...item, botName: record.name }
+      const target = item.target
+      if (!target || target.type === 'workspace') {
+        const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id))
+        if (chatId) {
+          item = { ...item, target: { type: 'bot_chat', bot: record.name, chatId } }
+        }
+      }
+      return item
+    })
     const botItems = this.botTracker.getEntries()
     const items = sortItems([...agentItems, ...botItems])
     const counts = countItems(items)
+    const referencedAvatarKeys = new Set(
+      items
+        .map((item) => item.avatarKey)
+        .filter((key): key is string => typeof key === 'string' && key.length > 0)
+    )
+    const avatarSource = avatarSnapshot?.dataUris ?? this.botTracker.getAvatarDataUris()
+    const avatars: Record<string, string> = {}
+    for (const key of [...referencedAvatarKeys].sort()) {
+      const uri = avatarSource[key]
+      if (typeof uri === 'string' && uri.length > 0) avatars[key] = uri
+    }
     const helper = this.helper.getStatus()
     const botMonitor = this.botTracker.getStatus()
     const degraded = !helper.running
@@ -808,7 +957,7 @@ export class AgentIslandRuntime {
       platform: helper.platform,
       helperVersion: helper.version,
       customPosition: this.customPosition ? { ...this.customPosition } : null,
-      avatars: this.botTracker.getAvatarDataUris()
+      avatars
     }
   }
 
@@ -841,10 +990,14 @@ export class AgentIslandRuntime {
       void this.updateStatusBar(state).catch((error) =>
         this.log(`statusBar.update 失败：${describeError(error)}`)
       )
-      try {
-        this.orca.panels.post(PANEL_STATE_EVENT, state)
-      } catch (error) {
-        this.log(`panels.post 失败：${describeError(error)}`)
+      const panelSignature = panelStateSignature(state)
+      if (panelSignature !== this.lastPanelStateSignature) {
+        this.lastPanelStateSignature = panelSignature
+        try {
+          this.orca.panels.post(PANEL_STATE_EVENT, state)
+        } catch (error) {
+          this.log(`panels.post 失败：${describeError(error)}`)
+        }
       }
       this.updateBotAdaptive()
       void reason

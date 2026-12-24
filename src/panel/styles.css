@@ -556,6 +556,22 @@ select {
   line-height: 1;
 }
 
+.item-avatar-brand {
+  color: var(--ai-primary);
+  background: var(--ai-muted-f);
+}
+
+.item-avatar-svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+#panel-skeleton,
+#panel-skeleton [id^='slot-'] {
+  display: contents;
+}
+
 .item-dot {
   width: 8px;
   height: 8px;

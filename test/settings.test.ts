@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_SETTINGS,
@@ -45,10 +46,10 @@ describe('settings defaults and parsing', () => {
 
   it('validates enums', () => {
     for (const value of ['when-minimized', 'when-unfocused', 'always']) expect(isVisibilityMode(value)).toBe(true)
-    for (const value of ['left', 'right', 'top']) expect(isDockEdge(value)).toBe(true)
+    for (const value of ['left', 'right', 'top', 'bottom']) expect(isDockEdge(value)).toBe(true)
     expect(isVisibilityMode('never')).toBe(false)
     expect(isVisibilityMode(1)).toBe(false)
-    expect(isDockEdge('bottom')).toBe(false)
+    expect(isDockEdge('diagonal')).toBe(false)
     expect(isDockEdge(null)).toBe(false)
   })
 
@@ -139,7 +140,7 @@ describe('validateSettingsPatch', () => {
     expect(validateSettingsPatch([]).ok).toBe(false)
     expect(validateSettingsPatch('always').ok).toBe(false)
     expect(validateSettingsPatch({ visibility: 'never' }).ok).toBe(false)
-    expect(validateSettingsPatch({ dockEdge: 'bottom' }).ok).toBe(false)
+    expect(validateSettingsPatch({ dockEdge: 'diagonal' }).ok).toBe(false)
     expect(validateSettingsPatch({ enableBotMonitor: 'true' }).ok).toBe(false)
     expect(validateSettingsPatch({ enableNotifications: 0 }).ok).toBe(false)
     expect(validateSettingsPatch({ helperBinaryPath: 123 }).ok).toBe(false)
@@ -206,5 +207,30 @@ describe('applySettingsPatch and settingsEqual', () => {
     expect(settingsEqual(base, { ...base, helperBinaryPath: '/a' })).toBe(false)
     expect(settingsEqual(base, { ...base, islandScale: 1.0 })).toBe(false)
     expect(applySettingsPatch(base, { islandScale: 1.137 }).islandScale).toBe(1.14)
+    expect(roundIslandScale(1.14)).toBe(1.14)
+    expect(isIslandScale(1.14)).toBe(true)
+    expect(applySettingsPatch(base, { islandScale: 1.14 }).islandScale).toBe(1.14)
+    expect(validateSettingsPatch({ islandScale: 1.14 })).toEqual({ ok: true, patch: { islandScale: 1.14 } })
+    expect(parseSettings({ islandScale: 1.14 }).islandScale).toBe(1.14)
+  })
+})
+
+describe('bottom dock edge and manifest schema', () => {
+  it('round-trips bottom in settings parsing and validated patches', () => {
+    expect(parseSettings({ dockEdge: 'bottom' }).dockEdge).toBe('bottom')
+    expect(validateSettingsPatch({ dockEdge: 'bottom' })).toEqual({ ok: true, patch: { dockEdge: 'bottom' } })
+    expect(applySettingsPatch(DEFAULT_SETTINGS, { dockEdge: 'bottom' }).dockEdge).toBe('bottom')
+  })
+
+  it('declares bottom in orca-plugin.json with aligned enum labels and default right', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')) as {
+      contributes: { settings: Array<Record<string, unknown>> }
+    }
+    const dock = manifest.contributes.settings.find((setting) => setting.key === 'dockEdge')!
+    expect(dock).toBeDefined()
+    expect(dock.default).toBe('right')
+    expect(dock.enum).toEqual(['left', 'right', 'top', 'bottom'])
+    expect(dock.enumLabels).toEqual(['左侧', '右侧', '顶部', '底部'])
+    expect((dock.enum as string[]).length).toBe((dock.enumLabels as string[]).length)
   })
 })

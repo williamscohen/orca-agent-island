@@ -1,0 +1,1206 @@
+// Downloads, verifies, caches, spawns and speaks NDJSON to the native
+// floating-island helper. Nothing here touches a network port: the helper is a
+// child process whose stdin/stdout carry the protocol; the only network use is
+// the explicit user-triggered download from GitHub Releases after the user
+// clicks "下载并启用桌面悬浮岛".
+//
+// Security properties:
+//   * A binary is executed only when (a) the user set a custom helperBinaryPath
+//     (local development / self-build), or (b) it was downloaded to a temp file
+//     and its SHA-256 equals the embedded digest in helper-manifest.ts.
+//   * A placeholder / malformed digest refuses the download before any request.
+//   * A digest mismatch deletes the temp file immediately and never renames it
+//     into the cache.
+//   * Cached binaries are re-hashed on detection; a mismatch deletes the file.
+//   * `spawn` runs with `shell: false`, no args, piped stdio.
+//   * Launch failures (macOS Gatekeeper kill, Windows SmartScreen/Defender,
+//     access denied, missing file, timeout) are classified with actionable
+//     three-step guidance for the panel.
+
+import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants as fsConstants } from 'node:fs'
+import { access, chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  HELPER_REPO,
+  HELPER_SHA256,
+  HELPER_VERSION,
+  detectPlatform,
+  digestFor,
+  helperAssetName,
+  helperCachePath,
+  helperDownloadUrl,
+  type ChecksumManifest
+} from './helper-manifest'
+import {
+  classifyLaunchFailure,
+  customPathMissing,
+  customPathNotExecutable,
+  makeErrorInfo,
+  toErrorInfo,
+  type ClassifiedFailure,
+  type HelperErrorCode
+} from './helper-errors'
+import {
+  PROTOCOL_VERSION,
+  createHelperMessageDecoder,
+  encodeWorkerMessage,
+  type ConfigMessage,
+  type HelperToWorkerMessage,
+  type NdjsonDecoder,
+  type SnapshotMessage,
+  type ThemeMessage,
+  type WorkerToHelperMessage
+} from './protocol'
+import type {
+  DockEdge,
+  HelperErrorInfo,
+  HelperPhase,
+  HelperPlatform,
+  HelperStatusView,
+  VisibilityMode
+} from './types'
+
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
+export const DEFAULT_FETCH_TIMEOUT_MS = 60_000
+export const DEFAULT_READY_TIMEOUT_MS = 10_000
+export const DEFAULT_STOP_TIMEOUT_MS = 800
+
+export interface FetchResponseLike {
+  ok: boolean
+  status: number
+  statusText?: string
+  headers?: { get(name: string): string | null }
+  arrayBuffer(): Promise<ArrayBuffer>
+}
+
+export type FetchLike = (
+  url: string,
+  init?: { signal?: AbortSignal; redirect?: 'follow' }
+) => Promise<FetchResponseLike>
+
+export interface SpawnedWritable {
+  write(chunk: string): boolean
+  end(): void
+  on(event: 'error', listener: (error: Error) => void): unknown
+}
+
+export interface SpawnedReadable {
+  on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
+}
+
+export interface SpawnedProcess {
+  pid?: number
+  stdin: SpawnedWritable | null
+  stdout: SpawnedReadable | null
+  stderr: SpawnedReadable | null
+  on(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown
+  on(event: 'error', listener: (error: Error) => void): unknown
+  kill(signal?: NodeJS.Signals | number): boolean
+}
+
+export interface SpawnOptionsLike {
+  shell: false
+  stdio: ['pipe', 'pipe', 'pipe']
+  windowsHide: boolean
+  env?: NodeJS.ProcessEnv
+}
+
+export type SpawnImpl = (
+  command: string,
+  args: string[],
+  options: SpawnOptionsLike
+) => SpawnedProcess
+
+export interface HelperConfigInput {
+  visible: boolean
+  visibility: VisibilityMode
+  dockEdge: DockEdge
+  monitorBot: boolean
+}
+
+export interface HelperManagerOptions {
+  /** Helper platform to act for; `undefined` detects, `null` means unsupported. */
+  platform?: HelperPlatform | null
+  /** Node platform used for custom-path executable checks (default process.platform). */
+  nodePlatform?: NodeJS.Platform
+  arch?: string
+  version?: string
+  repo?: string
+  /** Embedded digest manifest override (tests); defaults to HELPER_SHA256. */
+  manifest?: ChecksumManifest
+  /** Where %LOCALAPPDATA% / HOME come from (tests). */
+  env?: Record<string, string | undefined>
+  homeDir?: string
+  customBinaryPath?: string
+  fetch?: FetchLike
+  spawn?: SpawnImpl
+  now?: () => number
+  log?: (message: string) => void
+  onChange?: (reason: string) => void
+  /** Forwarded helper messages (after `ready`/`error` have been handled). */
+  onMessage?: (message: HelperToWorkerMessage) => void
+  readyTimeoutMs?: number
+  stopTimeoutMs?: number
+  fetchTimeoutMs?: number
+  maxDownloadBytes?: number
+  /** Custom executable predicate (tests). Defaults to fs stat/access checks. */
+  checkExecutable?: (path: string) => Promise<boolean>
+  /** SHA-256 function override (tests). Defaults to node:crypto SHA-256 hex. */
+  hashBytes?: (data: Buffer) => string
+}
+
+interface ActiveProcess {
+  child: SpawnedProcess
+  decoder: NdjsonDecoder<HelperToWorkerMessage>
+  ready: boolean
+  stopping: boolean
+  exited: boolean
+  stderrTail: string
+  readyTimer: ReturnType<typeof setTimeout> | null
+  exitWaiters: (() => void)[]
+  pendingError: HelperErrorInfo | null
+  onProcessExit: () => void
+  /** Resolves the promise `start()` awaits once ready/failure is known. */
+  settleReady: (() => void) | null
+}
+
+export function sha256Hex(data: Buffer | Uint8Array | string): string {
+  return createHash('sha256').update(data).digest('hex')
+}
+
+function trimSlash(path: string): string {
+  return path.replace(/[\\/]+$/, '')
+}
+
+function isNodeWindows(platform: NodeJS.Platform): boolean {
+  return platform === 'win32'
+}
+
+function defaultFetch(url: string, init?: { signal?: AbortSignal; redirect?: 'follow' }): Promise<FetchResponseLike> {
+  const impl = (globalThis as { fetch?: unknown }).fetch
+  if (typeof impl !== 'function') {
+    return Promise.reject(new Error('当前环境不支持 fetch'))
+  }
+  return (impl as FetchLike)(url, init)
+}
+
+function defaultSpawn(command: string, args: string[], options: SpawnOptionsLike): SpawnedProcess {
+  const child = nodeSpawn(command, args, {
+    shell: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: options.windowsHide,
+    env: options.env
+  })
+  return child as unknown as SpawnedProcess
+}
+
+function platformNodeName(platform: HelperPlatform): NodeJS.Platform {
+  return platform.startsWith('win32') ? 'win32' : 'darwin'
+}
+
+function clipTail(text: string, max = 4000): string {
+  return text.length > max ? text.slice(text.length - max) : text
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (error && typeof error === 'object') {
+    const message = (error as { message?: unknown }).message
+    if (typeof message === 'string') return message
+  }
+  return String(error ?? '未知错误')
+}
+
+function errorCodeOf(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (typeof code === 'string') return code
+  }
+  return ''
+}
+
+export class HelperManager {
+  private readonly platform: HelperPlatform | null
+  private readonly nodePlatform: NodeJS.Platform
+  private readonly version: string
+  private readonly repo: string
+  private readonly manifest: ChecksumManifest
+  private readonly env: Record<string, string | undefined>
+  private readonly homeDir: string | undefined
+  private readonly fetchImpl: FetchLike
+  private readonly spawnImpl: SpawnImpl
+  private readonly now: () => number
+  private readonly log: (message: string) => void
+  private readonly onChange: ((reason: string) => void) | undefined
+  private readonly onMessage: ((message: HelperToWorkerMessage) => void) | undefined
+  private readonly readyTimeoutMs: number
+  private readonly stopTimeoutMs: number
+  private readonly fetchTimeoutMs: number
+  private readonly maxDownloadBytes: number
+  private readonly checkExecutable: ((path: string) => Promise<boolean>) | undefined
+  private readonly hashBytes: (data: Buffer) => string
+
+  private phase: HelperPhase
+  private supported: boolean
+  private binaryPath: string | null = null
+  private source: 'none' | 'custom' | 'cache' = 'none'
+  private cached = false
+  private customPath: string
+  private manifestReady: boolean
+  private manifestDigest: string | null
+  private running = false
+  private pid: number | null = null
+  private readyAt: number | null = null
+  private helperVersion: string | null = null
+  private lastError: HelperErrorInfo | null = null
+
+  private active: ActiveProcess | null = null
+  private config: ConfigMessage | null = null
+  private configRevision = 0
+  private theme: ThemeMessage | null = null
+  private snapshot: SnapshotMessage | null = null
+  private stopRequested = false
+
+  constructor(options: HelperManagerOptions = {}) {
+    this.platform =
+      options.platform !== undefined
+        ? options.platform
+        : detectPlatform(options.nodePlatform ?? process.platform, options.arch ?? process.arch)
+    this.nodePlatform = options.nodePlatform ?? process.platform
+    this.version = options.version ?? HELPER_VERSION
+    this.repo = options.repo ?? HELPER_REPO
+    this.manifest = options.manifest ?? HELPER_SHA256
+    this.env = options.env ?? process.env
+    this.homeDir = options.homeDir
+    this.fetchImpl = options.fetch ?? defaultFetch
+    this.spawnImpl = options.spawn ?? defaultSpawn
+    this.now = options.now ?? (() => Date.now())
+    this.log = options.log ?? (() => {})
+    this.onChange = options.onChange
+    this.onMessage = options.onMessage
+    this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS
+    this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS
+    this.fetchTimeoutMs = options.fetchTimeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS
+    this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES
+    this.checkExecutable = options.checkExecutable
+    this.hashBytes = options.hashBytes ?? sha256Hex
+    this.customPath = (options.customBinaryPath ?? '').trim()
+    this.supported = this.platform !== null
+    this.manifestDigest = this.platform ? digestFor(this.version, this.platform, this.manifest) : null
+    this.manifestReady = this.manifestDigest !== null
+    if (!this.supported) {
+      this.phase = 'error'
+      this.lastError = makeErrorInfo(
+        'unsupported_platform',
+        '当前平台暂不支持桌面悬浮岛 Helper',
+        'v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。',
+        { at: this.now() }
+      )
+    } else {
+      this.phase = 'idle'
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Status
+  // -------------------------------------------------------------------------
+
+  getStatus(): HelperStatusView {
+    return {
+      phase: this.phase,
+      platform: this.platform,
+      supported: this.supported,
+      version: this.version,
+      binaryPath: this.binaryPath,
+      source: this.source,
+      cached: this.cached,
+      customPath: this.customPath,
+      manifestReady: this.manifestReady,
+      manifestDigest: this.manifestDigest,
+      running: this.running,
+      pid: this.pid,
+      readyAt: this.readyAt,
+      helperVersion: this.helperVersion,
+      lastError: this.lastError,
+      summary: this.summary()
+    }
+  }
+
+  get isRunning(): boolean {
+    return this.running
+  }
+
+  private summary(): string {
+    switch (this.phase) {
+      case 'downloading':
+        return '正在下载 Helper…'
+      case 'verifying':
+        return '正在校验 SHA-256…'
+      case 'starting':
+        return '正在启动 Helper…'
+      case 'running':
+        return '运行中'
+      case 'ready':
+        return '已就绪（未运行）'
+      case 'stopped':
+        return '已停止'
+      case 'error': {
+        if (!this.supported) return '当前平台不支持'
+        if (this.lastError?.code === 'manifest_placeholder') return '尚无 Release 校验清单'
+        return this.lastError?.title ?? '错误'
+      }
+      case 'idle':
+      default:
+        if (!this.manifestReady && !this.customPath) return '未下载 · 等待首个 Release 校验清单'
+        return this.source === 'none' ? '未下载' : '未运行'
+    }
+  }
+
+  private emitChange(reason: string): void {
+    try {
+      this.onChange?.(reason)
+    } catch {
+      // Listener errors must never break the helper manager.
+    }
+  }
+
+  private setError(failure: ClassifiedFailure | HelperErrorInfo, phase: HelperPhase = 'error'): void {
+    this.lastError = 'at' in failure ? { ...failure } : toErrorInfo(failure, this.now())
+    this.phase = phase
+  }
+
+  private setErrorInfo(info: HelperErrorInfo, phase: HelperPhase = 'error'): void {
+    this.lastError = info
+    this.phase = phase
+  }
+
+  // -------------------------------------------------------------------------
+  // Detection
+  // -------------------------------------------------------------------------
+
+  /**
+   * Resolves which binary would run. Custom `helperBinaryPath` wins and skips
+   * download/checksum (it is a local dev / self-build escape hatch). A cached
+   * download is re-hashed against the embedded manifest and deleted on mismatch.
+   */
+  async detect(): Promise<HelperStatusView> {
+    if (this.running || this.phase === 'starting' || this.phase === 'downloading' || this.phase === 'verifying') {
+      return this.getStatus()
+    }
+    this.lastError = null
+    if (!this.platform || !this.supported) {
+      this.phase = 'error'
+      this.lastError = makeErrorInfo(
+        'unsupported_platform',
+        '当前平台暂不支持桌面悬浮岛 Helper',
+        'v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。',
+        { at: this.now() }
+      )
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    if (this.customPath) {
+      const ok = await this.checkCustomExecutable(this.customPath)
+      this.binaryPath = this.customPath
+      this.source = 'custom'
+      this.cached = false
+      if (!ok) {
+        const exists = await this.pathIsFile(this.customPath)
+        this.setError(exists ? customPathNotExecutable(this.customPath) : customPathMissing(this.customPath))
+      } else {
+        this.phase = 'ready'
+      }
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    const cachePath = this.cachePath()
+    if (!cachePath) {
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.setError(
+        makeErrorInfo(
+          'cache_unavailable',
+          '无法确定 Helper 缓存目录',
+          '缺少 LOCALAPPDATA 或 HOME 环境变量，无法定位用户缓存目录。',
+          { at: this.now() }
+        )
+      )
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    if (!(await this.pathIsFile(cachePath))) {
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.phase = 'idle'
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    this.cached = true
+    if (!this.manifestDigest) {
+      // A file exists at the cache path, but this build has no digest to trust.
+      this.binaryPath = null
+      this.source = 'none'
+      this.setError(
+        makeErrorInfo(
+          'manifest_placeholder',
+          '尚无 Release 校验清单',
+          '缓存的 Helper 无法通过内置 SHA-256 清单校验（当前版本为占位），不会执行。请等待首个 Release 回填校验值，或设置自定义 helperBinaryPath。',
+          { at: this.now() }
+        )
+      )
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    let actual = ''
+    try {
+      actual = this.hashBytes(await readFile(cachePath))
+    } catch (error) {
+      actual = ''
+      this.log(`读取缓存 Helper 失败：${describeError(error)}`)
+    }
+    if (actual !== this.manifestDigest) {
+      await unlink(cachePath).catch(() => {})
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.setError(
+        makeErrorInfo(
+          'checksum_mismatch',
+          '缓存 Helper 校验失败',
+          '缓存的 Helper 与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。',
+          { at: this.now(), detail: `expected ${this.manifestDigest}, got ${actual || '(read failed)'}` }
+        )
+      )
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    this.binaryPath = cachePath
+    this.source = 'cache'
+    this.cached = true
+    this.phase = 'ready'
+    this.emitChange('detect')
+    return this.getStatus()
+  }
+
+  /** Updates the custom binary path (empty clears it) without starting. */
+  setCustomPath(path: string): void {
+    this.customPath = (path ?? '').trim()
+  }
+
+  private cachePath(): string | null {
+    if (!this.platform) return null
+    return helperCachePath(this.platform, this.version, {
+      env: this.env,
+      homeDir: this.homeDir
+    })
+  }
+
+  private async pathIsFile(path: string): Promise<boolean> {
+    try {
+      const info = await stat(path)
+      return info.isFile()
+    } catch {
+      return false
+    }
+  }
+
+  private async checkCustomExecutable(path: string): Promise<boolean> {
+    if (this.checkExecutable) return this.checkExecutable(path)
+    let info
+    try {
+      info = await stat(path)
+    } catch {
+      return false
+    }
+    if (!info.isFile()) return false
+    if (isNodeWindows(this.nodePlatform)) return true
+    try {
+      await access(path, fsConstants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Download + verify + cache
+  // -------------------------------------------------------------------------
+
+  /**
+   * User-triggered "下载并启用桌面悬浮岛": refuse while the digest manifest is a
+   * placeholder, otherwise download to a temp file, verify SHA-256 against the
+   * embedded manifest, atomically move into the cache, chmod 0755 on macOS, and
+   * start the helper. Never throws; failures land in `status.lastError`.
+   */
+  async downloadAndEnable(): Promise<HelperStatusView> {
+    if (this.running) {
+      this.phase = 'running'
+      return this.getStatus()
+    }
+    if (this.phase === 'downloading' || this.phase === 'verifying' || this.phase === 'starting') {
+      return this.getStatus()
+    }
+    if (!this.platform || !this.supported) {
+      await this.detect()
+      return this.getStatus()
+    }
+
+    if (this.customPath) {
+      await this.detect()
+      if (this.phase === 'ready') return this.start()
+      return this.getStatus()
+    }
+
+    const digest = this.manifestDigest
+    if (!digest) {
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.setError(
+        makeErrorInfo(
+          'manifest_placeholder',
+          '尚无 Release 校验清单',
+          '当前版本尚未发布 Helper 的 SHA-256 校验清单（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或等待首个 Release 回填校验值。',
+          { at: this.now() }
+        )
+      )
+      this.emitChange('download-refused')
+      return this.getStatus()
+    }
+
+    const cachePath = this.cachePath()
+    if (!cachePath) {
+      this.setError(
+        makeErrorInfo('cache_unavailable', '无法确定 Helper 缓存目录', '缺少 LOCALAPPDATA 或 HOME 环境变量。', {
+          at: this.now()
+        })
+      )
+      this.emitChange('download-refused')
+      return this.getStatus()
+    }
+
+    const dir = trimSlash(cachePath.slice(0, -helperAssetName(this.platform).length))
+    const asset = helperAssetName(this.platform)
+    const url = helperDownloadUrl(this.version, this.platform, this.repo)
+    const tempPath = join(dir, `${asset}.part-${randomBytes(6).toString('hex')}`)
+
+    this.lastError = null
+    this.phase = 'downloading'
+    this.emitChange('downloading')
+
+    let tempCreated = false
+    try {
+      await mkdir(dir, { recursive: true })
+    } catch (error) {
+      this.setError(
+        makeErrorInfo('cache_write_failed', '无法创建 Helper 缓存目录', `创建缓存目录失败：${describeError(error)}`, {
+          at: this.now(),
+          detail: dir
+        })
+      )
+      this.emitChange('download-error')
+      return this.getStatus()
+    }
+
+    try {
+      const response = await this.fetchWithTimeout(url)
+      if (!response.ok) {
+        this.setError(
+          makeErrorInfo(
+            'download_failed',
+            '下载 Helper 失败',
+            `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}。请检查网络连接，或稍后重试。`,
+            { at: this.now(), detail: url }
+          )
+        )
+        this.emitChange('download-error')
+        return this.getStatus()
+      }
+      const declaredLength = Number(response.headers?.get('content-length') ?? '')
+      if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
+        this.setError(
+          makeErrorInfo('download_failed', '下载的 Helper 过大', '下载内容超过大小上限，已拒绝保存与执行。', {
+            at: this.now(),
+            detail: `content-length ${declaredLength} > ${this.maxDownloadBytes}`
+          })
+        )
+        this.emitChange('download-error')
+        return this.getStatus()
+      }
+      const buffer = Buffer.from(await response.arrayBuffer())
+      if (buffer.byteLength === 0) {
+        this.setError(
+          makeErrorInfo('download_failed', '下载的 Helper 为空', '下载得到 0 字节文件，已拒绝保存与执行。', {
+            at: this.now(),
+            detail: url
+          })
+        )
+        this.emitChange('download-error')
+        return this.getStatus()
+      }
+      if (buffer.byteLength > this.maxDownloadBytes) {
+        this.setError(
+          makeErrorInfo('download_failed', '下载的 Helper 过大', '下载内容超过大小上限，已拒绝保存与执行。', {
+            at: this.now(),
+            detail: `${buffer.byteLength} > ${this.maxDownloadBytes}`
+          })
+        )
+        this.emitChange('download-error')
+        return this.getStatus()
+      }
+
+      // 1. Write the downloaded bytes to a temp file next to the cache target.
+      try {
+        await writeFile(tempPath, buffer, { mode: 0o600 })
+        tempCreated = true
+      } catch (error) {
+        this.setError(
+          makeErrorInfo('cache_write_failed', '无法写入临时文件', `保存下载文件失败：${describeError(error)}`, {
+            at: this.now(),
+            detail: dir
+          })
+        )
+        this.emitChange('download-error')
+        return this.getStatus()
+      }
+
+      // 2. Compute SHA-256 from the file on disk and compare strictly.
+      this.phase = 'verifying'
+      this.emitChange('verifying')
+      const onDisk = await readFile(tempPath)
+      const actual = this.hashBytes(onDisk)
+      if (actual.toLowerCase() !== digest) {
+        await unlink(tempPath).catch(() => {})
+        tempCreated = false
+        this.setError(
+          makeErrorInfo(
+            'checksum_mismatch',
+            'Helper SHA-256 校验失败',
+            '下载文件的 SHA-256 与内置清单不一致，已立即删除临时文件并拒绝执行。可能下载被篡改或 Release 资产与插件版本不匹配。',
+            { at: this.now(), detail: `expected ${digest}\nactual   ${actual}` }
+          )
+        )
+        this.emitChange('checksum-mismatch')
+        return this.getStatus()
+      }
+
+      // 3. Move into the cache directory (replacing an older verified copy).
+      try {
+        await this.atomicReplace(tempPath, cachePath)
+        tempCreated = false
+      } catch (error) {
+        await unlink(tempPath).catch(() => {})
+        tempCreated = false
+        this.setError(
+          makeErrorInfo('cache_write_failed', '无法保存 Helper', `移动校验后的文件失败：${describeError(error)}`, {
+            at: this.now(),
+            detail: cachePath
+          })
+        )
+        this.emitChange('download-error')
+        return this.getStatus()
+      }
+
+      // 4. Make it executable on macOS.
+      if (!isNodeWindows(this.nodePlatform)) {
+        try {
+          await chmod(cachePath, 0o755)
+        } catch (error) {
+          this.log(`chmod Helper 失败（继续）：${describeError(error)}`)
+        }
+      }
+
+      this.binaryPath = cachePath
+      this.source = 'cache'
+      this.cached = true
+      this.lastError = null
+      this.phase = 'ready'
+      this.emitChange('verified')
+
+      return this.start()
+    } catch (error) {
+      if (tempCreated) await unlink(tempPath).catch(() => {})
+      if ((this.phase as HelperPhase) !== 'error') {
+        const isAbort = error instanceof Error && error.name === 'AbortError'
+        this.setError(
+          makeErrorInfo(
+            'download_failed',
+            isAbort ? '下载 Helper 超时' : '下载 Helper 失败',
+            isAbort
+              ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1000)} 秒仍未完成，请检查网络后重试。`
+              : `下载 Helper 时出错：${describeError(error)}`,
+            { at: this.now(), detail: url }
+          )
+        )
+        this.emitChange('download-error')
+      }
+      return this.getStatus()
+    } finally {
+      if (tempCreated) await unlink(tempPath).catch(() => {})
+    }
+  }
+
+  private async atomicReplace(tempPath: string, destPath: string): Promise<void> {
+    try {
+      await rename(tempPath, destPath)
+    } catch (error) {
+      const code = errorCodeOf(error)
+      if (code === 'EEXIST' || code === 'EPERM' || code === 'EACCES') {
+        await unlink(destPath).catch(() => {})
+        await rename(tempPath, destPath)
+      } else {
+        throw error
+      }
+    }
+  }
+
+  private async fetchWithTimeout(url: string): Promise<FetchResponseLike> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs)
+    try {
+      return await this.fetchImpl(url, { signal: controller.signal, redirect: 'follow' })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Process lifecycle
+  // -------------------------------------------------------------------------
+
+  /** Spawns the resolved helper and waits for its `ready` handshake. */
+  async start(): Promise<HelperStatusView> {
+    if (this.running || this.phase === 'starting' || this.active) return this.getStatus()
+    if (this.phase !== 'ready' || !this.binaryPath) {
+      await this.detect()
+      if (this.phase !== 'ready' || !this.binaryPath) return this.getStatus()
+    }
+    const binaryPath = this.binaryPath!
+    this.phase = 'starting'
+    this.lastError = null
+    this.running = false
+    this.emitChange('starting')
+
+    let child: SpawnedProcess
+    try {
+      child = this.spawnImpl(binaryPath, [], {
+        shell: false,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: this.env as NodeJS.ProcessEnv
+      })
+    } catch (error) {
+      const failure = classifyLaunchFailure({
+        platform: this.platform ?? this.nodePlatform,
+        spawnError: { code: errorCodeOf(error), message: describeError(error) },
+        binaryPath,
+        reason: this.source === 'custom' ? 'custom_path' : undefined,
+        detail: this.source === 'custom' ? 'custom_path' : undefined
+      })
+      this.setError(failure)
+      this.emitChange('launch-error')
+      return this.getStatus()
+    }
+
+    const proc: ActiveProcess = {
+      child,
+      decoder: createHelperMessageDecoder({
+        onMessage: (message) => this.handleHelperMessage(proc, message),
+        onDrop: (drop) => this.log(`丢弃 Helper 输出：${drop.reason}${drop.detail ? ` (${drop.detail})` : ''}`)
+      }),
+      ready: false,
+      stopping: false,
+      exited: false,
+      stderrTail: '',
+      readyTimer: null,
+      exitWaiters: [],
+      pendingError: null,
+      onProcessExit: () => {
+        try {
+          child.kill()
+        } catch {
+          // Process already gone.
+        }
+      },
+      settleReady: null
+    }
+    this.active = proc
+    this.pid = typeof child.pid === 'number' ? child.pid : null
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      proc.decoder.push(typeof chunk === 'string' ? chunk : new Uint8Array(chunk))
+    })
+    child.stdout?.on('error', () => {})
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      proc.stderrTail = clipTail(proc.stderrTail + text)
+    })
+    child.stderr?.on('error', () => {})
+    try {
+      child.stdin?.on('error', () => {})
+    } catch {
+      // Some fake streams have no error listener API.
+    }
+    child.on('error', (error: Error) => this.onChildError(proc, error))
+    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) =>
+      this.onChildExit(proc, code, signal)
+    )
+    try {
+      process.once('exit', proc.onProcessExit)
+    } catch {
+      // No process object (unlikely in tests).
+    }
+
+    proc.readyTimer = setTimeout(() => this.onReadyTimeout(proc), this.readyTimeoutMs)
+    await new Promise<void>((resolve) => {
+      if (proc.exited || proc.ready) {
+        resolve()
+      } else {
+        proc.settleReady = resolve
+      }
+    })
+    return this.getStatus()
+  }
+
+  private settleReady(proc: ActiveProcess): void {
+    const settle = proc.settleReady
+    proc.settleReady = null
+    settle?.()
+  }
+
+  /** Stops the running helper cleanly: `shutdown` -> close stdin -> SIGTERM -> SIGKILL. */
+  async stop(reason = 'stop'): Promise<HelperStatusView> {
+    const proc = this.active
+    this.stopRequested = true
+    if (!proc) {
+      this.running = false
+      this.pid = null
+      this.stopRequested = false
+      return this.getStatus()
+    }
+    void reason
+    proc.stopping = true
+    if (proc.ready) {
+      this.writeMessage(proc, { type: 'shutdown', reason })
+    }
+    try {
+      proc.child.stdin?.end()
+    } catch {
+      // Ignore a closed pipe.
+    }
+    if (!proc.exited) await this.waitForExit(proc, this.stopTimeoutMs)
+    if (!proc.exited) {
+      try {
+        proc.child.kill('SIGTERM')
+      } catch {
+        this.finalizeProcess(proc, true)
+      }
+      await this.waitForExit(proc, 500)
+    }
+    if (!proc.exited) {
+      try {
+        proc.child.kill('SIGKILL')
+      } catch {
+        this.finalizeProcess(proc, true)
+      }
+      await this.waitForExit(proc, 300)
+    }
+    if (!proc.exited) {
+      // The OS did not reap it in time; forget the handle so start() can retry.
+      this.finalizeProcess(proc, true)
+    }
+    this.stopRequested = false
+    if (this.active === null) {
+      this.running = false
+      this.pid = null
+      if (this.phase !== 'error') this.phase = this.binaryPath ? 'ready' : 'idle'
+      this.emitChange('stopped')
+    }
+    return this.getStatus()
+  }
+
+  /** Stops, re-detects (custom path may have changed) and starts again if ready. */
+  async restart(): Promise<HelperStatusView> {
+    await this.stop('restart')
+    await this.detect()
+    if (this.phase === 'ready') return this.start()
+    return this.getStatus()
+  }
+
+  /** Alias used on worker deactivation. */
+  async dispose(): Promise<void> {
+    await this.stop('deactivate')
+  }
+
+  private waitForExit(proc: ActiveProcess, ms: number): Promise<boolean> {
+    if (proc.exited) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true
+          resolve(false)
+        }
+      }, Math.max(0, ms))
+      proc.exitWaiters.push(() => {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          resolve(true)
+        }
+      })
+    })
+  }
+
+  private clearReadyTimer(proc: ActiveProcess): void {
+    if (proc.readyTimer !== null) {
+      clearTimeout(proc.readyTimer)
+      proc.readyTimer = null
+    }
+  }
+
+  private onReadyTimeout(proc: ActiveProcess): void {
+    if (this.active !== proc || proc.exited || proc.ready) return
+    proc.readyTimer = null
+    this.log('Helper 在限定时间内未发送 ready，终止进程。')
+    try {
+      proc.child.kill('SIGTERM')
+    } catch {
+      // Ignore.
+    }
+    proc.pendingError = null
+    this.setError(
+      classifyLaunchFailure({
+        platform: this.platform ?? this.nodePlatform,
+        reason: 'timeout_ready',
+        stderr: proc.stderrTail,
+        binaryPath: this.binaryPath ?? undefined
+      })
+    )
+    this.finalizeProcess(proc, true)
+    this.settleReady(proc)
+    this.emitChange('ready-timeout')
+  }
+
+  private onChildError(proc: ActiveProcess, error: Error): void {
+    if (proc.exited || this.active !== proc) return
+    this.log(`Helper 进程错误：${describeError(error)}`)
+    const code = errorCodeOf(error)
+    const failure = classifyLaunchFailure({
+      platform: this.platform ?? this.nodePlatform,
+      spawnError: { code, message: error.message },
+      binaryPath: this.binaryPath ?? undefined,
+      reason: this.source === 'custom' ? 'custom_path' : undefined,
+      detail: this.source === 'custom' && code === 'ENOENT' ? 'custom_path' : undefined
+    })
+    this.finalizeProcess(proc, true)
+    this.setError(failure)
+    this.settleReady(proc)
+    this.emitChange('launch-error')
+  }
+
+  private onChildExit(proc: ActiveProcess, code: number | null, signal: NodeJS.Signals | null): void {
+    if (proc.exited) return
+    proc.exited = true
+    this.clearReadyTimer(proc)
+    const wasReady = proc.ready
+    const wasStopping = proc.stopping || this.stopRequested
+    const pending = proc.pendingError
+    const stderr = proc.stderrTail
+    this.finalizeProcess(proc, false)
+
+    if (wasStopping) {
+      if (this.phase !== 'error') this.phase = this.binaryPath ? 'ready' : 'idle'
+      this.settleReady(proc)
+      this.emitChange('stopped')
+      return
+    }
+    if (pending) {
+      this.setErrorInfo(pending, 'error')
+      this.settleReady(proc)
+      this.emitChange('helper-error')
+      return
+    }
+    const failure = classifyLaunchFailure({
+      platform: this.platform ?? this.nodePlatform,
+      exitCode: code,
+      signal,
+      stderr,
+      binaryPath: this.binaryPath ?? undefined,
+      reason: this.source === 'custom' ? 'custom_path' : undefined
+    })
+    if (wasReady && !failure.unsignedGuidance && failure.code === 'helper_exited') {
+      this.setError({
+        code: 'helper_exited',
+        title: 'Helper 已退出',
+        message: `Helper 进程意外退出（${code !== null ? `退出码 ${code}` : signal ? `信号 ${signal}` : '无退出信息'}）。插件已降级为状态栏 + 控制台 + 系统通知；点击「重新检测 / 启动 Helper」可重试。`,
+        unsignedGuidance: false,
+        ...(failure.detail ? { detail: failure.detail } : {})
+      })
+    } else {
+      this.setError(failure)
+    }
+    this.settleReady(proc)
+    this.emitChange('helper-exit')
+  }
+
+  private finalizeProcess(proc: ActiveProcess, resolveWaiters: boolean): void {
+    proc.exited = true
+    this.clearReadyTimer(proc)
+    try {
+      process.removeListener('exit', proc.onProcessExit)
+    } catch {
+      // Ignore.
+    }
+    if (this.active === proc) {
+      this.active = null
+      this.running = false
+      this.pid = null
+      proc.decoder.reset()
+    }
+    if (resolveWaiters || proc.exited) {
+      const waiters = proc.exitWaiters.splice(0)
+      for (const waiter of waiters) waiter()
+    }
+  }
+
+  private handleHelperMessage(proc: ActiveProcess, message: HelperToWorkerMessage): void {
+    if (this.active !== proc) return
+    if (message.type === 'ready') {
+      if (proc.ready) return
+      proc.ready = true
+      this.clearReadyTimer(proc)
+      if (this.platform && message.platform !== this.platform) {
+        this.log(`Helper 平台不匹配：期望 ${this.platform}，收到 ${message.platform}`)
+      }
+      this.helperVersion = message.helperVersion
+      this.readyAt = this.now()
+      this.running = true
+      this.pid = typeof proc.child.pid === 'number' ? proc.child.pid : this.pid
+      this.phase = 'running'
+      this.lastError = null
+      this.emitChange('ready')
+      this.flushState(proc)
+      this.settleReady(proc)
+      this.onMessage?.(message)
+      return
+    }
+    if (message.type === 'error') {
+      const classified = classifyLaunchFailure({
+        platform: this.platform ?? this.nodePlatform,
+        detail: `${message.code}: ${message.message}`,
+        binaryPath: this.binaryPath ?? undefined
+      })
+      const info: HelperErrorInfo =
+        classified.unsignedGuidance
+          ? toErrorInfo(classified, this.now())
+          : makeErrorInfo(`helper_${message.code}` as HelperErrorCode, 'Helper 报告错误', message.message || message.code, {
+              at: this.now(),
+              detail: message.code
+            })
+      if (message.fatal) {
+        proc.pendingError = info
+        this.setErrorInfo(info, 'error')
+        this.running = false
+        this.emitChange('helper-error')
+      } else {
+        this.log(`Helper 错误（${message.code}）：${message.message}`)
+      }
+      this.onMessage?.(message)
+      return
+    }
+    this.onMessage?.(message)
+  }
+
+  // -------------------------------------------------------------------------
+  // Outbound state
+  // -------------------------------------------------------------------------
+
+  setConfig(input: HelperConfigInput): void {
+    const next: ConfigMessage = {
+      type: 'config',
+      revision: this.configRevision + 1,
+      visible: input.visible,
+      visibility: input.visibility,
+      dockEdge: input.dockEdge,
+      monitorBot: input.monitorBot,
+      locale: 'zh-CN'
+    }
+    const previous = this.config
+    if (
+      previous &&
+      previous.visible === next.visible &&
+      previous.visibility === next.visibility &&
+      previous.dockEdge === next.dockEdge &&
+      previous.monitorBot === next.monitorBot
+    ) {
+      return
+    }
+    this.configRevision = next.revision
+    this.config = next
+    const proc = this.active
+    if (proc?.ready) this.writeMessage(proc, next)
+  }
+
+  setTheme(mode: 'light' | 'dark'): void {
+    if (this.theme?.mode === mode) return
+    const next: ThemeMessage = { type: 'theme', mode }
+    this.theme = next
+    const proc = this.active
+    if (proc?.ready) this.writeMessage(proc, next)
+  }
+
+  setSnapshot(snapshot: SnapshotMessage): void {
+    this.snapshot = snapshot
+    const proc = this.active
+    if (proc?.ready) this.writeMessage(proc, snapshot)
+  }
+
+  private flushState(proc: ActiveProcess): void {
+    if (this.config) this.writeMessage(proc, this.config)
+    if (this.theme) this.writeMessage(proc, this.theme)
+    if (this.snapshot) this.writeMessage(proc, this.snapshot)
+  }
+
+  private writeMessage(proc: ActiveProcess, message: WorkerToHelperMessage): boolean {
+    if (proc.exited || this.active !== proc) return false
+    let line: string
+    try {
+      line = encodeWorkerMessage(message)
+    } catch (error) {
+      this.log(`无法编码发往 Helper 的消息：${describeError(error)}`)
+      return false
+    }
+    try {
+      proc.child.stdin?.write(line)
+      return true
+    } catch (error) {
+      this.log(`向 Helper 写入失败：${describeError(error)}`)
+      return false
+    }
+  }
+
+  /** Sends a raw protocol message (internal; exported for future diagnostics). */
+  sendMessage(message: WorkerToHelperMessage): boolean {
+    const proc = this.active
+    if (!proc?.ready) return false
+    return this.writeMessage(proc, message)
+  }
+
+  /** Protocol version the manager speaks (for docs/panel display). */
+  get protocolVersion(): number {
+    return PROTOCOL_VERSION
+  }
+}

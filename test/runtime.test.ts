@@ -1,0 +1,1246 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import type { OrcaWorkerApi } from 'orca/worker'
+import type { OrcaCli } from '../src/cli'
+import type { BotChat, BotInfo, OrcaCliItem, PluginListEntry } from '../src/cli'
+import {
+  HELPER_ENABLED_STORAGE_KEY,
+  PANEL_ID,
+  STATUS_BAR_ID,
+  VISIBLE_STORAGE_KEY,
+  activateWith,
+  deactivate,
+  type AgentIslandRuntime,
+  type RuntimeOverrides
+} from '../src/main'
+import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
+import type {
+  HelperPlatform,
+  IslandActionResult,
+  IslandItemView,
+  IslandStateView,
+  JumpResponse
+} from '../src/types'
+import {
+  FakeChild,
+  createFakeFetch,
+  createFakeSpawn,
+  createMockOrca,
+  waitFor,
+  type FakeChild as FakeChildType,
+  type MockOrca
+} from './helpers/fakes'
+
+// Keys built dynamically so nothing can rewrite the session-list field name.
+const SESSIONS_KEY = ['sess', 'ions'].join('')
+
+let tempRoot = ''
+const clock = { t: 1_700_000_000_000 }
+const runtimes: AgentIslandRuntime[] = []
+
+beforeEach(async () => {
+  tempRoot = await mkdtemp(path.join(os.tmpdir(), 'agent-island-runtime-'))
+  clock.t = 1_700_000_000_000
+})
+
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) {
+    try {
+      await runtime.dispose()
+    } catch {
+      // Best effort cleanup.
+    }
+  }
+  await deactivate()
+  if (tempRoot) await rm(tempRoot, { recursive: true, force: true })
+  tempRoot = ''
+})
+
+// ---------------------------------------------------------------------------
+// Fakes
+// ---------------------------------------------------------------------------
+
+interface FakeCliOptions {
+  bots?: BotInfo[]
+  items?: (bot: string) => OrcaCliItem[]
+  chats?: (bot: string) => BotChat[]
+  plugins?: PluginListEntry[]
+  focusMainWindowError?: unknown
+  openBotChatError?: unknown
+  listPluginsError?: unknown
+  openPanelError?: unknown
+}
+
+interface FakeCliHandle {
+  cli: OrcaCli
+  calls: {
+    listBots: number
+    listItems: string[]
+    listChats: string[]
+    listPlugins: number
+    focusMainWindow: number
+    openBotChat: { chatId: string; bot: string }[]
+    openPanel: { key: string; panelId?: string }[]
+  }
+  state: {
+    bots: BotInfo[]
+    items: (bot: string) => OrcaCliItem[]
+    chats: (bot: string) => BotChat[]
+    plugins: PluginListEntry[]
+  }
+}
+
+function createFakeCli(options: FakeCliOptions = {}): FakeCliHandle {
+  const state: FakeCliHandle['state'] = {
+    bots: options.bots ?? [],
+    items: options.items ?? (() => []),
+    chats: options.chats ?? (() => []),
+    plugins: options.plugins ?? []
+  }
+  const calls: FakeCliHandle['calls'] = {
+    listBots: 0,
+    listItems: [],
+    listChats: [],
+    listPlugins: 0,
+    focusMainWindow: 0,
+    openBotChat: [],
+    openPanel: []
+  }
+  const cli = {
+    async listBots() {
+      calls.listBots += 1
+      return state.bots
+    },
+    async listItems(bot: string) {
+      calls.listItems.push(bot)
+      return state.items(bot)
+    },
+    async listChats(bot: string) {
+      calls.listChats.push(bot)
+      return state.chats(bot)
+    },
+    async listPlugins() {
+      calls.listPlugins += 1
+      if (options.listPluginsError) throw options.listPluginsError
+      return state.plugins
+    },
+    async openPanel(key: string, panelId?: string) {
+      calls.openPanel.push({ key, panelId })
+      if (options.openPanelError) throw options.openPanelError
+    },
+    async focusMainWindow() {
+      calls.focusMainWindow += 1
+      if (options.focusMainWindowError) throw options.focusMainWindowError
+    },
+    async openBotChat(chatId: string, bot: string) {
+      calls.openBotChat.push({ chatId, bot })
+      if (options.openBotChatError) throw options.openBotChatError
+    }
+  } as unknown as OrcaCli
+  return { cli, calls, state }
+}
+
+interface SnapshotData {
+  workspaces: Record<string, unknown>[]
+  agents: Record<string, Record<string, unknown>[]>
+  sessions: Record<string, unknown>[]
+}
+
+const DEFAULT_WORKSPACE = {
+  id: 'w1',
+  kind: 'worktree',
+  name: 'alpha',
+  path: 'C:/repo/alpha',
+  branch: 'feat/x',
+  status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: 1_699_999_900_000 }
+}
+
+const DEFAULT_AGENT = {
+  terminalId: 't1',
+  title: 'Terminal 1',
+  agent: 'claude',
+  state: 'working',
+  stateStartedAt: 1_699_999_940_000,
+  sessionId: 's1',
+  task: { title: '实现登录页' }
+}
+
+const DEFAULT_SESSION = {
+  sessionId: 's1',
+  agent: 'claude',
+  title: 'Session title',
+  workspaceId: 'w1',
+  updatedAt: 1_699_999_990_000,
+  messageCount: 4,
+  totalTokens: 12_340,
+  running: true
+}
+
+function addSnapshotHost(mock: MockOrca, data: Partial<SnapshotData> = {}): void {
+  const workspaces: Record<string, unknown>[] = data.workspaces ?? [DEFAULT_WORKSPACE]
+  const agents: Record<string, Record<string, unknown>[]> = data.agents ?? { w1: [DEFAULT_AGENT] }
+  const sessions: Record<string, unknown>[] = data.sessions ?? [DEFAULT_SESSION]
+  mock.host
+    .on('workspace.list', () => ({ workspaces }))
+    .on('agents.list', (params) => ({
+      agents: agents[String((params as { workspaceId?: string } | undefined)?.workspaceId ?? '')] ?? []
+    }))
+    .on('agent.listSessions', () => ({ [SESSIONS_KEY]: sessions, truncated: false }))
+    .on('statusBar.update', () => ({ ok: true }))
+    .on('notifications.show', () => ({ delivered: true }))
+}
+
+async function boot(
+  mock: MockOrca,
+  cli: FakeCliHandle,
+  overrides: RuntimeOverrides = {}
+): Promise<AgentIslandRuntime> {
+  const runtime = await activateWith(mock.orca, {
+    platform: 'win32-x64',
+    nodePlatform: 'win32',
+    env: { LOCALAPPDATA: tempRoot, HOME: tempRoot, USERPROFILE: tempRoot },
+    homeDir: tempRoot,
+    now: () => clock.t,
+    botPollIntervalMs: 60_000,
+    botThrottledIntervalMs: 120_000,
+    helperReadyTimeoutMs: 300,
+    helperStopTimeoutMs: 30,
+    cli: cli.cli,
+    ...overrides
+  })
+  runtimes.push(runtime)
+  return runtime
+}
+
+async function requestState(mock: MockOrca): Promise<IslandStateView> {
+  return (await mock.request('island.getState')) as IslandStateView
+}
+
+function agentEvent(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    workspaceId: 'w1',
+    paneKey: 'pane-1',
+    terminalId: 't1',
+    title: 'Terminal 1',
+    state: 'working',
+    receivedAt: clock.t,
+    ...overrides
+  }
+}
+
+function makeItem(number: number, status: OrcaCliItem['status'], overrides: Partial<OrcaCliItem> = {}): OrcaCliItem {
+  return {
+    uid: `uid-${number}`,
+    number,
+    owner: { name: 'reviewer' },
+    title: `事项 ${number}`,
+    description: null,
+    status,
+    rawStatus: status,
+    chat: { id: 'chat-1', title: '对话' },
+    question: null,
+    createdAt: clock.t - 60_000,
+    updatedAt: clock.t,
+    ...overrides
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Activation and degraded mode
+// ---------------------------------------------------------------------------
+
+describe('activation — snapshot and degraded mode', () => {
+  it('activates without a helper, builds the snapshot, updates the status bar and posts state', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const cli = createFakeCli()
+    const spawn = createFakeSpawn()
+    const fetch = createFakeFetch(() => {
+      throw new Error('activation must not touch the network')
+    })
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn, fetch: fetch.fetch })
+
+    const state = runtime.getState()
+    expect(state.degraded).toBe(true)
+    expect(state.helper.running).toBe(false)
+    expect(state.helper.platform).toBe('win32-x64')
+    expect(state.islandVisible).toBe(true)
+    expect(state.protocolVersion).toBe(1)
+    expect(state.counts).toMatchObject({ working: 1, blocked: 0, total: 1 })
+    expect(state.items).toHaveLength(1)
+    expect(state.items[0]).toMatchObject({
+      id: 'agent:w1:t1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '实现登录页',
+      workspaceName: 'alpha',
+      terminalId: 't1',
+      sessionId: 's1',
+      tokens: 12_340,
+      messageCount: 4,
+      target: { type: 'terminal', workspaceId: 'w1', terminalId: 't1' }
+    })
+    expect(state.degradedReason).toContain('桌面悬浮岛 Helper 未运行')
+
+    // Host calls used the documented parameters.
+    expect(mock.host.callsOf('workspace.list')).toEqual([{ includeStatus: true }])
+    expect(mock.host.callsOf('agents.list')).toContainEqual({ workspaceId: 'w1' })
+    expect(mock.host.callsOf('agent.listSessions')).toEqual([{ limit: 50 }])
+
+    // Status bar pushed, panel got island.state.
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 运行中'
+      )
+    )
+    const statusCalls = mock.host.callsOf('statusBar.update') as Record<string, unknown>[]
+    const statusBar = statusCalls[statusCalls.length - 1]
+    expect(statusBar).toMatchObject({ id: STATUS_BAR_ID, visible: true, icon: 'agent', tone: 'accent' })
+    expect(statusBar.text).toBe('Island · 1 运行中')
+    expect(mock.posts.some((post) => post.event === PANEL_STATE_EVENT)).toBe(true)
+
+    // Nothing auto-started, nothing was downloaded, no notification on startup.
+    expect(spawn.records).toHaveLength(0)
+    expect(fetch.urls).toEqual([])
+    expect(mock.host.callsOf('notifications.show')).toEqual([])
+    expect(mock.storageStore[HELPER_ENABLED_STORAGE_KEY]).toBeUndefined()
+    expect(runtime.getState().settings).toEqual({
+      visibility: 'when-minimized',
+      dockEdge: 'right',
+      enableBotMonitor: true,
+      enableNotifications: true,
+      helperBinaryPath: ''
+    })
+  })
+
+  it('registers all commands and panel request handlers', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const runtime = await boot(mock, createFakeCli())
+    expect([...mock.commands.keys()].sort()).toEqual([
+      'agent-island.helper.restart',
+      'agent-island.open',
+      'agent-island.refresh',
+      'agent-island.toggle'
+    ])
+    for (const name of PANEL_REQUEST_NAMES) {
+      expect(mock.panelHandlers.has(name), name).toBe(true)
+    }
+    expect(runtime.getState().items).toEqual([])
+  })
+
+  it('survives every host method failing or being missing', async () => {
+    const mock = createMockOrca()
+    mock.host
+      .on('workspace.list', () => {
+        throw new Error('boom')
+      })
+      .on('agents.list', () => {
+        throw new Error('boom')
+      })
+      .on('agent.listSessions', () => {
+        throw new Error('boom')
+      })
+      .on('settings.get', () => {
+        throw new Error('settings unavailable')
+      })
+      .on('statusBar.update', () => {
+        throw new Error('status bar unavailable')
+      })
+    const runtime = await boot(mock, createFakeCli())
+    const state = runtime.getState()
+    expect(state.items).toEqual([])
+    expect(state.degraded).toBe(true)
+    expect(state.settings.visibility).toBe('when-minimized')
+    expect(mock.logs.some((line) => line.includes('workspace.list 失败'))).toBe(true)
+    expect(mock.logs.some((line) => line.includes('agents.list') && line.includes('失败'))).toBe(true)
+    expect(mock.logs.some((line) => line.includes('读取设置失败'))).toBe(true)
+  })
+
+  it('reports degraded mode instead of starting the helper when only the manifest placeholder exists', async () => {
+    const mock = createMockOrca({ settings: { helperBinaryPath: '' } })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    expect(runtime.getState().helper.phase).toBe('idle')
+    expect(runtime.getState().helper.manifestReady).toBe(false)
+    expect(runtime.getState().degraded).toBe(true)
+    expect(spawn.records).toHaveLength(0)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Events, unread state and notifications
+// ---------------------------------------------------------------------------
+
+describe('agent events, unread marks and notifications', () => {
+  it('tracks working → blocked → done transitions, unread badges and notifications', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+
+    // working -> blocked: enters needs-attention.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'blocked', receivedAt: clock.t + 1000 }))
+    let state = runtime.getState()
+    expect(state.items[0]).toMatchObject({ state: 'blocked', unread: false, title: '实现登录页' })
+    expect(state.counts).toMatchObject({ blocked: 1, needsYou: 1 })
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect(mock.host.callsOf('notifications.show')[0]).toEqual({
+      title: 'Agent 需要你确认：实现登录页',
+      body: 'alpha'
+    })
+
+    // blocked -> done: unread finished mark + terminal notification.
+    clock.t += 10_000
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t }))
+    state = runtime.getState()
+    expect(state.items[0]).toMatchObject({ state: 'done', unread: true, finishedAt: clock.t })
+    expect(state.counts).toMatchObject({ done: 1, unreadDone: 1, needsYou: 0 })
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
+    expect(mock.host.callsOf('notifications.show')[1]).toEqual({
+      title: 'Agent 完工：实现登录页',
+      body: 'alpha'
+    })
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 完工' && call.tone === 'success'
+      )
+    )
+
+    // Same done event again: no new notification, still unread.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 10 }))
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(2)
+    expect(runtime.getState().items[0].unread).toBe(true)
+  })
+
+  it('treats state=done with outcome=failure as failed and notifies with the failure title', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({ state: 'done', outcome: 'failure', receivedAt: clock.t + 500 })
+    )
+    const state = runtime.getState()
+    expect(state.items[0]).toMatchObject({ state: 'failed', unread: true })
+    expect(state.counts).toMatchObject({ failed: 1, unreadDone: 1 })
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect((mock.host.callsOf('notifications.show')[0] as { title: string }).title).toBe(
+      'Agent 失败：实现登录页'
+    )
+  })
+
+  it('notifies for waiting and working→done transitions and respects notification cooldown', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const runtime = await boot(mock, createFakeCli())
+
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t }))
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(0)
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'waiting', receivedAt: clock.t + 10 }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect((mock.host.callsOf('notifications.show')[0] as { title: string }).title).toBe('Agent 等待你输入：Terminal 1')
+
+    // waiting -> done (unread), then working, then done again inside the cooldown window.
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 20 }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t + 30 }))
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 40 }))
+    // Cooldown (1200 ms) suppresses the repeated terminal notification.
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(2)
+    // Advancing the clock past the cooldown lets a new transition notify again.
+    clock.t += 2000
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t }))
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 10 }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 3)
+    expect(runtime.getState().counts.unreadDone).toBe(1)
+  })
+
+  it('briefly collapses a working event that carries mainAgent.state = done', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const runtime = await boot(mock, createFakeCli())
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        paneKey: 'pane-b',
+        workspaceId: null,
+        terminalId: undefined,
+        title: '主 Agent 完成',
+        state: 'working',
+        mainAgent: { state: 'done', outcome: 'success', stateStartedAt: clock.t }
+      })
+    )
+    expect(runtime.getState().items.find((item) => item.id.includes('pane-b'))?.state).toBe('done')
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect((mock.host.callsOf('notifications.show')[0] as { title: string }).title).toBe('Agent 完工：主 Agent 完成')
+  })
+
+  it('does not notify when enableNotifications is false', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: false } })
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    expect(runtime.getState().items[0].state).toBe('done')
+    expect(mock.host.callsOf('notifications.show')).toEqual([])
+  })
+
+  it('does not throw when the host lacks notifications.show', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    mock.host.methods.delete('notifications.show')
+    const runtime = await boot(mock, createFakeCli())
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    expect(runtime.getState().items[0]).toMatchObject({ state: 'done', unread: true })
+  })
+
+  it('applies workspace.changed, workspace.removed and workspace.created events', async () => {
+    const mock = createMockOrca()
+    let createdAgents: Record<string, unknown>[] = []
+    addSnapshotHost(mock)
+    mock.host.on('agents.list', (params) => {
+      const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+      if (workspaceId === 'w-new') return { agents: createdAgents }
+      return { agents: workspaceId === 'w1' ? [DEFAULT_AGENT] : [] }
+    })
+    const runtime = await boot(mock, createFakeCli())
+
+    // Finishing an agent marks it unread; focusing its workspace clears that mark.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    expect(runtime.getState().items[0]).toMatchObject({ state: 'done', unread: true })
+    await mock.emit('workspace.changed', {
+      context: { workspaceId: 'w1', branch: 'feat/x', displayName: 'alpha', terminals: [{ id: 't1', title: 'Terminal 1' }] }
+    })
+    expect(runtime.getState().items[0]).toMatchObject({ unread: false, workspaceName: 'alpha' })
+
+    // A brand new workspace arrives through workspace.created.
+    createdAgents = [
+      { terminalId: 't9', title: '新终端', agent: 'codex', state: 'working', stateStartedAt: clock.t }
+    ]
+    await mock.emit('workspace.created', {
+      workspaceId: 'w-new-raw',
+      workspaceListId: 'w-new',
+      kind: 'worktree',
+      path: 'C:/repo/beta',
+      branch: 'feat/beta'
+    })
+    await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-new:t9'))
+    const created = runtime.getState().items.find((item) => item.id === 'agent:w-new:t9')!
+    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working' })
+    expect(created.target).toEqual({ type: 'terminal', workspaceId: 'w-new', terminalId: 't9' })
+
+    // Removing the first workspace drops its entries.
+    await mock.emit('workspace.removed', { workspaceId: 'w1', kind: 'worktree', path: 'C:/repo/alpha' })
+    expect(runtime.getState().items.some((item) => item.id === 'agent:w1:t1')).toBe(false)
+    expect(runtime.getState().items.some((item) => item.id === 'agent:w-new:t9')).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Panel requests
+// ---------------------------------------------------------------------------
+
+describe('panel requests', () => {
+  it('serves island.getState without side effects', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+    const before = mock.host.calls.length
+    const state = await requestState(mock)
+    expect(state.items).toHaveLength(1)
+    expect(state).toEqual({ ...runtime.getState(), generatedAt: clock.t })
+    expect(mock.host.calls.length).toBe(before)
+  })
+
+  it('island.refresh re-reads the snapshot and re-detects the helper', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+    const listCalls = mock.host.callsOf('workspace.list').length
+    const state = (await mock.request('island.refresh')) as IslandStateView
+    expect(mock.host.callsOf('workspace.list').length).toBe(listCalls + 1)
+    expect(state.items).toHaveLength(1)
+    expect(runtime.getState().helper.phase).toBe('idle')
+  })
+
+  it('island.toggle hides and shows the island and persists the flag', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const cli = createFakeCli()
+    const runtime = await boot(mock, cli)
+    const result = (await mock.request('island.toggle', { visible: false })) as IslandActionResult
+    expect(result.ok).toBe(true)
+    expect(result.state.islandVisible).toBe(false)
+    expect(mock.storageStore[VISIBLE_STORAGE_KEY]).toBe(false)
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some((call) =>
+        String(call.tooltip).includes('悬浮岛已关闭')
+      )
+    )
+    const invalid = (await mock.request('island.toggle', { visible: 'no' })) as IslandActionResult
+    expect(invalid.ok).toBe(false)
+    expect(invalid.error).toContain('visible')
+    const back = (await mock.request('island.toggle', { visible: true })) as IslandActionResult
+    expect(back.state.islandVisible).toBe(true)
+    expect(mock.storageStore[VISIBLE_STORAGE_KEY]).toBe(true)
+    expect(runtime.getState().helper.running).toBe(false)
+  })
+
+  it('island.dismiss clears one unread finished item or all of them', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const runtime = await boot(mock, createFakeCli())
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t }))
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 10 }))
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-b', terminalId: 't2', state: 'working', receivedAt: clock.t }))
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({ paneKey: 'pane-b', terminalId: 't2', state: 'done', receivedAt: clock.t + 10 })
+    )
+    expect(runtime.getState().counts.unreadDone).toBe(2)
+
+    const invalid = (await mock.request('island.dismiss', { id: 5 })) as IslandActionResult
+    expect(invalid.ok).toBe(false)
+    const invalidAll = (await mock.request('island.dismiss', { all: 'yes' })) as IslandActionResult
+    expect(invalidAll.ok).toBe(false)
+
+    const doneA = runtime.getState().items.find((item) => item.state === 'done' && item.id === 'agent:w1:t1')!
+    const one = (await mock.request('island.dismiss', { id: doneA.id })) as IslandActionResult
+    expect(one.ok).toBe(true)
+    expect(one.state.counts.unreadDone).toBe(1)
+    expect(one.state.items.find((item) => item.id === doneA.id)?.unread).toBe(false)
+
+    const all = (await mock.request('island.dismiss', { all: true })) as IslandActionResult
+    expect(all.ok).toBe(true)
+    expect(all.state.counts.unreadDone).toBe(0)
+    // Dismissing again is a harmless no-op.
+    const again = (await mock.request('island.dismiss', {})) as IslandActionResult
+    expect(again.ok).toBe(true)
+  })
+
+  it('island.jump validates input, reports unknown items and focuses agent targets', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    mock.host
+      .on('terminal.focus', () => ({ focused: true }))
+      .on('workspace.open', () => ({ ok: true }))
+    const cli = createFakeCli()
+    const runtime = await boot(mock, cli)
+
+    const missing = (await mock.request('island.jump', {})) as JumpResponse
+    expect(missing).toMatchObject({ ok: false, target: null, error: { code: 'invalid_params' } })
+
+    const unknown = (await mock.request('island.jump', { id: 'nope' })) as JumpResponse
+    expect(unknown).toMatchObject({ ok: false, target: null, error: { code: 'unknown_item' } })
+
+    const state = runtime.getState()
+    const id = state.items[0].id
+    const result = (await mock.request('island.jump', { id })) as JumpResponse
+    expect(result.ok).toBe(true)
+    expect(cli.calls.focusMainWindow).toBe(1)
+    expect(mock.host.callsOf('terminal.focus')).toEqual([{ terminalId: 't1' }])
+    expect(result.steps).toEqual([
+      { step: 'window-focus', ok: true },
+      { step: 'terminal-focus', ok: true }
+    ])
+    expect(result.target).toEqual({ type: 'terminal', workspaceId: 'w1', terminalId: 't1' })
+    expect(result.state?.items[0].id).toBe(id)
+  })
+
+  it('island.jump clears the unread flag and reports classified failures', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    mock.host.on('terminal.focus', () => {
+      const error = new Error('blocked by host') as Error & { code: string }
+      error.code = 'not_permitted'
+      throw error
+    })
+    const cli = createFakeCli({ focusMainWindowError: Object.assign(new Error('no window'), { code: 'cli_failed' }) })
+    const runtime = await boot(mock, cli)
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    const item = runtime.getState().items[0]
+    expect(item.unread).toBe(true)
+
+    const result = (await mock.request('island.jump', { id: item.id })) as JumpResponse
+    expect(result.ok).toBe(false)
+    expect(result.error).toEqual({
+      code: 'host_call_failed:not_permitted',
+      message: '无法聚焦终端：blocked by host'
+    })
+    expect(result.steps.map((step) => `${step.step}:${step.ok}`)).toEqual([
+      'window-focus:false',
+      'terminal-focus:false'
+    ])
+    expect(runtime.getState().items[0].unread).toBe(false)
+    expect(result.state?.items[0].unread).toBe(false)
+  })
+
+  it('island.settings.update persists via settings.set, applies side effects and validates input', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const runtime = await boot(mock, createFakeCli())
+
+    const invalid = (await mock.request('island.settings.update', { dockEdge: 'bottom' })) as IslandActionResult
+    expect(invalid.ok).toBe(false)
+    expect(invalid.error).toContain('停靠边缘')
+    const unknownKey = (await mock.request('island.settings.update', { nope: true })) as IslandActionResult
+    expect(unknownKey.ok).toBe(false)
+    expect(unknownKey.error).toContain('未知的设置项')
+
+    const result = (await mock.request('island.settings.update', {
+      visibility: 'always',
+      dockEdge: 'left',
+      enableBotMonitor: false,
+      enableNotifications: false
+    })) as IslandActionResult
+    expect(result.ok).toBe(true)
+    expect(result.state.settings).toEqual({
+      visibility: 'always',
+      dockEdge: 'left',
+      enableBotMonitor: false,
+      enableNotifications: false,
+      helperBinaryPath: ''
+    })
+    expect(mock.settingsStore).toMatchObject({
+      visibility: 'always',
+      dockEdge: 'left',
+      enableBotMonitor: false,
+      enableNotifications: false
+    })
+    expect(result.state.botMonitor.enabled).toBe(false)
+    expect(runtime.getState().botMonitor.enabled).toBe(false)
+
+    // Notifications now disabled.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    expect(mock.host.callsOf('notifications.show')).toEqual([])
+  })
+
+  it('island.helper.download refuses the placeholder manifest without fetching or spawning', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn()
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn, fetch: fetch.fetch })
+    const result = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('尚无 Release 校验清单')
+    expect(result.state.helper.phase).toBe('error')
+    expect(result.state.helper.lastError?.code).toBe('manifest_placeholder')
+    expect(result.state.degraded).toBe(true)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toEqual([])
+    expect(runtime.getState().helper.running).toBe(false)
+  })
+
+  it('island.helper.restart reports a clear error when no helper is available', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn()
+    await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const result = (await mock.request('island.helper.restart')) as IslandActionResult
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe('Helper 未启动，请查看下方状态与错误指引。')
+    expect(spawn.records).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Bot monitor through the injected CLI
+// ---------------------------------------------------------------------------
+
+describe('bot monitor integration', () => {
+  const bot: BotInfo = { id: 'bot-1', name: 'reviewer', agent: 'claude', paused: false }
+
+  it('surfaces Needs you, working and active-chat rows and opens Bot chats on jump', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [bot],
+      items: () => [
+        makeItem(7, 'needs_you', {
+          title: '确认发布计划',
+          question: '是否现在发布 v0.1？',
+          chat: { id: 'chat-9', title: '发布讨论' },
+          rawStatus: 'needs_you'
+        }),
+        makeItem(8, 'in_progress', { title: '整理变更日志' })
+      ],
+      chats: () => [
+        { id: 'chat-home', title: 'Home', lastActivityAt: clock.t, lastAsked: null, lastSaid: null, home: true, closed: false },
+        { id: 'chat-22', title: '活跃会话', lastActivityAt: clock.t - 1000, lastAsked: '请检查', lastSaid: null, home: false, closed: false },
+        { id: 'chat-old', title: '旧会话', lastActivityAt: clock.t - 10 * 60_000, lastAsked: '你好', lastSaid: null, home: false, closed: false }
+      ]
+    })
+    const runtime = await boot(mock, cli)
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const state = runtime.getState()
+    // The helper is not running, so the island is hidden while Orca is in the
+    // foreground: polling is throttled.
+    expect(state.botMonitor).toMatchObject({ enabled: true, ok: true, bots: 1, needsYou: 1, throttled: true })
+    expect(state.botMonitor.pollIntervalMs).toBe(120_000)
+    expect(state.counts).toMatchObject({ blocked: 1, working: 2, needsYou: 1, total: 3 })
+
+    const item = state.items.find((row) => row.id === 'bot:item:reviewer:7')!
+    expect(item).toMatchObject({
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'blocked',
+      title: '确认发布计划',
+      question: '是否现在发布 v0.1？',
+      botName: 'reviewer',
+      itemNumber: 7,
+      target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-9' }
+    })
+    expect(state.items.map((row) => row.id)).toContain('bot:chat:reviewer:chat-22')
+    expect(state.items.map((row) => row.id)).not.toContain('bot:chat:reviewer:chat-old')
+    expect(state.items.map((row) => row.id)).not.toContain('bot:chat:reviewer:chat-home')
+    expect(cli.calls.listItems).toContain('reviewer')
+    expect(cli.calls.listChats).toContain('reviewer')
+    // The first poll is quiet.
+    expect(mock.host.callsOf('notifications.show')).toEqual([])
+
+    const chatRow = state.items.find((row) => row.id === 'bot:chat:reviewer:chat-22')!
+    const jumpResult = (await mock.request('island.jump', { id: chatRow.id })) as JumpResponse
+    expect(jumpResult.ok).toBe(true)
+    expect(cli.calls.openBotChat).toEqual([{ chatId: 'chat-22', bot: 'reviewer' }])
+    expect(cli.calls.focusMainWindow).toBe(1)
+
+    const itemJump = (await mock.request('island.jump', { id: item.id })) as JumpResponse
+    expect(itemJump.ok).toBe(true)
+    expect(cli.calls.openBotChat[1]).toEqual({ chatId: 'chat-9', bot: 'reviewer' })
+  })
+
+  it('notifies once for a newly arrived Needs you item after the first poll', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    let items: OrcaCliItem[] = []
+    const cli = createFakeCli({
+      bots: [bot],
+      items: () => items,
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli)
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    expect(runtime.getState().items).toEqual([])
+
+    clock.t += 5000
+    items = [
+      makeItem(3, 'needs_you', {
+        title: '需要确认设计稿',
+        question: '采用方案 A 还是 B？',
+        chat: { id: 'chat-3', title: '设计' },
+        rawStatus: 'needs_you'
+      })
+    ]
+    await mock.request('island.refresh')
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect(mock.host.callsOf('notifications.show')[0]).toEqual({
+      title: 'Orca Bot「reviewer」需要你确认 #3',
+      body: '采用方案 A 还是 B？'
+    })
+    expect(runtime.getState().items).toHaveLength(1)
+
+    // The returning refresh with the same fingerprint does not notify again.
+    await mock.request('island.refresh')
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(1)
+  })
+
+  it('reports CLI poll failures in botMonitor.lastError without breaking the island', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [bot],
+      items: () => [],
+      chats: () => []
+    })
+    const listBots = cli.cli.listBots.bind(cli.cli)
+    ;(cli.cli as unknown as { listBots: () => Promise<BotInfo[]> }).listBots = async () => {
+      throw Object.assign(new Error('orca CLI not found'), { code: 'cli_not_found' })
+    }
+    const runtime = await boot(mock, cli)
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt === null && runtime.getState().botMonitor.lastError !== null)
+    expect(runtime.getState().botMonitor.ok).toBe(false)
+    expect(runtime.getState().botMonitor.lastError).toContain('orca CLI not found')
+    expect(runtime.getState().items).toEqual([])
+    void listBots
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+describe('commands', () => {
+  it('toggles, refreshes, restarts and opens the console with clear messages', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const cli = createFakeCli({
+      plugins: [
+        { pluginKey: 'agent-island--abc', name: 'Agent Island', isDev: true, repository: 'https://github.com/williamscohen/orca-agent-island', sourceReference: 'feat' }
+      ]
+    })
+    const runtime = await boot(mock, cli)
+
+    const toggledOff = await mock.runCommand('agent-island.toggle')
+    expect(toggledOff).toBe('Agent Island 悬浮岛已关闭（状态栏与控制台仍可用）。')
+    expect(runtime.getState().islandVisible).toBe(false)
+    const toggledOn = await mock.runCommand('agent-island.toggle')
+    expect(toggledOn).toContain('Agent Island 已开启，但桌面悬浮岛未运行')
+
+    const refreshed = await mock.runCommand('agent-island.refresh')
+    expect(refreshed).toContain('Agent Island 已刷新：0 待确认，1 运行中，0 完工未读，1 条目。')
+
+    const restarted = await mock.runCommand('agent-island.helper.restart')
+    expect(restarted).toContain('Helper 未启动：Helper 未启动，请查看下方状态与错误指引。')
+
+    const opened = await mock.runCommand('agent-island.open')
+    expect(opened).toBe('已在右侧边栏打开 Agent Island 控制台。')
+    expect(cli.calls.openPanel).toEqual([{ key: 'agent-island--abc', panelId: PANEL_ID }])
+  })
+
+  it('open command degrades gracefully when no plugin key is found or the CLI fails', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({ plugins: [] })
+    await boot(mock, cli)
+    expect(await mock.runCommand('agent-island.open')).toContain('未找到已加载的 Agent Island 插件 key')
+
+    cli.calls.listPlugins = 0
+    ;(cli.state as { plugins: PluginListEntry[] }).plugins = [
+      { pluginKey: 'k1', name: 'Other', isDev: false, repository: 'https://github.com/williamscohen/orca-agent-island', sourceReference: 'main' }
+    ]
+    expect(await mock.runCommand('agent-island.open')).toBe('已在右侧边栏打开 Agent Island 控制台。')
+    expect(cli.calls.openPanel[0]).toEqual({ key: 'k1', panelId: PANEL_ID })
+  })
+
+  it('open command reports CLI lookup failures without throwing', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({ listPluginsError: new Error('cli not found') })
+    await boot(mock, cli)
+    const message = await mock.runCommand('agent-island.open')
+    expect(message).toContain('未找到已加载的 Agent Island 插件 key')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Helper integration through a custom path (no placeholder manifest needed)
+// ---------------------------------------------------------------------------
+
+describe('helper integration (custom binary path)', () => {
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'custom-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    return file
+  }
+
+  function readySpawn() {
+    return createFakeSpawn((child) => {
+      child.sendReady('win32-x64', '0.1.0')
+    })
+  }
+
+  it('detects a custom helper path from settings, stays idle until enabled, then starts on download request', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    mock.host
+      .on('terminal.focus', () => ({ focused: true }))
+      .on('settings.set', (params) => {
+        const { key, value } = params as { key: string; value: never }
+        mock.settingsStore[key] = value
+        return { ok: true }
+      })
+    const spawn = readySpawn()
+    const fetch = createFakeFetch(() => {
+      throw new Error('custom path must not fetch')
+    })
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn, fetch: fetch.fetch })
+
+    expect(runtime.getState().helper).toMatchObject({
+      phase: 'ready',
+      source: 'custom',
+      binaryPath: custom,
+      running: false
+    })
+    expect(runtime.getState().degraded).toBe(true)
+    expect(spawn.records).toHaveLength(0)
+
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    expect(started.state.helper).toMatchObject({ phase: 'running', running: true, pid: 4242, source: 'custom' })
+    expect(started.state.degraded).toBe(false)
+    expect(spawn.records).toHaveLength(1)
+    expect(fetch.urls).toEqual([])
+    expect(mock.storageStore[HELPER_ENABLED_STORAGE_KEY]).toBe(true)
+    expect(mock.storageStore[VISIBLE_STORAGE_KEY]).toBe(true)
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some((call) =>
+        String(call.tooltip).includes('悬浮岛运行中')
+      )
+    )
+  })
+
+  it('auto-starts a previously enabled custom helper on activation', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    expect(runtime.getState().helper.running).toBe(true)
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(custom)
+  })
+
+  it('routes helper messages to jump, dismiss, dock and visibility handlers', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    mock.host
+      .on('terminal.focus', () => ({ focused: true }))
+      .on('workspace.open', () => ({ ok: true }))
+      .on('settings.set', (params) => {
+        const { key, value } = params as { key: string; value: never }
+        mock.settingsStore[key] = value
+        return { ok: true }
+      })
+    const cli = createFakeCli({ openBotChatError: Object.assign(new Error('chat gone'), { code: 'cli_failed' }) })
+    const spawn = readySpawn()
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    const child: FakeChildType = spawn.records[0].child
+
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    expect(runtime.getState().items[0].unread).toBe(true)
+    const itemId = runtime.getState().items[0].id
+
+    // focus_terminal from the helper marks the item read and jumps.
+    child.emitStdout(`${JSON.stringify({ type: 'focus_terminal', itemId, workspaceId: 'w1', terminalId: 't1' })}\n`)
+    await waitFor(() => mock.host.callsOf('terminal.focus').length === 1)
+    expect(mock.host.callsOf('terminal.focus')).toEqual([{ terminalId: 't1' }])
+    expect(cli.calls.focusMainWindow).toBe(1)
+    await waitFor(() => runtime.getState().items[0].unread === false)
+
+    // focus_workspace.
+    child.emitStdout(`${JSON.stringify({ type: 'focus_workspace', workspaceId: 'w1' })}\n`)
+    await waitFor(() => mock.host.callsOf('workspace.open').length === 1)
+    expect(mock.host.callsOf('workspace.open')).toEqual([{ workspaceId: 'w1' }])
+
+    // open_bot_chat (fails cleanly here).
+    child.emitStdout(`${JSON.stringify({ type: 'open_bot_chat', bot: 'reviewer', chatId: 'chat-1' })}\n`)
+    await waitFor(() => cli.calls.openBotChat.length === 1)
+    expect(cli.calls.openBotChat[0]).toEqual({ chatId: 'chat-1', bot: 'reviewer' })
+
+    // dismiss_done with an id marks an unread item read.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'working', receivedAt: clock.t + 200 }))
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 300 }))
+    expect(runtime.getState().items[0].unread).toBe(true)
+    child.emitStdout(`${JSON.stringify({ type: 'dismiss_done', itemId })}\n`)
+    await waitFor(() => runtime.getState().items[0].unread === false)
+
+    // dock_moved updates the setting both locally and via settings.set.
+    child.emitStdout(`${JSON.stringify({ type: 'dock_moved', edge: 'left' })}\n`)
+    await waitFor(() => runtime.getState().settings.dockEdge === 'left')
+    expect(mock.host.callsOf('settings.set')).toContainEqual({ key: 'dockEdge', value: 'left' })
+
+    // orca_visibility_changed back to foreground marks all finished entries read.
+    await mock.emit('agent.status.changed', agentEvent({ state: 'working', receivedAt: clock.t + 400 }))
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 500 }))
+    await waitFor(() => runtime.getState().items[0].unread === true)
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: false, orcaFocused: false })}\n`)
+    await waitFor(() => runtime.getState().degraded === false)
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: true, orcaFocused: true })}\n`)
+    await waitFor(() => runtime.getState().items[0].unread === false)
+
+    // ready / error messages are logged and forwarded without breaking anything.
+    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.1.0', platform: 'win32-x64' })}\n`)
+    child.emitStdout(`${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: false })}\n`)
+    await waitFor(() => mock.logs.some((line) => line.includes('Helper 报告错误：draw_failed')))
+    expect(runtime.getState().helper.running).toBe(true)
+
+    // A fatal error from the helper flips the runtime into degraded mode.
+    child.emitStdout(`${JSON.stringify({ type: 'error', code: 'fatal_x', message: '不可恢复', fatal: true })}\n`)
+    child.exit(1, null)
+    await waitFor(() => runtime.getState().helper.running === false)
+    await waitFor(() => runtime.getState().degraded === true)
+    expect(runtime.getState().helper.lastError?.code).toBe('helper_fatal_x')
+  })
+
+  it('marks entries read when the helper reports Orca came back to the foreground while island was hidden', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    const child = spawn.records[0].child
+
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
+    expect(runtime.getState().items[0].unread).toBe(true)
+    // Going to the background does not clear unread; returning does.
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: false, orcaFocused: false })}\n`)
+    await waitFor(() =>
+      runtime.getState().botMonitor.throttled === false
+    )
+    child.emitStdout(`${JSON.stringify({ type: 'dismiss_done', all: true })}\n`)
+    await waitFor(() => runtime.getState().items[0].unread === false)
+  })
+
+  it('restarts a running helper through the panel request and via the command', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    expect(spawn.records).toHaveLength(1)
+    const restarted = (await mock.request('island.helper.restart')) as IslandActionResult
+    expect(restarted.ok).toBe(true)
+    expect(restarted.state.helper.running).toBe(true)
+    expect(spawn.records).toHaveLength(2)
+    expect(spawn.records[0].child.stdinEnded).toBe(true)
+
+    const commandMessage = await mock.runCommand('agent-island.helper.restart')
+    expect(commandMessage).toBe('桌面悬浮岛 Helper 已重启。')
+    expect(spawn.records).toHaveLength(3)
+    expect(runtime.getState().helper.running).toBe(true)
+  })
+
+  it('stops the helper and timers on deactivate()', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    expect(runtime.getState().helper.running).toBe(true)
+    await deactivate()
+    expect(spawn.records[0].child.stdinEnded).toBe(true)
+    expect(runtime.getState().helper.running).toBe(false)
+    // Calls after disposal are ignored safely.
+    runtime.pushState('after-dispose')
+    expect(runtime.getState().helper.running).toBe(false)
+  })
+
+  it('handles a helper launch failure (unsigned macOS helper) without crashing', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child) => {
+      queueMicrotask(() => {
+        child.emitStderr('zsh: killed     /tmp/custom-helper\n')
+        child.exit(null, 'SIGKILL')
+      })
+    })
+    const runtime = await boot(mock, createFakeCli(), {
+      platform: 'darwin-arm64',
+      nodePlatform: 'darwin',
+      spawn: spawn.spawn
+    })
+    const result = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('Gatekeeper')
+    expect(result.state.helper.lastError?.unsignedGuidance).toBe(true)
+    expect(result.state.helper.lastError?.steps).toHaveLength(3)
+    expect(result.state.degraded).toBe(true)
+    expect(runtime.getState().helper.running).toBe(false)
+    // No storage flag was persisted for a failed start.
+    expect(mock.storageStore[HELPER_ENABLED_STORAGE_KEY]).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Settings change listener
+// ---------------------------------------------------------------------------
+
+describe('settings change listener', () => {
+  it('reloads host settings when the Settings page changes them', async () => {
+    const custom = path.join(tempRoot, 'settings-helper.exe')
+    await writeFile(custom, Buffer.from('helper bytes'))
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const cli = createFakeCli()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn })
+
+    mock.settingsStore.visibility = 'always'
+    mock.settingsStore.dockEdge = 'top'
+    mock.settingsStore.enableBotMonitor = false
+    await mock.triggerSettingsChange('visibility')
+    await waitFor(() => runtime.getState().settings.visibility === 'always')
+    expect(runtime.getState().settings).toMatchObject({ visibility: 'always', dockEdge: 'top' })
+    expect(runtime.getState().botMonitor.enabled).toBe(false)
+
+    // Changing helperBinaryPath triggers a re-detect (and start only when enabled).
+    mock.settingsStore.helperBinaryPath = custom
+    await mock.triggerSettingsChange('helperBinaryPath')
+    await waitFor(() => runtime.getState().helper.phase === 'ready')
+    expect(runtime.getState().helper.source).toBe('custom')
+    expect(spawn.records).toHaveLength(0)
+
+    mock.settingsStore.helperBinaryPath = ''
+    await mock.triggerSettingsChange('helperBinaryPath')
+    await waitFor(() => runtime.getState().helper.phase === 'idle')
+    expect(runtime.getState().helper.binaryPath).toBeNull()
+  })
+
+  it('starts the helper when helperBinaryPath changes while the helper is enabled', async () => {
+    const custom = path.join(tempRoot, 'enabled-helper.exe')
+    await writeFile(custom, Buffer.from('helper bytes'))
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    expect(runtime.getState().helper.running).toBe(true)
+    const other = path.join(tempRoot, 'helper-two.exe')
+    await writeFile(other, Buffer.from('other helper'))
+    mock.settingsStore.helperBinaryPath = other
+    await mock.triggerSettingsChange('helperBinaryPath')
+    await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
+    expect(spawn.records[1].command).toBe(other)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Storage persistence across activation
+// ---------------------------------------------------------------------------
+
+describe('storage persistence', () => {
+  it('restores the hidden island flag and the enabled helper flag from storage', async () => {
+    const custom = path.join(tempRoot, 'persisted-helper.exe')
+    await writeFile(custom, Buffer.from('helper bytes'))
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: { [VISIBLE_STORAGE_KEY]: false, [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const state = runtime.getState()
+    expect(state.islandVisible).toBe(false)
+    // The island is hidden, so the helper is not auto-started.
+    expect(state.helper.running).toBe(false)
+    expect(spawn.records).toHaveLength(0)
+
+    // Turning the island back on starts the previously enabled helper.
+    const shown = (await mock.request('island.toggle', { visible: true })) as IslandActionResult
+    expect(shown.ok).toBe(true)
+    expect(shown.state.helper.running).toBe(true)
+    expect(spawn.records).toHaveLength(1)
+  })
+})

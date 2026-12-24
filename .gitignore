@@ -1,6 +1,7 @@
 node_modules/
 helper/target/
 .orca/
+coverage/
 *.log
 .DS_Store
 Thumbs.db

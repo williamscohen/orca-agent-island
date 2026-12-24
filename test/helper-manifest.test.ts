@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest'
+import {
+  HELPER_ASSET_NAMES,
+  HELPER_CHECKSUM_ASSET,
+  HELPER_REPO,
+  HELPER_SHA256,
+  HELPER_VERSION,
+  SHA256_PATTERN,
+  detectPlatform,
+  digestFor,
+  helperAssetName,
+  helperCacheDir,
+  helperCachePath,
+  helperChecksumsUrl,
+  helperDataRoot,
+  helperDownloadUrl,
+  isDigestReady,
+  normalizeDigest,
+  parseSha256Sums
+} from '../src/helper-manifest'
+
+describe('helper release manifest', () => {
+  it('uses the agreed version, repo and asset names', () => {
+    expect(HELPER_VERSION).toBe('0.1.0')
+    expect(HELPER_REPO).toBe('williamscohen/orca-agent-island')
+    expect(HELPER_CHECKSUM_ASSET).toBe('SHA256SUMS.txt')
+    expect(HELPER_ASSET_NAMES).toEqual({
+      'win32-x64': 'orca-agent-island-helper-win32-x64.exe',
+      'darwin-arm64': 'orca-agent-island-helper-darwin-arm64',
+      'darwin-x64': 'orca-agent-island-helper-darwin-x64'
+    })
+    expect(helperAssetName('win32-x64')).toBe('orca-agent-island-helper-win32-x64.exe')
+  })
+
+  it('builds the GitHub Release download URLs', () => {
+    expect(helperDownloadUrl('0.1.0', 'win32-x64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/orca-agent-island-helper-win32-x64.exe'
+    )
+    expect(helperDownloadUrl('1.2.3', 'darwin-arm64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v1.2.3/orca-agent-island-helper-darwin-arm64'
+    )
+    expect(helperDownloadUrl('0.1.0', 'darwin-x64', 'acme/fork')).toBe(
+      'https://github.com/acme/fork/releases/download/v0.1.0/orca-agent-island-helper-darwin-x64'
+    )
+    expect(helperChecksumsUrl('0.1.0')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/SHA256SUMS.txt'
+    )
+  })
+
+  it('ships placeholder digests for 0.1.0 and refuses them', () => {
+    // TODO(release): these placeholders are replaced in the release commit.
+    expect(HELPER_SHA256['0.1.0']).toEqual({ 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' })
+    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
+      expect(digestFor('0.1.0', platform)).toBeNull()
+      expect(isDigestReady('0.1.0', platform)).toBe(false)
+    }
+  })
+
+  it('normalizes and validates 64-hex digests', () => {
+    const good = 'a'.repeat(64)
+    expect(normalizeDigest(good.toUpperCase())).toBe(good)
+    expect(normalizeDigest(`  ${good}  `)).toBe(good)
+    expect(normalizeDigest('')).toBeNull()
+    expect(normalizeDigest('a'.repeat(63))).toBeNull()
+    expect(normalizeDigest('g'.repeat(64))).toBeNull()
+    expect(normalizeDigest(`sha256:${good}`)).toBeNull()
+    expect(normalizeDigest(null)).toBeNull()
+    expect(normalizeDigest(123)).toBeNull()
+    expect(SHA256_PATTERN.test(good)).toBe(true)
+  })
+
+  it('reads digests from an injected manifest', () => {
+    const digest = 'b'.repeat(64)
+    const manifest = { '2.0.0': { 'win32-x64': digest, 'darwin-arm64': 'not-hex' } }
+    expect(digestFor('2.0.0', 'win32-x64', manifest)).toBe(digest)
+    expect(isDigestReady('2.0.0', 'win32-x64', manifest)).toBe(true)
+    expect(digestFor('2.0.0', 'darwin-arm64', manifest)).toBeNull()
+    expect(digestFor('2.0.0', 'darwin-x64', manifest)).toBeNull()
+    expect(digestFor('9.9.9', 'win32-x64', manifest)).toBeNull()
+  })
+
+  it('detects supported platforms only', () => {
+    expect(detectPlatform('win32', 'x64')).toBe('win32-x64')
+    expect(detectPlatform('darwin', 'arm64')).toBe('darwin-arm64')
+    expect(detectPlatform('darwin', 'x64')).toBe('darwin-x64')
+    expect(detectPlatform('win32', 'arm64')).toBeNull()
+    expect(detectPlatform('linux', 'x64')).toBeNull()
+    expect(detectPlatform('darwin', 'ia32')).toBeNull()
+  })
+
+  it('computes the per-user cache locations', () => {
+    const win = helperCachePath('win32-x64', '0.1.0', { env: { LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' }, platform: 'win32' })
+    expect(win?.replace(/\\/g, '/')).toBe('C:/Users/me/AppData/Local/orca-agent-island/bin/0.1.0/orca-agent-island-helper-win32-x64.exe')
+
+    const macArm = helperCachePath('darwin-arm64', '0.1.0', { homeDir: '/Users/me', env: {}, platform: 'darwin' })
+    expect(macArm).toBe('/Users/me/Library/Application Support/orca-agent-island/bin/0.1.0/orca-agent-island-helper-darwin-arm64')
+
+    const macX64 = helperCachePath('darwin-x64', '0.2.0', { homeDir: '/Users/me', env: {}, platform: 'darwin' })
+    expect(macX64).toBe('/Users/me/Library/Application Support/orca-agent-island/bin/0.2.0/orca-agent-island-helper-darwin-x64')
+
+    expect(helperCacheDir('win32-x64', '0.1.0', { env: { LOCALAPPDATA: 'C:\\L' }, platform: 'win32' })?.replace(/\\/g, '/')).toBe('C:/L/orca-agent-island/bin/0.1.0')
+    expect(helperDataRoot({ platform: 'win32', env: {} })).toBeNull()
+    expect(helperDataRoot({ platform: 'darwin', env: {}, homeDir: '' })).toBeNull()
+    expect(helperCachePath('win32-x64', '0.1.0', { env: {}, platform: 'win32' })).toBeNull()
+    expect(helperCacheDir('darwin-arm64', '0.1.0', { env: {}, platform: 'win32' })).toBeNull()
+  })
+
+  it('parses SHA256SUMS.txt lines and skips malformed ones', () => {
+    const a = '1'.repeat(64)
+    const b = '2'.repeat(64)
+    const c = '3'.repeat(64)
+    const text = [
+      '# comment',
+      '',
+      `${a}  orca-agent-island-helper-win32-x64.exe`,
+      `${b.toUpperCase()} *orca-agent-island-helper-darwin-arm64`,
+      `${c}\torca-agent-island-helper-darwin-x64`,
+      'not a digest  file.bin',
+      `${'z'.repeat(64)}  badhex.bin`
+    ].join('\r\n')
+    expect(parseSha256Sums(text)).toEqual({
+      'orca-agent-island-helper-win32-x64.exe': a,
+      'orca-agent-island-helper-darwin-arm64': b,
+      'orca-agent-island-helper-darwin-x64': c
+    })
+  })
+})

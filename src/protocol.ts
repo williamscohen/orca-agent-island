@@ -1,0 +1,697 @@
+// Agent Island worker <-> helper NDJSON protocol (v1).
+//
+// Transport: the helper is spawned as a child process with `stdio: 'pipe'`.
+// Every message is ONE line of UTF-8 JSON ending in `\n` (LF), written by the
+// worker to the helper's stdin and by the helper to its stdout. Nothing opens
+// a TCP/HTTP port, so there is no firewall prompt; when the worker exits, the
+// helper's stdin reaches EOF and the helper exits on its own.
+//
+// Direction names below are from the plugin's point of view:
+//   * WorkerToHelperMessage: sent by the Orca plugin worker on helper stdin.
+//   * HelperToWorkerMessage: sent by the Rust helper on its stdout.
+// stderr is reserved for the helper's own diagnostic text and is never parsed
+// as protocol data.
+//
+// Decoding rules (implemented in `NdjsonDecoder` and mirrored in Rust):
+//   * A partial chunk is buffered until its `\n`; one chunk may carry several
+//     lines, and one line may arrive across several chunks.
+//   * A trailing `\r` before `\n` is stripped, so CRLF peers still work.
+//   * Blank lines are ignored silently.
+//   * A line over `maxLineBytes` (default 256 KiB) is dropped, and bytes are
+//     discarded until the next `\n`; decoding resumes on the following line.
+//   * Invalid JSON, a non-object, an unknown `type`, or a payload whose fields
+//     fail validation is dropped; the decoder reports it through `onDrop` and
+//     keeps decoding. A malformed or unknown line never crashes either side.
+//   * Unknown extra fields on a known message type are ignored (forward
+//     compatibility).
+//
+// See docs/protocol.md for the field-by-field contract for the Phase 2 Rust
+// helper.
+
+import { StringDecoder } from 'node:string_decoder'
+import {
+  DOCK_EDGES,
+  HELPER_PLATFORMS,
+  ISLAND_STATES,
+  VISIBILITY_MODES,
+  type AgentState,
+  type DockEdge,
+  type HelperPlatform,
+  type IslandCounts,
+  type IslandItemView,
+  type JumpTarget,
+  type VisibilityMode
+} from './types'
+
+export const PROTOCOL_VERSION = 1
+export const MAX_LINE_BYTES = 256 * 1024
+export const MAX_SNAPSHOT_ITEMS = 200
+
+// ---------------------------------------------------------------------------
+// Worker -> Helper messages
+// ---------------------------------------------------------------------------
+
+/** Full state snapshot for the island's capsule and hover card. */
+export interface SnapshotMessage {
+  type: 'snapshot'
+  /** Monotonic per-worker sequence number; the helper ignores older snapshots. */
+  seq: number
+  generatedAt: number
+  counts: IslandCounts
+  items: IslandItemView[]
+}
+
+/** How the helper should present and position itself. */
+export interface ConfigMessage {
+  type: 'config'
+  revision: number
+  /** Master switch: when false the helper hides its window (if `visibleMode`
+   *  applies only while Orca is hidden/unfocused, the helper still decides
+   *  using `orca_visibility_changed` events). */
+  visible: boolean
+  visibility: VisibilityMode
+  dockEdge: DockEdge
+  monitorBot: boolean
+  locale: 'zh-CN'
+}
+
+/** Theme hint so the helper can match Orca light/dark accents. */
+export interface ThemeMessage {
+  type: 'theme'
+  mode: 'light' | 'dark'
+}
+
+/** Ask the helper to quit. The helper must exit promptly (within ~500 ms). */
+export interface ShutdownMessage {
+  type: 'shutdown'
+  reason?: string
+}
+
+export type WorkerToHelperMessage =
+  | SnapshotMessage
+  | ConfigMessage
+  | ThemeMessage
+  | ShutdownMessage
+
+export type WorkerToHelperType = WorkerToHelperMessage['type']
+
+// ---------------------------------------------------------------------------
+// Helper -> Worker messages
+// ---------------------------------------------------------------------------
+
+/** The person clicked a terminal item. */
+export interface FocusTerminalMessage {
+  type: 'focus_terminal'
+  itemId?: string
+  workspaceId?: string
+  terminalId: string
+}
+
+/** The person clicked a workspace item. */
+export interface FocusWorkspaceMessage {
+  type: 'focus_workspace'
+  itemId?: string
+  workspaceId: string
+}
+
+/** The person clicked a Bot item or Needs you item. */
+export interface OpenBotChatMessage {
+  type: 'open_bot_chat'
+  itemId?: string
+  bot: string
+  chatId: string
+}
+
+/** Dismiss the unread mark of one finished item, or all of them. */
+export interface DismissDoneMessage {
+  type: 'dismiss_done'
+  itemId?: string
+  all?: boolean
+}
+
+/** The person dragged the island to another edge. */
+export interface DockMovedMessage {
+  type: 'dock_moved'
+  edge: DockEdge
+  x?: number
+  y?: number
+}
+
+/** The helper's OS hooks observed Orca minimize / restore / focus changes. */
+export interface OrcaVisibilityChangedMessage {
+  type: 'orca_visibility_changed'
+  orcaVisible: boolean
+  orcaFocused: boolean
+  islandVisible?: boolean
+  reason?: string
+}
+
+/** First message after the helper started; the worker waits for it before
+ *  treating the helper as running. */
+export interface ReadyMessage {
+  type: 'ready'
+  protocol: typeof PROTOCOL_VERSION
+  helperVersion: string
+  platform: HelperPlatform
+  capabilities?: string[]
+}
+
+/** The helper hit a problem. `fatal: true` means it is exiting and the worker
+ *  should classify the failure and offer recovery guidance. */
+export interface HelperErrorMessage {
+  type: 'error'
+  code: string
+  message: string
+  fatal?: boolean
+  itemId?: string
+}
+
+export type HelperToWorkerMessage =
+  | FocusTerminalMessage
+  | FocusWorkspaceMessage
+  | OpenBotChatMessage
+  | DismissDoneMessage
+  | DockMovedMessage
+  | OrcaVisibilityChangedMessage
+  | ReadyMessage
+  | HelperErrorMessage
+
+export type HelperToWorkerType = HelperToWorkerMessage['type']
+
+export const WORKER_TO_HELPER_TYPES: readonly WorkerToHelperType[] = [
+  'snapshot',
+  'config',
+  'theme',
+  'shutdown'
+]
+
+export const HELPER_TO_WORKER_TYPES: readonly HelperToWorkerType[] = [
+  'focus_terminal',
+  'focus_workspace',
+  'open_bot_chat',
+  'dismiss_done',
+  'dock_moved',
+  'orca_visibility_changed',
+  'ready',
+  'error'
+]
+
+// ---------------------------------------------------------------------------
+// Validation helpers
+// ---------------------------------------------------------------------------
+
+type Rec = Record<string, unknown>
+
+function isRecord(value: unknown): value is Rec {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isText(value: unknown, min = 0, max = 2048): value is string {
+  return typeof value === 'string' && value.length >= min && value.length <= max
+}
+
+function isOptionalText(value: unknown, max = 2048): value is string | undefined {
+  return value === undefined || isText(value, 0, max)
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return isFiniteNumber(value) && Number.isInteger(value) && value >= 0
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === 'boolean'
+}
+
+function isAgentState(value: unknown): value is AgentState {
+  return typeof value === 'string' && (ISLAND_STATES as readonly string[]).includes(value)
+}
+
+function isDockEdge(value: unknown): value is DockEdge {
+  return typeof value === 'string' && (DOCK_EDGES as readonly string[]).includes(value)
+}
+
+function isVisibilityMode(value: unknown): value is VisibilityMode {
+  return typeof value === 'string' && (VISIBILITY_MODES as readonly string[]).includes(value)
+}
+
+function isHelperPlatform(value: unknown): value is HelperPlatform {
+  return typeof value === 'string' && (HELPER_PLATFORMS as readonly string[]).includes(value)
+}
+
+function isJumpTarget(value: unknown): value is JumpTarget {
+  if (!isRecord(value)) return false
+  if (value.type === 'terminal') {
+    return (
+      isText(value.terminalId, 1, 512) &&
+      (value.workspaceId === undefined || isText(value.workspaceId, 1, 512))
+    )
+  }
+  if (value.type === 'workspace') {
+    return isText(value.workspaceId, 1, 512)
+  }
+  if (value.type === 'bot_chat') {
+    return isText(value.bot, 1, 256) && isText(value.chatId, 1, 512)
+  }
+  return false
+}
+
+function isIslandItem(value: unknown): value is IslandItemView {
+  if (!isRecord(value)) return false
+  if (!isText(value.id, 1, 512) || !isText(value.title, 0, 2000)) return false
+  if (value.kind !== 'agent' && value.kind !== 'bot') return false
+  if (value.source !== 'terminal' && value.source !== 'bot_item' && value.source !== 'bot_chat') {
+    return false
+  }
+  if (!isAgentState(value.state) || !isBoolean(value.unread)) return false
+  if (!isFiniteNumber(value.startedAt) || !isFiniteNumber(value.updatedAt)) return false
+  if (!isFiniteNumber(value.elapsedMs)) return false
+  if (!isOptionalText(value.subtitle, 2000)) return false
+  if (!isOptionalText(value.agent, 256)) return false
+  if (!isOptionalText(value.workspaceId, 512)) return false
+  if (!isOptionalText(value.workspaceName, 512)) return false
+  if (!isOptionalText(value.terminalId, 512)) return false
+  if (!isOptionalText(value.sessionId, 512)) return false
+  if (value.tokens !== undefined && !isFiniteNumber(value.tokens)) return false
+  if (value.messageCount !== undefined && !isFiniteNumber(value.messageCount)) return false
+  if (value.finishedAt !== undefined && !isFiniteNumber(value.finishedAt)) return false
+  if (value.target !== undefined && !isJumpTarget(value.target)) return false
+  if (!isOptionalText(value.question, 4000)) return false
+  if (!isOptionalText(value.botName, 256)) return false
+  if (value.itemNumber !== undefined && !isFiniteNumber(value.itemNumber)) return false
+  return true
+}
+
+function isIslandCounts(value: unknown): value is IslandCounts {
+  if (!isRecord(value)) return false
+  for (const key of ['working', 'blocked', 'waiting', 'done', 'failed', 'unreadDone', 'needsYou', 'total']) {
+    if (!isNonNegativeInt(value[key])) return false
+  }
+  return true
+}
+
+function parseWorkerToHelper(value: Rec): WorkerToHelperMessage | null {
+  switch (value.type) {
+    case 'snapshot': {
+      if (!isNonNegativeInt(value.seq) || !isFiniteNumber(value.generatedAt)) return null
+      if (!isIslandCounts(value.counts)) return null
+      if (!Array.isArray(value.items) || value.items.length > MAX_SNAPSHOT_ITEMS) return null
+      if (!value.items.every(isIslandItem)) return null
+      return {
+        type: 'snapshot',
+        seq: value.seq,
+        generatedAt: value.generatedAt,
+        counts: value.counts,
+        items: value.items as IslandItemView[]
+      }
+    }
+    case 'config': {
+      if (!isNonNegativeInt(value.revision) || !isBoolean(value.visible)) return null
+      if (!isVisibilityMode(value.visibility) || !isDockEdge(value.dockEdge)) return null
+      if (!isBoolean(value.monitorBot) || value.locale !== 'zh-CN') return null
+      return {
+        type: 'config',
+        revision: value.revision,
+        visible: value.visible,
+        visibility: value.visibility,
+        dockEdge: value.dockEdge,
+        monitorBot: value.monitorBot,
+        locale: 'zh-CN'
+      }
+    }
+    case 'theme': {
+      if (value.mode !== 'light' && value.mode !== 'dark') return null
+      return { type: 'theme', mode: value.mode }
+    }
+    case 'shutdown': {
+      if (!isOptionalText(value.reason, 500)) return null
+      return value.reason === undefined
+        ? { type: 'shutdown' }
+        : { type: 'shutdown', reason: value.reason }
+    }
+    default:
+      return null
+  }
+}
+
+function parseHelperToWorker(value: Rec): HelperToWorkerMessage | null {
+  switch (value.type) {
+    case 'focus_terminal': {
+      if (!isText(value.terminalId, 1, 512)) return null
+      if (!isOptionalText(value.workspaceId, 512)) return null
+      if (value.workspaceId === '') return null
+      if (!isOptionalText(value.itemId, 512)) return null
+      if (value.itemId === '') return null
+      const message: FocusTerminalMessage = { type: 'focus_terminal', terminalId: value.terminalId }
+      if (value.workspaceId !== undefined) message.workspaceId = value.workspaceId
+      if (value.itemId !== undefined) message.itemId = value.itemId
+      return message
+    }
+    case 'focus_workspace': {
+      if (!isText(value.workspaceId, 1, 512)) return null
+      if (!isOptionalText(value.itemId, 512) || value.itemId === '') return null
+      const message: FocusWorkspaceMessage = { type: 'focus_workspace', workspaceId: value.workspaceId }
+      if (value.itemId !== undefined) message.itemId = value.itemId
+      return message
+    }
+    case 'open_bot_chat': {
+      if (!isText(value.bot, 1, 256) || !isText(value.chatId, 1, 512)) return null
+      if (!isOptionalText(value.itemId, 512) || value.itemId === '') return null
+      const message: OpenBotChatMessage = {
+        type: 'open_bot_chat',
+        bot: value.bot,
+        chatId: value.chatId
+      }
+      if (value.itemId !== undefined) message.itemId = value.itemId
+      return message
+    }
+    case 'dismiss_done': {
+      if (value.itemId !== undefined && !isText(value.itemId, 1, 512)) return null
+      if (value.all !== undefined && !isBoolean(value.all)) return null
+      if (value.itemId === undefined && value.all !== true) return null
+      const message: DismissDoneMessage = { type: 'dismiss_done' }
+      if (value.itemId !== undefined) message.itemId = value.itemId
+      if (value.all === true) message.all = true
+      return message
+    }
+    case 'dock_moved': {
+      if (!isDockEdge(value.edge)) return null
+      if (value.x !== undefined && !isFiniteNumber(value.x)) return null
+      if (value.y !== undefined && !isFiniteNumber(value.y)) return null
+      const message: DockMovedMessage = { type: 'dock_moved', edge: value.edge }
+      if (value.x !== undefined) message.x = value.x
+      if (value.y !== undefined) message.y = value.y
+      return message
+    }
+    case 'orca_visibility_changed': {
+      if (!isBoolean(value.orcaVisible) || !isBoolean(value.orcaFocused)) return null
+      if (value.islandVisible !== undefined && !isBoolean(value.islandVisible)) return null
+      if (!isOptionalText(value.reason, 200)) return null
+      const message: OrcaVisibilityChangedMessage = {
+        type: 'orca_visibility_changed',
+        orcaVisible: value.orcaVisible,
+        orcaFocused: value.orcaFocused
+      }
+      if (value.islandVisible !== undefined) message.islandVisible = value.islandVisible
+      if (value.reason !== undefined) message.reason = value.reason
+      return message
+    }
+    case 'ready': {
+      if (value.protocol !== PROTOCOL_VERSION) return null
+      if (!isText(value.helperVersion, 1, 64) || !isHelperPlatform(value.platform)) return null
+      if (value.capabilities !== undefined) {
+        if (
+          !Array.isArray(value.capabilities) ||
+          value.capabilities.length > 32 ||
+          !value.capabilities.every((entry) => isText(entry, 1, 64))
+        ) {
+          return null
+        }
+      }
+      const message: ReadyMessage = {
+        type: 'ready',
+        protocol: PROTOCOL_VERSION,
+        helperVersion: value.helperVersion,
+        platform: value.platform
+      }
+      if (value.capabilities !== undefined) {
+        message.capabilities = value.capabilities as string[]
+      }
+      return message
+    }
+    case 'error': {
+      if (!isText(value.code, 1, 128) || !isText(value.message, 0, 1000)) return null
+      if (value.fatal !== undefined && !isBoolean(value.fatal)) return null
+      if (!isOptionalText(value.itemId, 512)) return null
+      const message: HelperErrorMessage = {
+        type: 'error',
+        code: value.code,
+        message: value.message
+      }
+      if (value.fatal !== undefined) message.fatal = value.fatal
+      if (value.itemId !== undefined) message.itemId = value.itemId
+      return message
+    }
+    default:
+      return null
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Line encode / decode
+// ---------------------------------------------------------------------------
+
+export type DecodeFailureReason =
+  | 'empty'
+  | 'too_long'
+  | 'invalid_json'
+  | 'unknown_type'
+  | 'invalid_payload'
+
+export type DecodeResult<T> =
+  | { ok: true; message: T }
+  | { ok: false; reason: DecodeFailureReason; detail?: string }
+
+export class ProtocolError extends Error {
+  constructor(
+    readonly code: 'line_too_long' | 'invalid_message' | 'encode_failed',
+    message: string
+  ) {
+    super(message)
+    this.name = 'ProtocolError'
+  }
+}
+
+function decodeLine<T>(
+  line: string,
+  direction: 'worker' | 'helper',
+  maxLineBytes: number
+): DecodeResult<T> {
+  if (line.endsWith('\r')) line = line.slice(0, -1)
+  if (line.trim() === '') return { ok: false, reason: 'empty' }
+  if (Buffer.byteLength(line, 'utf8') > maxLineBytes) {
+    return { ok: false, reason: 'too_long', detail: `line exceeds ${maxLineBytes} bytes` }
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(line)
+  } catch {
+    return { ok: false, reason: 'invalid_json' }
+  }
+  if (!isRecord(value)) {
+    return { ok: false, reason: 'invalid_payload', detail: 'message must be a JSON object' }
+  }
+  if (!isText(value.type, 1, 64)) {
+    return { ok: false, reason: 'invalid_payload', detail: 'message.type must be a string' }
+  }
+  const known =
+    direction === 'worker'
+      ? (WORKER_TO_HELPER_TYPES as readonly string[]).includes(value.type)
+      : (HELPER_TO_WORKER_TYPES as readonly string[]).includes(value.type)
+  if (!known) {
+    return { ok: false, reason: 'unknown_type', detail: `unknown type: ${value.type}` }
+  }
+  const parsed =
+    direction === 'worker' ? parseWorkerToHelper(value) : parseHelperToWorker(value)
+  if (!parsed) {
+    return { ok: false, reason: 'invalid_payload', detail: `invalid payload for ${value.type}` }
+  }
+  return { ok: true, message: parsed as T }
+}
+
+/** Decode one line written by the worker (helper side / tests). */
+export function decodeWorkerLine(
+  line: string,
+  options: { maxLineBytes?: number } = {}
+): DecodeResult<WorkerToHelperMessage> {
+  return decodeLine<WorkerToHelperMessage>(line, 'worker', options.maxLineBytes ?? MAX_LINE_BYTES)
+}
+
+/** Decode one line written by the helper (worker side / tests). */
+export function decodeHelperLine(
+  line: string,
+  options: { maxLineBytes?: number } = {}
+): DecodeResult<HelperToWorkerMessage> {
+  return decodeLine<HelperToWorkerMessage>(line, 'helper', options.maxLineBytes ?? MAX_LINE_BYTES)
+}
+
+function encodeChecked<T>(
+  message: T,
+  validate: (value: Rec) => T | null,
+  type: string
+): string {
+  if (!isRecord(message) || validate(message) === null) {
+    throw new ProtocolError('invalid_message', `refusing to encode an invalid ${type} message`)
+  }
+  let json: string
+  try {
+    json = JSON.stringify(message)
+  } catch (error) {
+    throw new ProtocolError('encode_failed', `could not encode ${type}: ${String(error)}`)
+  }
+  if (json.includes('\n') || json.includes('\r')) {
+    throw new ProtocolError('encode_failed', 'encoded message must be a single line')
+  }
+  if (Buffer.byteLength(json, 'utf8') > MAX_LINE_BYTES) {
+    throw new ProtocolError('line_too_long', `${type} message exceeds ${MAX_LINE_BYTES} bytes`)
+  }
+  return `${json}\n`
+}
+
+/** Encode a worker -> helper message as one JSON line ending in `\n`. */
+export function encodeWorkerMessage(message: WorkerToHelperMessage): string {
+  return encodeChecked(message, parseWorkerToHelper, message.type)
+}
+
+/** Encode a helper -> worker message as one JSON line ending in `\n`. */
+export function encodeHelperMessage(message: HelperToWorkerMessage): string {
+  return encodeChecked(message, parseHelperToWorker, message.type)
+}
+
+// ---------------------------------------------------------------------------
+// Streaming NDJSON decoder (chunk-safe: handles split and glued lines)
+// ---------------------------------------------------------------------------
+
+export interface DecodeDrop {
+  reason: DecodeFailureReason
+  detail?: string
+}
+
+export interface NdjsonDecoderOptions<T> {
+  /** Per-line byte cap; defaults to MAX_LINE_BYTES. */
+  maxLineBytes?: number
+  decode: (line: string, options: { maxLineBytes: number }) => DecodeResult<T>
+  onMessage: (message: T) => void
+  /** Called for every dropped non-blank line. Never throws into the stream. */
+  onDrop?: (drop: DecodeDrop) => void
+}
+
+/**
+ * Incremental NDJSON decoder. Feed it string chunks or raw UTF-8 bytes; it
+ * emits complete lines through `onMessage` and never throws on bad input.
+ */
+export class NdjsonDecoder<T> {
+  private readonly maxLineBytes: number
+  private readonly decode: NdjsonDecoderOptions<T>['decode']
+  private readonly onMessage: NdjsonDecoderOptions<T>['onMessage']
+  private readonly onDrop: NdjsonDecoderOptions<T>['onDrop']
+  private stringDecoder: StringDecoder | null = null
+  private buffer = ''
+  private discarding = false
+
+  constructor(options: NdjsonDecoderOptions<T>) {
+    this.maxLineBytes = options.maxLineBytes ?? MAX_LINE_BYTES
+    this.decode = options.decode
+    this.onMessage = options.onMessage
+    this.onDrop = options.onDrop
+  }
+
+  /** Feed one chunk: a decoded string or raw bytes (UTF-8, may split a char). */
+  push(chunk: string | Uint8Array): void {
+    const text =
+      typeof chunk === 'string'
+        ? chunk
+        : (this.stringDecoder ??= new StringDecoder('utf8')).write(Buffer.from(chunk))
+    this.consume(text)
+  }
+
+  /** Flush the streaming decoder and any final line that had no trailing `\n`. */
+  end(): void {
+    if (this.stringDecoder) {
+      const rest = this.stringDecoder.end()
+      this.stringDecoder = null
+      if (rest) this.consume(rest)
+    }
+    if (this.buffer.length > 0) {
+      const line = this.buffer
+      this.buffer = ''
+      if (this.discarding) {
+        this.discarding = false
+      } else {
+        this.processLine(line)
+      }
+    }
+    this.discarding = false
+  }
+
+  /** Drop any buffered partial line and start over. */
+  reset(): void {
+    this.stringDecoder = null
+    this.buffer = ''
+    this.discarding = false
+  }
+
+  private consume(text: string): void {
+    this.buffer += text
+    let searchFrom = 0
+    for (;;) {
+      const newline = this.buffer.indexOf('\n', searchFrom)
+      if (newline === -1) break
+      const line = this.buffer.slice(0, newline)
+      this.buffer = this.buffer.slice(newline + 1)
+      searchFrom = 0
+      if (this.discarding) {
+        this.discarding = false
+        continue
+      }
+      this.processLine(line)
+    }
+    // No newline yet: if the pending line already exceeds the cap, drop it now
+    // instead of buffering without bound, and discard the rest until `\n`.
+    if (!this.discarding && Buffer.byteLength(this.buffer, 'utf8') > this.maxLineBytes) {
+      this.buffer = ''
+      this.discarding = true
+      this.reportDrop({ reason: 'too_long', detail: `line exceeds ${this.maxLineBytes} bytes` })
+    }
+  }
+
+  private processLine(raw: string): void {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    if (line.trim() === '') return
+    const result = this.decode(line, { maxLineBytes: this.maxLineBytes })
+    if (result.ok) {
+      this.onMessage(result.message)
+    } else if (result.reason !== 'empty') {
+      this.reportDrop(
+        result.detail === undefined
+          ? { reason: result.reason }
+          : { reason: result.reason, detail: result.detail }
+      )
+    }
+  }
+
+  private reportDrop(drop: DecodeDrop): void {
+    try {
+      this.onDrop?.(drop)
+    } catch {
+      // A listener error must never break decoding.
+    }
+  }
+}
+
+export function createWorkerMessageDecoder(
+  options: Omit<NdjsonDecoderOptions<WorkerToHelperMessage>, 'decode'>
+): NdjsonDecoder<WorkerToHelperMessage> {
+  return new NdjsonDecoder({ ...options, decode: decodeWorkerLine })
+}
+
+export function createHelperMessageDecoder(
+  options: Omit<NdjsonDecoderOptions<HelperToWorkerMessage>, 'decode'>
+): NdjsonDecoder<HelperToWorkerMessage> {
+  return new NdjsonDecoder({ ...options, decode: decodeHelperLine })
+}
+
+/** Truncates a string to at most `max` UTF-16 code units without splitting a
+ *  surrogate pair, for values lifted from CLI output or session titles. */
+export function clipText(value: unknown, max: number): string {
+  if (typeof value !== 'string') return ''
+  const normalized = value.replace(/\s+/g, ' ').trim()
+  if (normalized.length <= max) return normalized
+  let end = max - 1
+  const code = normalized.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return `${normalized.slice(0, Math.max(0, end))}…`
+}

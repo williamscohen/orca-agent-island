@@ -1,0 +1,507 @@
+// Orca Bot tracking through the read-only local `orca` CLI.
+//
+// Polls, for every non-paused bot:
+//   * `orca bot chats --bot <name> --json`  -> active Bot conversations;
+//   * `orca bot item list --bot <name> --json` -> open items, including
+//     `Needs you` (mapped to `blocked`), `In progress` (working) and `Waiting`.
+//
+// Only read-only subcommands are ever invoked. Errors are surfaced through the
+// monitor status (`lastError`) instead of throwing, so a missing or failing CLI
+// never breaks the island.
+//
+// Adaptive polling: when the island is hidden AND Orca is in the foreground,
+// the interval slows from `baseIntervalMs` (15 s) to `throttledIntervalMs`
+// (60 s). Both are configurable and covered by tests.
+
+import {
+  OrcaCliError,
+  isNeedsYou,
+  type BotChat,
+  type BotInfo,
+  type ListItemsOptions,
+  type OrcaCliItem
+} from './cli'
+import { clipText } from './protocol'
+import { itemSortRank, countItems } from './agent-tracker'
+import {
+  type AgentState,
+  type BotMonitorView,
+  type IslandCounts,
+  type IslandItemView,
+  type JumpTarget
+} from './types'
+
+export const DEFAULT_BOT_POLL_INTERVAL_MS = 15_000
+export const DEFAULT_BOT_THROTTLED_INTERVAL_MS = 60_000
+export const DEFAULT_ACTIVE_CHAT_WINDOW_MS = 5 * 60_000
+export const DEFAULT_MAX_BOTS = 12
+export const DEFAULT_BOT_ITEM_LIMIT = 50
+
+/** The subset of the CLI wrapper the tracker needs; easy to fake in tests. */
+export interface BotCli {
+  listBots(): Promise<BotInfo[]>
+  listItems(bot: string, options?: ListItemsOptions): Promise<OrcaCliItem[]>
+  listChats(bot: string, options?: { all?: boolean }): Promise<BotChat[]>
+}
+
+export interface AdaptivePollState {
+  /** The floating island is actually on screen right now. */
+  islandVisible: boolean
+  orcaVisible: boolean
+  orcaFocused: boolean
+}
+
+export interface BotPollDelay {
+  delayMs: number
+  throttled: boolean
+  /** Why the delay was picked (for tests/logs). */
+  reason: 'normal' | 'island-hidden-orca-foreground'
+}
+
+export function computeBotPollDelay(
+  state: AdaptivePollState,
+  baseIntervalMs: number = DEFAULT_BOT_POLL_INTERVAL_MS,
+  throttledIntervalMs: number = DEFAULT_BOT_THROTTLED_INTERVAL_MS
+): BotPollDelay {
+  const base = Math.max(1000, Math.trunc(baseIntervalMs))
+  const slow = Math.max(base, Math.trunc(throttledIntervalMs))
+  const orcaInForeground = state.orcaVisible && state.orcaFocused
+  if (!state.islandVisible && orcaInForeground) {
+    return { delayMs: slow, throttled: true, reason: 'island-hidden-orca-foreground' }
+  }
+  return { delayMs: base, throttled: false, reason: 'normal' }
+}
+
+/** A chat counts as active when it is open, not the owner's Home chat, and
+ *  had activity inside the window (or has a pending lastAsked). */
+export function isActiveBotChat(chat: BotChat, now: number, windowMs: number): boolean {
+  if (chat.closed || chat.home) return false
+  if (typeof chat.lastAsked !== 'string' || chat.lastAsked.trim() === '') return false
+  if (chat.lastActivityAt === null) return false
+  const age = now - chat.lastActivityAt
+  return age >= -60_000 && age <= windowMs
+}
+
+function botItemState(item: OrcaCliItem): AgentState | null {
+  if (isNeedsYou(item)) return 'blocked'
+  switch (item.status) {
+    case 'in_progress':
+      return 'working'
+    case 'waiting':
+      return 'waiting'
+    default:
+      return null
+  }
+}
+
+function itemTarget(botName: string, item: OrcaCliItem, homeChatId: string | null): JumpTarget | undefined {
+  const chatId = item.chat?.id || homeChatId
+  return chatId ? { type: 'bot_chat', bot: botName, chatId } : undefined
+}
+
+interface BotEntryInternal {
+  item: IslandItemView
+  /** Fingerprint used to detect a changed question on an existing Needs you item. */
+  fingerprint: string
+}
+
+export interface BotTrackerOptions {
+  cli: BotCli
+  now?: () => number
+  log?: (message: string) => void
+  /** Fires after entries or monitor status changed. */
+  onChange?: (reason: string) => void
+  /** Fires for each newly observed Needs you item after the first poll. */
+  onNeedsYou?: (items: IslandItemView[]) => void
+  /** Initial enabled state (default true). */
+  enabled?: boolean
+  baseIntervalMs?: number
+  throttledIntervalMs?: number
+  activeChatWindowMs?: number
+  maxBots?: number
+  itemLimit?: number
+  /** Initial adaptive state; defaults to island visible, Orca focused. */
+  adaptive?: AdaptivePollState
+  /** Test seam for timers; defaults to global setTimeout/clearTimeout. */
+  setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
+}
+
+export class BotTracker {
+  private readonly cli: BotCli
+  private readonly now: () => number
+  private readonly log: (message: string) => void
+  private readonly onChange: ((reason: string) => void) | undefined
+  private readonly onNeedsYou: ((items: IslandItemView[]) => void) | undefined
+  private readonly baseIntervalMs: number
+  private readonly throttledIntervalMs: number
+  private readonly activeChatWindowMs: number
+  private readonly maxBots: number
+  private readonly itemLimit: number
+  private readonly setTimerFn: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
+  private readonly clearTimerFn: (timer: ReturnType<typeof setTimeout>) => void
+
+  private enabled: boolean
+  private started = false
+  private timer: ReturnType<typeof setTimeout> | null = null
+  private adaptive: AdaptivePollState
+  private polling = false
+  private pendingPoll = false
+  private inflight: Promise<void> | null = null
+
+  private entries: BotEntryInternal[] = []
+  private previousNeedsYou = new Map<string, string>()
+  private hasPolled = false
+  private lastPolledAt: number | null = null
+  private lastError: string | null = null
+  private lastBotCount = 0
+  private currentDelay: BotPollDelay
+  private pollErrorCount = 0
+
+  constructor(options: BotTrackerOptions) {
+    this.cli = options.cli
+    this.now = options.now ?? (() => Date.now())
+    this.log = options.log ?? (() => {})
+    this.onChange = options.onChange
+    this.onNeedsYou = options.onNeedsYou
+    this.enabled = options.enabled ?? true
+    this.baseIntervalMs = options.baseIntervalMs ?? DEFAULT_BOT_POLL_INTERVAL_MS
+    this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_BOT_THROTTLED_INTERVAL_MS
+    this.activeChatWindowMs = options.activeChatWindowMs ?? DEFAULT_ACTIVE_CHAT_WINDOW_MS
+    this.maxBots = options.maxBots ?? DEFAULT_MAX_BOTS
+    this.itemLimit = options.itemLimit ?? DEFAULT_BOT_ITEM_LIMIT
+    this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms))
+    this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer))
+    this.adaptive = options.adaptive ?? {
+      islandVisible: true,
+      orcaVisible: true,
+      orcaFocused: true
+    }
+    this.currentDelay = this.computeDelay()
+  }
+
+  get isEnabled(): boolean {
+    return this.enabled
+  }
+
+  get isStarted(): boolean {
+    return this.started
+  }
+
+  get isThrottled(): boolean {
+    return this.currentDelay.throttled
+  }
+
+  get pollIntervalMs(): number {
+    return this.currentDelay.delayMs
+  }
+
+  /** Starts the polling loop (does nothing while disabled). */
+  start(): void {
+    if (this.started) return
+    this.started = true
+    if (!this.enabled) return
+    this.pollAndReschedule()
+  }
+
+  /** Stops the loop and clears any pending timer. */
+  stop(): void {
+    this.started = false
+    if (this.timer !== null) {
+      this.clearTimerFn(this.timer)
+      this.timer = null
+    }
+  }
+
+  setEnabled(enabled: boolean): void {
+    if (this.enabled === enabled) return
+    this.enabled = enabled
+    if (!enabled) {
+      if (this.timer !== null) {
+        this.clearTimerFn(this.timer)
+        this.timer = null
+      }
+      this.entries = []
+      this.previousNeedsYou.clear()
+      this.hasPolled = false
+      this.lastError = null
+      this.lastPolledAt = null
+      this.lastBotCount = 0
+      this.emitChange('disabled')
+      return
+    }
+    this.emitChange('enabled')
+    if (this.started && this.timer === null) this.pollAndReschedule()
+  }
+
+  /** Updates adaptive inputs and reschedules the timer when necessary. */
+  setAdaptiveState(state: AdaptivePollState): void {
+    const next: AdaptivePollState = {
+      islandVisible: state.islandVisible,
+      orcaVisible: state.orcaVisible,
+      orcaFocused: state.orcaFocused
+    }
+    if (
+      next.islandVisible === this.adaptive.islandVisible &&
+      next.orcaVisible === this.adaptive.orcaVisible &&
+      next.orcaFocused === this.adaptive.orcaFocused
+    ) {
+      return
+    }
+    this.adaptive = next
+    const delay = this.computeDelay()
+    const changed = delay.delayMs !== this.currentDelay.delayMs || delay.throttled !== this.currentDelay.throttled
+    this.currentDelay = delay
+    if (changed) {
+      if (this.started && this.enabled && this.timer !== null) {
+        this.clearTimerFn(this.timer)
+        this.timer = null
+        this.scheduleNext(delay.delayMs)
+      }
+      this.emitChange('adaptive')
+    }
+  }
+
+  private computeDelay(): BotPollDelay {
+    return computeBotPollDelay(this.adaptive, this.baseIntervalMs, this.throttledIntervalMs)
+  }
+
+  private scheduleNext(delayMs?: number): void {
+    if (!this.started || !this.enabled || this.timer !== null) return
+    const delay = delayMs ?? this.currentDelay.delayMs
+    this.timer = this.setTimerFn(() => {
+      this.timer = null
+      this.pollAndReschedule()
+    }, delay)
+  }
+
+  private pollAndReschedule(): void {
+    void this.pollNow()
+      .catch((error) => {
+        this.log(`Bot 轮询失败：${describeError(error)}`)
+      })
+      .finally(() => {
+        this.scheduleNext()
+      })
+  }
+
+  /** Runs one poll now. Concurrent calls coalesce into one follow-up poll. */
+  pollNow(): Promise<void> {
+    if (this.polling) {
+      this.pendingPoll = true
+      return this.inflight ?? Promise.resolve()
+    }
+    this.polling = true
+    const run = this.doPoll().finally(() => {
+      this.polling = false
+      this.inflight = null
+      if (this.pendingPoll) {
+        this.pendingPoll = false
+        if (this.enabled) {
+          void this.pollNow().catch(() => {})
+        }
+      }
+    })
+    this.inflight = run
+    return run
+  }
+
+  private async doPoll(): Promise<void> {
+    const now = this.now()
+    this.currentDelay = this.computeDelay()
+    if (!this.enabled) return
+
+    let bots: BotInfo[]
+    try {
+      bots = await this.cli.listBots()
+    } catch (error) {
+      this.pollErrorCount += 1
+      this.lastError = describeError(error)
+      this.log(`orca bot list 失败：${this.lastError}`)
+      this.emitChange('poll-error')
+      return
+    }
+
+    const activeBots = bots.filter((bot) => !bot.paused).slice(0, this.maxBots)
+    const next: BotEntryInternal[] = []
+    const errors: string[] = []
+    const itemChatIds = new Set<string>()
+
+    for (const bot of activeBots) {
+      let chats: BotChat[] = []
+      let chatsOk = true
+      try {
+        chats = await this.cli.listChats(bot.name)
+      } catch (error) {
+        chatsOk = false
+        errors.push(`${bot.name}: ${describeError(error)}`)
+      }
+      const homeChat = chats.find((chat) => chat.home) ?? null
+
+      let items: OrcaCliItem[] = []
+      try {
+        items = await this.cli.listItems(bot.name, { limit: this.itemLimit })
+      } catch (error) {
+        errors.push(`${bot.name}: ${describeError(error)}`)
+      }
+
+      for (const item of items) {
+        const state = botItemState(item)
+        if (!state) continue
+        if (item.chat?.id) itemChatIds.add(item.chat.id)
+        const entry = this.buildItemEntry(bot, item, state, homeChat, now)
+        if (entry) next.push(entry)
+      }
+
+      if (chatsOk) {
+        for (const chat of chats) {
+          if (itemChatIds.has(chat.id)) continue
+          if (!isActiveBotChat(chat, now, this.activeChatWindowMs)) continue
+          next.push(this.buildChatEntry(bot, chat, now))
+        }
+      }
+    }
+
+    // Sort by the shared item priority, then id for stable output.
+    next.sort((a, b) => {
+      const rank = itemSortRank(a.item) - itemSortRank(b.item)
+      if (rank !== 0) return rank
+      return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0
+    })
+
+    const signature = entriesSignature(next)
+    const previousSignature = entriesSignature(this.entries)
+    const changed = !this.hasPolled || signature !== previousSignature
+    this.entries = next
+    this.lastBotCount = activeBots.length
+    this.lastPolledAt = now
+    this.lastError = errors.length > 0 ? errors.join('；') : null
+    this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0
+
+    // Notify only for Needs you items that were not present (or changed) before.
+    const currentNeedsYou = new Map<string, string>()
+    const fresh: IslandItemView[] = []
+    for (const entry of next) {
+      if (entry.item.state !== 'blocked') continue
+      currentNeedsYou.set(entry.item.id, entry.fingerprint)
+      if (this.hasPolled && this.previousNeedsYou.get(entry.item.id) !== entry.fingerprint) {
+        fresh.push(entry.item)
+      }
+    }
+    this.previousNeedsYou = currentNeedsYou
+    const firstPoll = !this.hasPolled
+    this.hasPolled = true
+
+    if (changed) this.emitChange(firstPoll ? 'initial-poll' : 'poll')
+    else if (this.lastError !== null) this.emitChange('poll-error')
+
+    if (!firstPoll && fresh.length > 0) {
+      try {
+        this.onNeedsYou?.(fresh)
+      } catch {
+        // Notification hooks must never break polling.
+      }
+    }
+  }
+
+  private buildItemEntry(
+    bot: BotInfo,
+    item: OrcaCliItem,
+    state: AgentState,
+    homeChat: BotChat | null,
+    now: number
+  ): BotEntryInternal | null {
+    const title = clipText(
+      item.title || item.question || `${bot.name} 事项 #${item.number}`,
+      200
+    )
+    const target = itemTarget(bot.name, item, homeChat?.id ?? null)
+    const question = clipText(item.question ?? item.description ?? '', 400)
+    const view: IslandItemView = {
+      id: `bot:item:${bot.name}:${item.number}`,
+      kind: 'bot',
+      source: 'bot_item',
+      state,
+      unread: false,
+      title,
+      subtitle: `Bot · ${bot.name} · #${item.number}`,
+      agent: bot.agent || undefined,
+      startedAt: item.createdAt ?? item.updatedAt ?? now,
+      updatedAt: item.updatedAt || now,
+      elapsedMs: 0,
+      ...(target ? { target } : {}),
+      ...(question ? { question } : {}),
+      botName: bot.name,
+      itemNumber: item.number
+    }
+    const fingerprint = `${state}|${item.updatedAt}|${question}|${item.rawStatus}`
+    return { item: view, fingerprint }
+  }
+
+  private buildChatEntry(bot: BotInfo, chat: BotChat, now: number): BotEntryInternal {
+    const title = clipText(chat.title || '未命名 Bot 会话', 200)
+    const view: IslandItemView = {
+      id: `bot:chat:${bot.name}:${chat.id}`,
+      kind: 'bot',
+      source: 'bot_chat',
+      state: 'working',
+      unread: false,
+      title,
+      subtitle: `Bot 会话 · ${bot.name}`,
+      agent: bot.agent || undefined,
+      startedAt: chat.lastActivityAt ?? now,
+      updatedAt: chat.lastActivityAt ?? now,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: bot.name, chatId: chat.id },
+      botName: bot.name
+    }
+    return { item: view, fingerprint: `working|${chat.lastActivityAt ?? 0}` }
+  }
+
+  getEntries(): IslandItemView[] {
+    const now = this.now()
+    return this.entries.map(({ item }) => ({
+      ...item,
+      elapsedMs: Math.max(0, now - item.startedAt)
+    }))
+  }
+
+  getCounts(): IslandCounts {
+    return countItems(this.entries.map(({ item }) => item))
+  }
+
+  getStatus(): BotMonitorView {
+    return {
+      enabled: this.enabled,
+      ok: this.lastError === null,
+      bots: this.lastBotCount,
+      needsYou: this.entries.filter(({ item }) => item.state === 'blocked' || item.state === 'waiting').length,
+      items: this.entries.length,
+      lastPolledAt: this.lastPolledAt,
+      lastError: this.lastError,
+      pollIntervalMs: this.currentDelay.delayMs,
+      throttled: this.currentDelay.throttled
+    }
+  }
+
+  private emitChange(reason: string): void {
+    try {
+      this.onChange?.(reason)
+    } catch {
+      // Listener errors must never break polling.
+    }
+  }
+}
+
+function entriesSignature(entries: readonly BotEntryInternal[]): string {
+  return entries.map(({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${item.target?.type ?? ''}|${item.target && 'chatId' in item.target ? item.target.chatId : ''}`).join('\n')
+}
+
+function describeError(error: unknown): string {
+  if (error instanceof OrcaCliError) return clipText(`${error.code}: ${error.message}`, 300)
+  if (error && typeof error === 'object') {
+    const value = error as { message?: unknown }
+    if (typeof value.message === 'string' && value.message) return clipText(value.message, 300)
+  }
+  return clipText(String(error ?? '未知错误'), 300)
+}

@@ -1,0 +1,155 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
+  "manifestVersion": 2,
+  "id": "agent-island",
+  "name": "Agent Island",
+  "version": "0.1.0",
+  "description": "桌面边缘的垂直胶囊悬浮岛：实时查看 Orca 终端 Agent 与 Orca Bot 的干活进度、完工与 Needs you 提醒，点击一键跳回对应终端或 Bot 对话。零遥测、零端口、无外链；没有 Helper 时自动降级为状态栏计数 + 控制台 + 系统通知。",
+  "license": "MIT",
+  "repository": "https://github.com/williamscohen/orca-agent-island",
+  "author": {
+    "name": "williamscohen",
+    "url": "https://github.com/williamscohen"
+  },
+  "engines": {
+    "orca": ">=1.4.260"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/main.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "console",
+        "title": "Agent Island",
+        "icon": "gauge",
+        "entry": "dist/panel.html",
+        "ui": "html"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "island",
+        "text": "Agent Island",
+        "icon": "agent",
+        "tone": "neutral",
+        "tooltip": "Agent Island：点击切换悬浮岛显示",
+        "command": "agent-island.toggle"
+      }
+    ],
+    "commands": [
+      {
+        "id": "agent-island.toggle",
+        "title": "Agent Island: 切换悬浮岛显示"
+      },
+      {
+        "id": "agent-island.open",
+        "title": "Agent Island: 打开控制台"
+      },
+      {
+        "id": "agent-island.helper.restart",
+        "title": "Agent Island: 重新检测并重启 Helper"
+      },
+      {
+        "id": "agent-island.refresh",
+        "title": "Agent Island: 刷新状态"
+      }
+    ],
+    "events": [
+      {
+        "on": "agent.status.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      },
+      {
+        "on": "workspace.changed"
+      }
+    ],
+    "settings": [
+      {
+        "key": "visibility",
+        "title": "悬浮岛可见模式",
+        "description": "何时在桌面边缘显示悬浮岛：仅 Orca 最小化时 / Orca 失去焦点时 / 始终显示。",
+        "type": "string",
+        "default": "when-minimized",
+        "enum": [
+          "when-minimized",
+          "when-unfocused",
+          "always"
+        ],
+        "enumLabels": [
+          "仅 Orca 最小化时",
+          "Orca 失去焦点时",
+          "始终显示"
+        ]
+      },
+      {
+        "key": "dockEdge",
+        "title": "停靠边缘",
+        "description": "悬浮岛吸附的屏幕边缘。",
+        "type": "string",
+        "default": "right",
+        "enum": [
+          "left",
+          "right",
+          "top"
+        ],
+        "enumLabels": [
+          "左侧",
+          "右侧",
+          "顶部"
+        ]
+      },
+      {
+        "key": "enableBotMonitor",
+        "title": "监控 Orca Bot",
+        "description": "通过本机 orca CLI 只读轮询 Orca Bot 的 Needs you 事项与活跃会话。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "enableNotifications",
+        "title": "桌面完工 / 待确认通知",
+        "description": "Agent 完工、需要确认或 Bot 需要你决定时发送系统通知。",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "helperBinaryPath",
+        "title": "自定义 Helper 路径",
+        "description": "留空则使用从 GitHub Releases 下载并校验后的 Helper；本地开发可指向 helper/target/release/orca-agent-island-helper.exe。",
+        "type": "string",
+        "default": "",
+        "maxLength": 1024,
+        "placeholder": "例如：helper/target/release/orca-agent-island-helper.exe"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "storage:own"
+    }
+  ]
+}

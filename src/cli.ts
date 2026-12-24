@@ -1,0 +1,643 @@
+// Thin, read-only wrapper around the local `orca` CLI.
+//
+// The Agent Island worker uses the CLI for two things only:
+//   * polling Orca Bot state (`bot list`, `bot item list`, `bot chats`) — read-only;
+//   * click-to-jump helpers (`window focus main`, `bot chats open ... --focus`).
+// It never sends mail, never edits items and never types into a terminal.
+//
+// Safety properties (mirrors the verified approach in orca-feishu-plugin):
+//   * Commands run with an args array and `shell: false`; values are never
+//     interpolated into a shell string (except the documented `.cmd` path).
+//   * Resolution order: ORCA_CLI_COMMAND, the CLI bundled beside the running
+//     packaged app (Orca.exe -> <app>/resources/bin/orca.exe), `where`/`which`,
+//     then the Windows install directory.
+//   * A `.cmd`/`.bat` launcher runs through `cmd.exe /d /s /c`, so every
+//     argument goes through `quoteCmdArgument` first because cmd.exe expands
+//     `%VAR%` even inside double quotes.
+//   * A timeout (default 15 s) and an output cap (default 8 MiB) bound each call.
+//   * Failures are classified into stable codes for the panel and tests.
+import { execFile, spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+
+export interface BotInfo {
+  id: string
+  name: string
+  agent: string
+  paused: boolean
+}
+
+export type BotItemStatus = 'planned' | 'in_progress' | 'waiting' | 'needs_you' | 'done' | 'canceled'
+
+export interface OrcaCliItem {
+  uid: string
+  number: number
+  owner: { botId?: string; name: string } | null
+  title: string
+  description: string | null
+  status: BotItemStatus | 'unknown'
+  rawStatus: string
+  chat: { id: string; title?: string } | null
+  question: string | null
+  createdAt: number | null
+  updatedAt: number
+}
+
+export interface PluginListEntry {
+  pluginKey: string
+  name: string
+  isDev: boolean
+  repository: string
+  sourceReference: string
+}
+
+export interface BotChat {
+  id: string
+  title: string | null
+  lastActivityAt: number | null
+  lastAsked: string | null
+  lastSaid: string | null
+  home: boolean
+  closed: boolean
+}
+
+export type CliErrorCode =
+  | 'cli_not_found'
+  | 'cli_timeout'
+  | 'cli_failed'
+  | 'cli_bad_output'
+  | 'cli_output_too_large'
+  | 'invalid_bot'
+  | 'invalid_chat'
+  | 'invalid_item'
+
+export class OrcaCliError extends Error {
+  constructor(
+    readonly code: CliErrorCode | string,
+    message: string
+  ) {
+    super(message)
+    this.name = 'OrcaCliError'
+  }
+}
+
+export type CommandKind = 'exe' | 'cmd' | 'js'
+
+export interface ResolvedCommand {
+  command: string
+  kind: CommandKind
+}
+
+export interface ResolveOptions {
+  env?: Record<string, string | undefined>
+  platform?: NodeJS.Platform
+  which?: (name: string) => string | null
+  exists?: (path: string) => boolean
+  /** The executable running this process; defaults to process.execPath. */
+  execPath?: string
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, '/').toLowerCase()
+}
+
+/** The CLI shipped beside a packaged Windows app: `<app>\resources\bin\orca.exe`. */
+function bundledCliBesideApp(execPath: string, exists: (path: string) => boolean): string | null {
+  if (basename(execPath).toLowerCase() !== 'orca.exe') return null
+  const candidate = join(dirname(execPath), 'resources', 'bin', 'orca.exe')
+  return exists(candidate) ? candidate : null
+}
+
+/**
+ * Maps the desktop app executable to the real CLI when they share an app root.
+ * A worker inherits ELECTRON_RUN_AS_NODE=1, so `Orca.exe bot list` would make
+ * Electron treat `bot` as a script path instead of running the CLI.
+ */
+function cliFromWindowsCandidate(candidate: string, exists: (path: string) => boolean): string {
+  if (basename(candidate).toLowerCase() !== 'orca.exe') return candidate
+  if (normalizePath(candidate).endsWith('/resources/bin/orca.exe')) return candidate
+  const bundled = join(dirname(candidate), 'resources', 'bin', 'orca.exe')
+  return exists(bundled) ? bundled : candidate
+}
+
+function defaultWhich(name: string): string | null {
+  const finder = process.platform === 'win32' ? 'where' : 'which'
+  const result = spawnSync(finder, [name], {
+    encoding: 'utf8',
+    timeout: 3000,
+    windowsHide: true
+  })
+  if (result.status !== 0 || !result.stdout) return null
+  const first = result.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean)
+  return first ?? null
+}
+
+function describeCommand(command: string, platform: NodeJS.Platform): ResolvedCommand {
+  const lower = command.toLowerCase()
+  if (lower.endsWith('.js') || lower.endsWith('.mjs') || lower.endsWith('.cjs')) {
+    return { command, kind: 'js' }
+  }
+  if (platform === 'win32' && (lower.endsWith('.cmd') || lower.endsWith('.bat'))) {
+    return { command, kind: 'cmd' }
+  }
+  return { command, kind: 'exe' }
+}
+
+export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedCommand {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const which = options.which ?? defaultWhich
+  const exists = options.exists ?? existsSync
+  const execPath = options.execPath ?? process.execPath
+
+  const fromEnv = (env.ORCA_CLI_COMMAND ?? '').trim()
+  if (fromEnv) return describeCommand(fromEnv, platform)
+
+  if (platform === 'win32') {
+    const bundled = bundledCliBesideApp(execPath, exists)
+    if (bundled) return { command: bundled, kind: 'exe' }
+  }
+
+  const names =
+    platform === 'win32'
+      ? ['orca.exe', 'orca.cmd', 'orca']
+      : platform === 'linux'
+        ? ['orca-ide', 'orca']
+        : ['orca']
+  for (const name of names) {
+    const found = which(name)
+    if (found) {
+      const command = platform === 'win32' ? cliFromWindowsCandidate(found, exists) : found
+      return describeCommand(command, platform)
+    }
+  }
+
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA ?? ''
+    const fallback = localAppData
+      ? join(localAppData, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
+      : ''
+    if (fallback && exists(fallback)) return { command: fallback, kind: 'exe' }
+  }
+
+  throw new OrcaCliError(
+    'cli_not_found',
+    '找不到 orca 命令行。请把 orca 加入 PATH，或设置 ORCA_CLI_COMMAND。'
+  )
+}
+
+/**
+ * Removes ANSI codes and control characters, collapses whitespace to one line,
+ * and caps the length shown in the panel or the plugin log.
+ */
+export function sanitizeCliText(input: unknown, maxLength = 300): string {
+  const text = typeof input === 'string' ? input : input == null ? '' : String(input)
+  const cleaned = text
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength)}…` : cleaned
+}
+
+/** Characters that force double quoting on a `cmd.exe /c` command line. */
+const CMD_QUOTE_TRIGGER = /[\s"&|<>^]/
+
+/**
+ * Neutralizes and quotes one dynamic value for a `cmd.exe /d /s /c` line.
+ * NUL/CR/LF are dropped because cmd cannot carry them. A token needing no
+ * quoting escapes every `%` as `^%` (cmd consumes the caret). Inside double
+ * quotes `^` is not an escape and `%VAR%` still expands, so quoted tokens drop
+ * `%` entirely; `"` is doubled and trailing backslashes are doubled so the
+ * closing quote is not swallowed.
+ */
+export function quoteCmdArgument(value: string): string {
+  const cleaned = value.replace(/[\u0000\r\n]/g, '')
+  if (!CMD_QUOTE_TRIGGER.test(cleaned)) return cleaned.replace(/%/g, '^%')
+  const escaped = cleaned.replace(/%/g, '').replace(/"/g, '""')
+  const trailing = escaped.match(/\\+$/)?.[0].length ?? 0
+  return `"${escaped}${'\\'.repeat(trailing)}"`
+}
+
+/** Builds the single line passed to `cmd.exe /d /s /c` for a `.cmd`/`.bat`
+ *  launcher. Every token is quoted by `quoteCmdArgument`; the whole line is
+ *  wrapped in the outer pair that `/s` strips. Pure, so it is unit-testable. */
+export function buildCmdCommandLine(command: string, args: readonly string[]): string {
+  const line = [command, ...args].map(quoteCmdArgument).join(' ')
+  return `"${line}"`
+}
+
+interface Envelope {
+  ok?: boolean
+  result?: unknown
+  error?: { code?: unknown; message?: unknown }
+}
+
+function parseEnvelope(stdout: string): Envelope | null {
+  const text = stdout.replace(/^\uFEFF/, '').trim()
+  if (!text) return null
+  const candidates = [text]
+  const brace = text.indexOf('{')
+  if (brace > 0) candidates.push(text.slice(brace))
+  for (const candidate of candidates) {
+    if (!candidate.startsWith('{')) continue
+    try {
+      const parsed = JSON.parse(candidate) as unknown
+      if (parsed && typeof parsed === 'object' && typeof (parsed as Envelope).ok === 'boolean') {
+        return parsed as Envelope
+      }
+    } catch {
+      // Try the next candidate.
+    }
+  }
+  return null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function asString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function asNullableNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+export function normalizeItemStatus(raw: unknown): BotItemStatus | 'unknown' {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/-/g, '_') : ''
+  switch (value) {
+    case 'planned':
+      return 'planned'
+    case 'in_progress':
+    case 'working':
+      return 'in_progress'
+    case 'waiting':
+      return 'waiting'
+    case 'needs_you':
+      return 'needs_you'
+    case 'done':
+      return 'done'
+    case 'canceled':
+    case 'cancelled':
+      return 'canceled'
+    default:
+      return 'unknown'
+  }
+}
+
+export function isNeedsYou(item: Pick<OrcaCliItem, 'status' | 'rawStatus'>): boolean {
+  return normalizeItemStatus(item.rawStatus || item.status) === 'needs_you'
+}
+
+function toItem(raw: unknown): OrcaCliItem | null {
+  if (!isRecord(raw)) return null
+  const number = asNullableNumber(raw.number)
+  if (number === null || !Number.isInteger(number) || number <= 0) return null
+  const owner = isRecord(raw.owner)
+    ? {
+        ...(typeof raw.owner.botId === 'string' && raw.owner.botId
+          ? { botId: raw.owner.botId }
+          : {}),
+        name: asString(raw.owner.name)
+      }
+    : null
+  const chat = isRecord(raw.chat) && typeof raw.chat.id === 'string' && raw.chat.id
+    ? {
+        id: raw.chat.id,
+        ...(typeof raw.chat.title === 'string' && raw.chat.title ? { title: raw.chat.title } : {})
+      }
+    : null
+  const rawStatus = asString(raw.status)
+  return {
+    uid: asString(raw.uid),
+    number,
+    owner,
+    title: asString(raw.title),
+    description: typeof raw.description === 'string' ? raw.description : null,
+    status: normalizeItemStatus(rawStatus),
+    rawStatus,
+    chat,
+    question: typeof raw.question === 'string' ? raw.question : null,
+    createdAt: asNullableNumber(raw.createdAt),
+    updatedAt: asNullableNumber(raw.updatedAt) ?? 0
+  }
+}
+
+function toChat(raw: unknown): BotChat | null {
+  if (!isRecord(raw)) return null
+  const id = asString(raw.id)
+  if (!id) return null
+  return {
+    id,
+    title: typeof raw.title === 'string' ? raw.title : null,
+    lastActivityAt: asNullableNumber(raw.lastActivityAt),
+    lastAsked: typeof raw.lastAsked === 'string' ? raw.lastAsked : null,
+    lastSaid: typeof raw.lastSaid === 'string' ? raw.lastSaid : null,
+    home: raw.home === true,
+    closed: raw.closed === true
+  }
+}
+
+export interface ListItemsOptions {
+  status?: string
+  limit?: number
+  all?: boolean
+}
+
+export interface ExecResult {
+  stdout: string
+  stderr: string
+  code: number
+}
+
+export type ExecImpl = (file: string, args: string[], options: ExecFileOptions) => Promise<ExecResult>
+
+export interface ExecFileOptions {
+  encoding: 'utf8'
+  timeout: number
+  maxBuffer: number
+  windowsHide: boolean
+  shell: false
+  windowsVerbatimArguments: boolean
+  env: NodeJS.ProcessEnv
+}
+
+export interface OrcaCliOptions {
+  command?: string | ResolvedCommand
+  env?: Record<string, string | undefined>
+  platform?: NodeJS.Platform
+  timeoutMs?: number
+  maxBuffer?: number
+  /** Test seam; defaults to node:child_process.execFile. */
+  exec?: ExecImpl
+  /** Resolution overrides (tests). */
+  which?: (name: string) => string | null
+  exists?: (path: string) => boolean
+  execPath?: string
+}
+
+/** Maps any exec rejection (including from a test seam) to a classified CLI error. */
+export function classifyExecError(error: unknown): OrcaCliError {
+  if (error instanceof OrcaCliError) return error
+  const failure = (error ?? {}) as {
+    code?: unknown
+    killed?: unknown
+    signal?: unknown
+    message?: unknown
+    stderr?: unknown
+  }
+  if (failure.code === 'ENOENT') return new OrcaCliError('cli_not_found', '无法启动 orca 命令行。')
+  if (failure.killed === true || failure.signal === 'SIGTERM') {
+    return new OrcaCliError('cli_timeout', 'orca 命令行执行超时。')
+  }
+  if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return new OrcaCliError('cli_output_too_large', 'orca 命令行输出超过上限。')
+  }
+  const message =
+    sanitizeCliText(failure.stderr) ||
+    sanitizeCliText(failure.message) ||
+    sanitizeCliText(error instanceof Error ? error.message : error) ||
+    'orca 命令行执行失败。'
+  return new OrcaCliError('cli_failed', message)
+}
+
+function defaultExec(file: string, args: string[], options: ExecFileOptions): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, options, (error, stdout, stderr) => {
+      if (error) {
+        const failure = error as NodeJS.ErrnoException & {
+          killed?: boolean
+          signal?: string
+          code?: number | string
+        }
+        if (failure.code === 'ENOENT') {
+          reject(new OrcaCliError('cli_not_found', '无法启动 orca 命令行。'))
+          return
+        }
+        if (failure.killed || failure.signal === 'SIGTERM') {
+          reject(new OrcaCliError('cli_timeout', 'orca 命令行执行超时。'))
+          return
+        }
+        if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+          reject(new OrcaCliError('cli_output_too_large', 'orca 命令行输出超过上限。'))
+          return
+        }
+        if (typeof failure.code === 'string') {
+          reject(
+            new OrcaCliError('cli_failed', sanitizeCliText(stderr) || sanitizeCliText(failure.message))
+          )
+          return
+        }
+        resolve({
+          stdout: String(stdout ?? ''),
+          stderr: String(stderr ?? ''),
+          code: typeof failure.code === 'number' ? failure.code : 1
+        })
+        return
+      }
+      resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), code: 0 })
+    })
+  })
+}
+
+export class OrcaCli {
+  private readonly resolved: ResolvedCommand
+  private readonly env: Record<string, string | undefined>
+  private readonly platform: NodeJS.Platform
+  private readonly timeoutMs: number
+  private readonly maxBuffer: number
+  private readonly execImpl: ExecImpl
+
+  constructor(options: OrcaCliOptions = {}) {
+    this.platform = options.platform ?? process.platform
+    this.resolved =
+      typeof options.command === 'object'
+        ? options.command
+        : options.command
+          ? describeCommand(options.command, this.platform)
+          : resolveOrcaCommand({
+              env: options.env,
+              platform: this.platform,
+              which: options.which,
+              exists: options.exists,
+              execPath: options.execPath
+            })
+    this.env = options.env ?? process.env
+    this.timeoutMs = options.timeoutMs ?? 15_000
+    this.maxBuffer = options.maxBuffer ?? 8 * 1024 * 1024
+    this.execImpl = options.exec ?? defaultExec
+  }
+
+  get command(): ResolvedCommand {
+    return this.resolved
+  }
+
+  /** Lists the bots this Orca exposes (`orca bot list --json`). */
+  async listBots(): Promise<BotInfo[]> {
+    const result = await this.call(['bot', 'list', '--json'])
+    if (!isRecord(result) || !Array.isArray(result.bots)) {
+      throw new OrcaCliError('cli_bad_output', 'orca bot list 返回的机器人列表格式异常。')
+    }
+    return result.bots.flatMap((raw) => {
+      if (!isRecord(raw)) return []
+      const name = asString(raw.name).trim()
+      if (!name) return []
+      return [
+        {
+          id: asString(raw.id),
+          name,
+          agent: asString(raw.agent),
+          paused: raw.paused === true
+        }
+      ]
+    })
+  }
+
+  /** Lists one bot's open items (`orca bot item list --bot <name> --json`). */
+  async listItems(bot: string, options: ListItemsOptions = {}): Promise<OrcaCliItem[]> {
+    if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
+    const args = ['bot', 'item', 'list', '--bot', bot.trim()]
+    const status = typeof options.status === 'string' ? options.status.trim() : ''
+    if (status) args.push('--status', status)
+    if (options.all === true) args.push('--all')
+    const limit =
+      typeof options.limit === 'number' && Number.isFinite(options.limit)
+        ? Math.min(100, Math.max(1, Math.trunc(options.limit)))
+        : 50
+    args.push('--limit', String(limit), '--json')
+    const result = await this.call(args)
+    if (!isRecord(result) || !Array.isArray(result.items)) {
+      throw new OrcaCliError('cli_bad_output', 'orca bot item list 返回的事项列表格式异常。')
+    }
+    return result.items.flatMap((raw) => {
+      const item = toItem(raw)
+      return item ? [item] : []
+    })
+  }
+
+  /** Lists a bot's chats (`orca bot chats --bot <name> --json`). */
+  async listChats(bot: string, options: { all?: boolean } = {}): Promise<BotChat[]> {
+    if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
+    const args = ['bot', 'chats', '--bot', bot.trim()]
+    if (options.all === true) args.push('--all')
+    args.push('--json')
+    const result = await this.call(args)
+    if (!isRecord(result) || !Array.isArray(result.chats)) {
+      throw new OrcaCliError('cli_bad_output', 'orca bot chats 返回的会话列表格式异常。')
+    }
+    return result.chats.flatMap((raw) => {
+      const chat = toChat(raw)
+      return chat ? [chat] : []
+    })
+  }
+
+  /** Lists installed/dev plugins so the worker can find its own key (`orca plugin list --json`). */
+  async listPlugins(): Promise<PluginListEntry[]> {
+    const result = await this.call(['plugin', 'list', '--json'])
+    if (!isRecord(result) || !Array.isArray(result.plugins)) {
+      throw new OrcaCliError('cli_bad_output', 'orca plugin list 返回的插件列表格式异常。')
+    }
+    return result.plugins.flatMap((raw) => {
+      if (!isRecord(raw)) return []
+      const pluginKey = asString(raw.pluginKey).trim()
+      if (!pluginKey) return []
+      return [
+        {
+          pluginKey,
+          name: asString(raw.name),
+          isDev: raw.isDev === true,
+          repository: asString(raw.repository),
+          sourceReference:
+            isRecord(raw.source) && typeof raw.source.reference === 'string'
+              ? raw.source.reference
+              : ''
+        }
+      ]
+    })
+  }
+
+  /** Shows a plugin's panel in Orca's right sidebar (`orca plugin open <key> --panel <id>`). */
+  async openPanel(pluginKey: string, panelId?: string): Promise<void> {
+    const key = pluginKey.trim()
+    if (!key) throw new OrcaCliError('invalid_plugin', '未指定插件 key。')
+    const args = ['plugin', 'open', key]
+    if (panelId && panelId.trim()) args.push('--panel', panelId.trim())
+    args.push('--json')
+    await this.call(args)
+  }
+
+  /** Restores or raises Orca's main window. */
+  async focusMainWindow(): Promise<void> {
+    await this.call(['window', 'focus', 'main', '--json'])
+  }
+
+  /** Opens a bot chat tab and focuses it. */
+  async openBotChat(chatId: string, bot: string): Promise<void> {
+    if (!chatId.trim()) throw new OrcaCliError('invalid_chat', '会话 id 为空。')
+    if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
+    await this.call(['bot', 'chats', 'open', chatId.trim(), '--bot', bot.trim(), '--focus', '--json'])
+  }
+
+  private async call(args: string[]): Promise<unknown> {
+    let result: ExecResult
+    try {
+      result = await this.exec(args)
+    } catch (error) {
+      throw classifyExecError(error)
+    }
+    const envelope = parseEnvelope(result.stdout)
+    if (envelope?.ok === true) return envelope.result ?? null
+    if (envelope?.ok === false) {
+      const code = asString(envelope.error?.code) || 'cli_error'
+      const message =
+        sanitizeCliText(envelope.error?.message) || `orca 退出码 ${result.code}`
+      throw new OrcaCliError(code, message)
+    }
+    if (result.code !== 0) {
+      const detail =
+        sanitizeCliText(result.stderr) ||
+        sanitizeCliText(result.stdout) ||
+        `orca 退出码 ${result.code}`
+      throw new OrcaCliError('cli_failed', detail)
+    }
+    throw new OrcaCliError('cli_bad_output', 'orca 返回了无法解析的输出。')
+  }
+
+  private exec(args: string[]): Promise<ExecResult> {
+    let file: string
+    let finalArgs: string[]
+    let windowsVerbatimArguments = false
+
+    if (this.resolved.kind === 'js') {
+      file = process.execPath
+      finalArgs = [this.resolved.command, ...args]
+    } else if (this.resolved.kind === 'cmd' && this.platform === 'win32') {
+      file = this.env.ComSpec || process.env.ComSpec || 'cmd.exe'
+      finalArgs = ['/d', '/s', '/c', buildCmdCommandLine(this.resolved.command, args)]
+      windowsVerbatimArguments = true
+    } else {
+      file = this.resolved.command
+      finalArgs = args
+    }
+
+    const options: ExecFileOptions = {
+      encoding: 'utf8',
+      timeout: this.timeoutMs,
+      maxBuffer: this.maxBuffer,
+      windowsHide: true,
+      shell: false,
+      windowsVerbatimArguments,
+      env: this.env as NodeJS.ProcessEnv
+    }
+    return this.execImpl(file, finalArgs, options)
+  }
+}
+
+export function createOrcaCli(options: OrcaCliOptions = {}): OrcaCli {
+  return new OrcaCli(options)
+}

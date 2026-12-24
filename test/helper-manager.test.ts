@@ -4,7 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   HelperManager,
+  MAX_DOWNLOAD_REDIRECTS,
+  isAllowedDownloadUrl,
   sha256Hex,
+  type FetchBodyLike,
+  type FetchResponseLike,
   type HelperManagerOptions
 } from '../src/helper-manager'
 import {
@@ -14,7 +18,15 @@ import {
   helperDownloadUrl,
   type ChecksumManifest
 } from '../src/helper-manifest'
-import type { HelperToWorkerMessage } from '../src/protocol'
+import {
+  MAX_LINE_BYTES,
+  decodeWorkerLine,
+  encodeWorkerMessage,
+  fitSnapshotMessage,
+  type HelperToWorkerMessage,
+  type SnapshotMessage
+} from '../src/protocol'
+import type { IslandItemView } from '../src/types'
 import { FakeChild, createFakeFetch, createFakeSpawn, makeResponse, waitFor } from './helpers/fakes'
 
 const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.1.0-\u0000\u0001\u0002-payload')
@@ -654,6 +666,485 @@ describe('HelperManager process lifecycle', () => {
     const status = await manager.downloadAndEnable()
     expect(status.phase).toBe('running')
     expect(spawn.records).toHaveLength(1)
+    await manager.dispose()
+  })
+})
+
+
+function makeStreamBody(
+  chunks: Uint8Array[],
+  options: { stallAfter?: number } = {}
+): { body: FetchBodyLike; stats: { readCalls: number; bytesYielded: number; cancelCalled: boolean; cancelCount: number } } {
+  let index = 0
+  const stats = { readCalls: 0, bytesYielded: 0, cancelCalled: false, cancelCount: 0 }
+  const reader = {
+    async read(): Promise<{ done: boolean; value?: Uint8Array }> {
+      stats.readCalls += 1
+      if (options.stallAfter !== undefined && stats.readCalls > options.stallAfter) {
+        return await new Promise<never>(() => {})
+      }
+      if (index >= chunks.length) return { done: true }
+      const value = chunks[index++]
+      stats.bytesYielded += value.byteLength
+      return { done: false, value }
+    },
+    async cancel(): Promise<void> {
+      stats.cancelCalled = true
+      stats.cancelCount += 1
+    }
+  }
+  return { body: { getReader: () => reader }, stats }
+}
+
+function longBotItem(index: number): IslandItemView {
+  const text = `第${index}项 😀🚀👩‍💻 "q" \\ \u0001\u0007\nline\t `
+  return {
+    id: `bot:item:reviewer-${index}`,
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'blocked',
+    unread: false,
+    title: `${text}标题`.repeat(80).slice(0, 2000),
+    subtitle: `${text}副标题`.repeat(60).slice(0, 1600),
+    question: `${text}问题`.repeat(200).slice(0, 4000),
+    botName: 'reviewer',
+    itemNumber: index,
+    startedAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000 + index,
+    elapsedMs: index * 1_000,
+    target: { type: 'bot_chat', bot: 'reviewer', chatId: `chat-${index}` }
+  }
+}
+
+describe('HelperManager download hardening', () => {
+  it('validates download URLs against exact GitHub hosts', () => {
+    expect(isAllowedDownloadUrl(helperDownloadUrl(HELPER_VERSION, 'win32-x64'))).toBe(true)
+    expect(isAllowedDownloadUrl('https://github.com/org/repo/releases/download/v1/a')).toBe(true)
+    expect(isAllowedDownloadUrl('HTTPS://GITHUB.COM/Org/Repo')).toBe(true)
+    expect(isAllowedDownloadUrl('https://release-assets.githubusercontent.com/x?sig=1')).toBe(true)
+    expect(isAllowedDownloadUrl('https://objects.githubusercontent.com/x')).toBe(true)
+    expect(isAllowedDownloadUrl('https://raw.githubusercontent.com/x')).toBe(true)
+    for (const bad of [
+      'http://github.com/org/repo',
+      'ftp://github.com/org/repo',
+      'https://github.com.evil.example/x',
+      'https://evilgithubusercontent.com/x',
+      'https://githubusercontent.com/x',
+      'https://github.com./x',
+      'https://user:toor@github.com/x',
+      'https://github.com:443@evil.example/x',
+      'https://github.com@evil.example/x',
+      'https://evil.example/github.com',
+      '//github.com/x',
+      'not a url',
+      ''
+    ]) {
+      expect(isAllowedDownloadUrl(bad), bad).toBe(false)
+    }
+  })
+
+  it('times out a stalled streamed body and cancels the reader', async () => {
+    const stream = makeStreamBody([], { stallAfter: 0 })
+    const fetch = createFakeFetch(() =>
+      makeResponse(new Uint8Array(0), { contentLength: null, body: stream.body })
+    )
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      fetchTimeoutMs: 25
+    })
+    const started = Date.now()
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('download_failed')
+    expect(status.lastError?.title).toContain('超时')
+    expect(status.lastError?.message).toContain('下载超过')
+    expect(stream.stats.readCalls).toBe(1)
+    expect(stream.stats.cancelCalled).toBe(true)
+    expect(fetch.inits[0].signal?.aborted).toBe(true)
+    expect(fetch.inits[0].redirect).toBe('manual')
+    expect(Date.now() - started).toBeLessThan(1500)
+    expect(spawn.records).toEqual([])
+    expect(await partFiles(path.dirname(cachePath()))).toEqual([])
+  })
+
+  it('times out a stalled arrayBuffer fallback body', async () => {
+    const stalled = makeResponse(GOOD_BYTES, { contentLength: null })
+    stalled.arrayBuffer = () => new Promise<ArrayBuffer>(() => {})
+    const fetch = createFakeFetch(() => stalled)
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: createFakeSpawn().spawn,
+      fetchTimeoutMs: 25
+    })
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('download_failed')
+    expect(status.lastError?.title).toContain('超时')
+    expect(fetch.inits[0].signal?.aborted).toBe(true)
+  })
+
+  it('cancels and aborts streaming as soon as a chunk crosses the limit', async () => {
+    const first = new Uint8Array(16).fill(7)
+    const huge = new Uint8Array(64 * 1024).fill(9)
+    const trailing = Array.from({ length: 160 }, () => new Uint8Array(64 * 1024).fill(3))
+    const stream = makeStreamBody([first, huge, ...trailing])
+    const fetch = createFakeFetch(() =>
+      makeResponse(new Uint8Array(0), { contentLength: null, body: stream.body })
+    )
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      maxDownloadBytes: 1024
+    })
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('download_failed')
+    expect(status.lastError?.title).toContain('过大')
+    expect(status.lastError?.detail).toContain('> 1024')
+    expect(stream.stats.readCalls).toBe(2)
+    expect(stream.stats.bytesYielded).toBeLessThanOrEqual(16 + 64 * 1024)
+    expect(stream.stats.cancelCalled).toBe(true)
+    expect(fetch.inits[0].signal?.aborted).toBe(true)
+    expect(spawn.records).toEqual([])
+    expect(await partFiles(path.dirname(cachePath()))).toEqual([])
+  })
+
+  it('follows an allowed GitHub redirect to a release-assets host and verifies the streamed bytes', async () => {
+    const initial = helperDownloadUrl(HELPER_VERSION, 'win32-x64')
+    const assetUrl = 'https://release-assets.githubusercontent.com/github-production-release-asset/123?sig=abc'
+    const split = [GOOD_BYTES.subarray(0, 5), GOOD_BYTES.subarray(5, 12), GOOD_BYTES.subarray(12)]
+    const fetch = createFakeFetch((url) => {
+      if (url === initial) {
+        return makeResponse(new Uint8Array(0), { status: 302, location: assetUrl })
+      }
+      expect(url).toBe(assetUrl)
+      const stream = makeStreamBody(split)
+      return makeResponse(new Uint8Array(0), { contentLength: null, body: stream.body })
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager, logs } = makeManager({ manifest: readyManifest(), fetch: fetch.fetch, spawn: spawn.spawn })
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('running')
+    expect(status.source).toBe('cache')
+    expect(status.binaryPath).toBe(cachePath())
+    expect(fetch.urls).toEqual([initial, assetUrl])
+    expect(fetch.inits.every((init) => init.redirect === 'manual')).toBe(true)
+    expect(fetch.inits.every((init) => init.signal instanceof AbortSignal)).toBe(true)
+    await expect(readFile(cachePath())).resolves.toEqual(GOOD_BYTES)
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(cachePath())
+    expect(logs.filter((line) => line.includes('line_too_long') || line.includes('丢弃'))).toEqual([])
+    await manager.dispose()
+  })
+
+  it('rejects redirects to untrusted origins, non-HTTPS, forged suffixes and credentials', async () => {
+    const badLocations = [
+      'https://evil.example/helper',
+      'http://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/x',
+      'https://github.com.evil.example/x',
+      'https://evilgithubusercontent.com/x',
+      'https://githubusercontent.com/x',
+      'https://github.com./x',
+      'https://user:toor@github.com/x',
+      'https://github.com@evil.example/x',
+      '//evil.example/x',
+      'file:///etc/passwd'
+    ]
+    for (const location of badLocations) {
+      const fetch = createFakeFetch(() =>
+        makeResponse(new Uint8Array(0), { status: 302, location })
+      )
+      const spawn = createFakeSpawn()
+      const { manager } = makeManager({ manifest: readyManifest(), fetch: fetch.fetch, spawn: spawn.spawn })
+      const status = await manager.downloadAndEnable()
+      expect(status.phase, location).toBe('error')
+      expect(status.lastError?.code, location).toBe('download_failed')
+      expect(status.lastError?.title, location).toContain('下载 Helper 失败')
+      expect(status.lastError?.message, location).toMatch(/不受信任|无效/)
+      expect(fetch.urls, location).toHaveLength(1)
+      expect(spawn.records, location).toEqual([])
+      expect(await partFiles(path.dirname(cachePath())), location).toEqual([])
+    }
+  })
+
+  it('stops redirect loops after the hop limit and rejects missing Location', async () => {
+    const fetch = createFakeFetch((url) =>
+      makeResponse(new Uint8Array(0), { status: 302, location: url })
+    )
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: createFakeSpawn().spawn
+    })
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('download_failed')
+    expect(status.lastError?.message).toContain('重定向次数过多')
+    expect(fetch.urls).toHaveLength(MAX_DOWNLOAD_REDIRECTS + 1)
+
+    const missing = createFakeFetch(() => makeResponse(new Uint8Array(0), { status: 302 }))
+    const { manager: manager2 } = makeManager({
+      manifest: readyManifest(),
+      fetch: missing.fetch,
+      spawn: createFakeSpawn().spawn
+    })
+    const status2 = await manager2.downloadAndEnable()
+    expect(status2.phase).toBe('error')
+    expect(status2.lastError?.code).toBe('download_failed')
+    expect(status2.lastError?.message).toContain('缺少重定向地址')
+    expect(missing.urls).toHaveLength(1)
+  })
+})
+
+describe('HelperManager spawn hardening', () => {
+  it('re-verifies the cache digest immediately before spawn and refuses a replaced file', async () => {
+    const dest = await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager, changes } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    expect((await manager.detect()).phase).toBe('ready')
+    const tampered = Buffer.from(GOOD_BYTES)
+    tampered[0] ^= 0xff
+    await writeFile(dest, tampered)
+
+    const status = await manager.start()
+    expect(status.phase).toBe('error')
+    expect(status.running).toBe(false)
+    expect(status.pid).toBeNull()
+    expect(status.binaryPath).toBeNull()
+    expect(status.source).toBe('none')
+    expect(status.cached).toBe(false)
+    expect(status.lastError?.code).toBe('checksum_mismatch')
+    expect(status.lastError?.message).toContain('启动前复核')
+    expect(spawn.records).toEqual([])
+    expect(changes).toContain('checksum-mismatch')
+    await expect(stat(dest)).rejects.toThrow()
+  })
+
+  it('still starts a cache binary whose digest matches at spawn time', async () => {
+    const dest = await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    expect((await manager.detect()).phase).toBe('ready')
+    const status = await manager.start()
+    expect(status).toMatchObject({ phase: 'running', running: true, source: 'cache', binaryPath: dest })
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(dest)
+    await manager.dispose()
+  })
+
+  it('terminates a non-exiting child on fatal error, detaches it idempotently and allows start/restart', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child, index) => {
+      if (index === 0) {
+        child.autoExitOnStdinEnd = false
+        child.autoExitOnKill = false
+        child.sendReady('win32-x64', '0.1.0')
+      } else {
+        child.sendReady('win32-x64', '0.1.0')
+      }
+    })
+    const { manager, changes, messages } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    expect((await manager.start()).running).toBe(true)
+    const firstChild = spawn.records[0].child
+    firstChild.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => manager.getStatus().phase === 'error')
+    const fatalStatus = manager.getStatus()
+    expect(fatalStatus).toMatchObject({
+      phase: 'error',
+      running: false,
+      pid: null,
+      lastError: { code: 'helper_draw_failed', title: 'Helper 报告错误', message: '窗口创建失败' }
+    })
+    expect(firstChild.kills).toContain('SIGTERM')
+    expect(firstChild.stdinEnded).toBe(true)
+    expect(firstChild.stdinChunks.join('')).toContain('"type":"shutdown"')
+    expect(changes.filter((reason) => reason === 'helper-error')).toHaveLength(1)
+    expect(messages.filter((m) => m.type === 'error')).toHaveLength(1)
+
+    // A fresh start works even though the old OS child has not exited yet.
+    const second = await manager.start()
+    expect(second).toMatchObject({ phase: 'running', running: true, pid: 4242 })
+    expect(second.lastError).toBeNull()
+    expect(spawn.records).toHaveLength(2)
+
+    // The old child exiting later is a silent no-op: no double cleanup or errors.
+    firstChild.exit(null, 'SIGTERM')
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    expect(manager.getStatus().phase).toBe('running')
+    expect(changes.filter((reason) => reason === 'helper-error')).toHaveLength(1)
+    expect(messages.filter((m) => m.type === 'error')).toHaveLength(1)
+
+    const restarted = await manager.restart()
+    expect(restarted).toMatchObject({ phase: 'running', running: true })
+    expect(spawn.records).toHaveLength(3)
+    await manager.dispose()
+  })
+
+  it('handles a fatal error before ready without blocking later starts', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child, index) => {
+      if (index === 0) {
+        child.autoExitOnStdinEnd = false
+        child.autoExitOnKill = false
+        child.emitStdout(
+          `${JSON.stringify({ type: 'error', code: 'webview_failed', message: '初始化失败', fatal: true })}\n`
+        )
+      } else {
+        child.sendReady('win32-x64', '0.1.0')
+      }
+    })
+    const { manager, changes } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    const first = await manager.start()
+    expect(first).toMatchObject({
+      phase: 'error',
+      running: false,
+      lastError: { code: 'helper_webview_failed', message: '初始化失败' }
+    })
+    expect(spawn.records[0].child.kills).toContain('SIGTERM')
+    expect(spawn.records[0].child.stdinChunks.join('')).not.toContain('"type":"shutdown"')
+    const second = await manager.start()
+    expect(second).toMatchObject({ phase: 'running', running: true })
+    expect(spawn.records).toHaveLength(2)
+    await manager.dispose()
+  })
+
+  it('writes a fitted 200-item snapshot as one complete NDJSON line without drop logs', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager, logs } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const before = child.stdinChunks.length
+    const source: SnapshotMessage = {
+      type: 'snapshot',
+      seq: 77,
+      generatedAt: 1_700_000_000_000,
+      counts: { working: 0, blocked: 200, waiting: 0, done: 0, failed: 0, unreadDone: 0, needsYou: 0, total: 200 },
+      items: Array.from({ length: 200 }, (_, i) => longBotItem(i + 1))
+    }
+    const fitted = fitSnapshotMessage(source)
+    manager.setSnapshot(fitted)
+    expect(child.stdinChunks).toHaveLength(before + 1)
+    const chunk = child.stdinChunks[before]
+    expect(chunk.endsWith('\n')).toBe(true)
+    expect(chunk.indexOf('\n')).toBe(chunk.length - 1)
+    expect(Buffer.byteLength(chunk, 'utf8')).toBeLessThanOrEqual(MAX_LINE_BYTES)
+    const decoded = decodeWorkerLine(chunk)
+    expect(decoded.ok).toBe(true)
+    if (decoded.ok && decoded.message.type === 'snapshot') {
+      expect(decoded.message.seq).toBe(77)
+      expect(decoded.message.items.length).toBeGreaterThan(0)
+      expect(decoded.message.items.length).toBeLessThan(200)
+    }
+    expect(logs.filter((line) => /无法|丢弃|too_long|line_too_long/.test(line))).toEqual([])
+
+    // Manually oversized snapshots are refused whole, never truncated.
+    const raw = child.stdinChunks.length
+    const oversize: SnapshotMessage = {
+      ...source,
+      seq: 78,
+      items: Array.from({ length: 200 }, (_, i) => ({
+        ...longBotItem(i + 1),
+        question: '超'.repeat(4000)
+      }))
+    }
+    expect(() => encodeWorkerMessage(oversize)).toThrow(/snapshot message exceeds/)
+    expect(manager.sendMessage(oversize)).toBe(false)
+    expect(child.stdinChunks).toHaveLength(raw)
+    expect(logs.some((line) => line.includes('无法编码发往 Helper 的消息'))).toBe(true)
+    await manager.dispose()
+  })
+
+  it('refuses an encoded line that is exactly at the limit before the trailing LF', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager, logs } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const counts = { working: 0, blocked: 1, waiting: 0, done: 0, failed: 0, unreadDone: 0, needsYou: 0, total: 1 }
+    const bytesOf = (snapshot: SnapshotMessage): number => Buffer.byteLength(JSON.stringify(snapshot), 'utf8')
+    const items: IslandItemView[] = []
+    const baseSnapshot = (list: IslandItemView[]): SnapshotMessage => ({
+      type: 'snapshot',
+      seq: 5,
+      generatedAt: 1_700_000_000_000,
+      counts: { ...counts, blocked: list.length, total: list.length },
+      items: list
+    })
+    const mkItem = (i: number, question: string, title = 'title'): IslandItemView => ({
+      id: `bot:item:pad-${i}`,
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'blocked',
+      unread: false,
+      title,
+      question,
+      startedAt: 1,
+      updatedAt: 2,
+      elapsedMs: 3
+    })
+    // Fill full items while staying under the target JSON byte budget.
+    for (let i = 0; items.length < 199; i++) {
+      const candidate = [...items, mkItem(items.length + 1, 'q'.repeat(4000))]
+      if (bytesOf(baseSnapshot(candidate)) > MAX_LINE_BYTES) {
+        // Tune the last item's question length to consume as much as possible.
+        let lo = 0
+        let hi = 4000
+        let best = -1
+        while (lo <= hi) {
+          const mid = (lo + hi) >> 1
+          const probe = [...items, mkItem(items.length + 1, 'q'.repeat(mid))]
+          if (bytesOf(baseSnapshot(probe)) <= MAX_LINE_BYTES) {
+            best = mid
+            lo = mid + 1
+          } else {
+            hi = mid - 1
+          }
+        }
+        if (best >= 0) items.push(mkItem(items.length + 1, 'q'.repeat(best)))
+        // Top up the residual with the last item's title (max 2000 chars).
+        let gap = MAX_LINE_BYTES - bytesOf(baseSnapshot(items))
+        const last = items[items.length - 1]
+        const currentTitle = last ? last.title : ''
+        if (last && gap > 0) {
+          let tlo = currentTitle.length
+          let thi = 2000
+          let tbest = tlo
+          while (tlo <= thi) {
+            const mid = (tlo + thi) >> 1
+            const probe = [...items.slice(0, -1), { ...last, title: 't'.repeat(mid) }]
+            const diff = bytesOf(baseSnapshot(probe)) - bytesOf(baseSnapshot(items))
+            if (diff <= gap) {
+              tbest = mid
+              tlo = mid + 1
+            } else {
+              thi = mid - 1
+            }
+          }
+          items[items.length - 1] = { ...last, title: 't'.repeat(tbest) }
+          gap = MAX_LINE_BYTES - bytesOf(baseSnapshot(items))
+        }
+        break
+      }
+      items.push(mkItem(items.length + 1, 'q'.repeat(4000)))
+    }
+    const exact = baseSnapshot(items)
+    const exactJson = JSON.stringify(exact)
+    expect(Buffer.byteLength(exactJson, 'utf8')).toBe(MAX_LINE_BYTES)
+    const encoded = encodeWorkerMessage(exact)
+    expect(Buffer.byteLength(encoded, 'utf8')).toBe(MAX_LINE_BYTES + 1)
+    const before = child.stdinChunks.length
+    expect(manager.sendMessage(exact)).toBe(false)
+    expect(child.stdinChunks).toHaveLength(before)
+    expect(logs.some((line) => line.includes(`编码后的行超过 ${MAX_LINE_BYTES} 字节`))).toBe(true)
     await manager.dispose()
   })
 })

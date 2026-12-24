@@ -43,6 +43,7 @@ import {
   MAX_SNAPSHOT_ITEMS,
   PROTOCOL_VERSION,
   clipText,
+  fitSnapshotMessage,
   type HelperToWorkerMessage,
   type SnapshotMessage
 } from './protocol'
@@ -741,13 +742,14 @@ export class AgentIslandRuntime {
     try {
       const state = this.getState()
       const items = state.items.slice(0, MAX_SNAPSHOT_ITEMS).map(toSnapshotItem)
-      const snapshot: SnapshotMessage = {
+      const candidate: SnapshotMessage = {
         type: 'snapshot',
         seq: ++this.snapshotSeq,
         generatedAt: state.generatedAt,
         counts: state.counts,
         items
       }
+      const snapshot = fitSnapshotMessage(candidate)
       this.helper.setConfig({
         visible: this.islandVisible,
         visibility: this.settings.visibility,

@@ -213,6 +213,7 @@ export class FakeChild extends EventTarget {
   readonly stdinChunks: string[] = []
   stdinEnded = false
   autoExitOnStdinEnd = true
+  autoExitOnKill = true
   exitedFlag = false
   readonly kills: (string | number | undefined)[] = []
   readonly stdin: SpawnedWritable
@@ -285,8 +286,10 @@ export class FakeChild extends EventTarget {
 
   kill(signal?: string | number): boolean {
     this.kills.push(signal)
-    const sig = typeof signal === 'string' ? signal : 'SIGTERM'
-    queueMicrotask(() => this.exit(null, sig))
+    if (this.autoExitOnKill) {
+      const sig = typeof signal === 'string' ? signal : 'SIGTERM'
+      queueMicrotask(() => this.exit(null, sig))
+    }
     return true
   }
 
@@ -328,19 +331,29 @@ export function createFakeSpawn(
 }
 
 export function createFakeFetch(
-  handler: (url: string, init?: { signal?: AbortSignal }) => FetchResponseLike | Promise<FetchResponseLike>
-): { fetch: FetchLike; urls: string[] } {
+  handler: (url: string, init?: FetchInit) => FetchResponseLike | Promise<FetchResponseLike>
+): { fetch: FetchLike; urls: string[]; inits: FetchInit[] } {
   const urls: string[] = []
+  const inits: FetchInit[] = []
   const fetch: FetchLike = async (url, init) => {
     urls.push(url)
+    inits.push(init ?? {})
     return await handler(url, init)
   }
-  return { fetch, urls }
+  return { fetch, urls, inits }
 }
+
+type FetchInit = { signal?: AbortSignal; redirect?: 'manual' | 'follow' }
 
 export function makeResponse(
   bytes: Uint8Array,
-  options: { ok?: boolean; status?: number; contentLength?: string | null } = {}
+  options: {
+    ok?: boolean
+    status?: number
+    contentLength?: string | null
+    location?: string | null
+    body?: FetchResponseLike['body']
+  } = {}
 ): FetchResponseLike {
   const buffer = Buffer.from(bytes)
   return {
@@ -348,12 +361,15 @@ export function makeResponse(
     status: options.status ?? 200,
     headers: {
       get: (name: string) => {
-        if (name.toLowerCase() === 'content-length') {
+        const key = name.toLowerCase()
+        if (key === 'content-length') {
           return options.contentLength === undefined ? String(buffer.length) : options.contentLength
         }
+        if (key === 'location') return options.location ?? null
         return null
       }
     },
+    ...(options.body !== undefined ? { body: options.body } : {}),
     arrayBuffer: async () => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer
   }
 }

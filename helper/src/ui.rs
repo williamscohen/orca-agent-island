@@ -139,6 +139,14 @@ mod tests {
         assert_eq!(APP_JS.matches("send({ type: 'drag_start' })").count(), 1);
         assert!(APP_JS
             .contains("dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX"));
+        // Elapsed refresh compares exact row ids instead of building selectors.
+        assert!(APP_JS.contains("card.querySelectorAll('.row')"));
+        assert!(APP_JS.contains("rows[j].getAttribute('data-id') !== items[i].id"));
+        assert!(!APP_JS.contains("card.querySelector('.row[data-id=\""));
+        assert!(!APP_JS.contains("cssEscape"));
+        // Drag state survives state pushes until release or a completed edge move.
+        assert!(APP_JS.contains("dragStartEdge"));
+        assert!(APP_JS.contains("payload.dockEdge !== dragStartEdge"));
     }
 
     #[test]

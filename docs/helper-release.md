@@ -55,7 +55,7 @@ https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/orca
 
 ## 3. Release 流程（`.github/workflows/release.yml`）
 
-Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: ["v*"]`），普通提交、PR 与 `ci.yml` 都不会触发它。
+Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: ["v*"]`），普通提交、PR 与 `ci.yml` 都不会触发它。权限遵循最小化原则：顶层 `permissions: contents: read`，仅 `release` 任务声明 `contents: write`（用于创建/更新 draft Release），三平台构建任务只读。
 
 流程：
 
@@ -84,7 +84,7 @@ Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: [
 Release 产物（预期形态）：
 
 ```text
-orca-agent-island-helper-win32-x64.exe    Windows x64 可执行文件（本地 v0.1.0 release 构建实测 566,272 字节 ≈ 0.540 MiB）
+orca-agent-island-helper-win32-x64.exe    Windows x64 可执行文件（本地 v0.1.0 release 构建实测 567,296 字节 ≈ 0.541 MiB）
 orca-agent-island-helper-darwin-arm64     macOS Apple Silicon（CI 构建 + ad-hoc 签名）
 orca-agent-island-helper-darwin-x64       macOS Intel（CI 交叉构建 + ad-hoc 签名）
 SHA256SUMS.txt                             上述三个文件的 SHA-256（三行，固定顺序）

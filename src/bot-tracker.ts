@@ -72,15 +72,33 @@ export function computeBotPollDelay(
   return { delayMs: base, throttled: false, reason: 'normal' }
 }
 
+const FUTURE_ACTIVITY_SKEW_MS = 60_000
+
 /** A chat is actively working when it is unclosed (Home chats included), has a
- *  pending request (`lastAsked` non-empty), and the bot has not replied yet
- *  (`lastSaid` null/empty). Completed chats and closed chats are never active,
- *  regardless of how recent their activity was. */
-export function isActiveBotChat(chat: BotChat, _now?: number, _windowMs?: number): boolean {
+ *  pending request (`lastAsked` non-empty), the bot has not replied yet
+ *  (`lastSaid` null/empty), and its last activity is recent enough. A chat
+ *  whose silent reply (`NO_REPLY`) left no `lastSaid` but whose
+ *  `lastActivityAt` is older than `windowMs` must not stay `working` forever.
+ *  Closed chats and completed chats are never active. */
+export function isActiveBotChat(chat: BotChat, now?: number, windowMs?: number): boolean {
   if (chat.closed) return false
   if (typeof chat.lastAsked !== 'string' || chat.lastAsked.trim() === '') return false
   if (typeof chat.lastSaid === 'string' && chat.lastSaid.trim() !== '') return false
-  return true
+  const lastActivityAt = chat.lastActivityAt
+  if (
+    typeof lastActivityAt !== 'number' ||
+    !Number.isFinite(lastActivityAt) ||
+    lastActivityAt <= 0
+  ) {
+    return false
+  }
+  const current = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  const window =
+    typeof windowMs === 'number' && Number.isFinite(windowMs) && windowMs >= 0
+      ? windowMs
+      : DEFAULT_ACTIVE_CHAT_WINDOW_MS
+  const age = current - lastActivityAt
+  return age >= -FUTURE_ACTIVITY_SKEW_MS && age <= window
 }
 
 function botItemState(item: OrcaCliItem): AgentState | null {

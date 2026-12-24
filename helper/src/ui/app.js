@@ -53,6 +53,7 @@
   var dragPointerId = null;
   var dragStartX = 0;
   var dragStartY = 0;
+  var dragStartEdge = null;
 
   function send(message) {
     try {
@@ -495,19 +496,22 @@
     }
     var snapshot = state.snapshot;
     var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
+    var rows = card.querySelectorAll('.row');
     for (var i = 0; i < items.length; i += 1) {
       if (!isActive(items[i])) {
         continue;
       }
-      var row = card.querySelector('.row[data-id="' + cssEscape(items[i].id) + '"] .row-time');
-      if (row) {
-        row.textContent = formatElapsed(elapsedFor(items[i]));
+      for (var j = 0; j < rows.length; j += 1) {
+        if (rows[j].getAttribute('data-id') !== items[i].id) {
+          continue;
+        }
+        var time = rows[j].querySelector('.row-time');
+        if (time) {
+          time.textContent = formatElapsed(elapsedFor(items[i]));
+        }
+        break;
       }
     }
-  }
-
-  function cssEscape(value) {
-    return String(value).replace(/["\\]/g, '\\$&');
   }
 
   /* ---------------- State from Rust ---------------- */
@@ -516,7 +520,6 @@
     if (!isObject(payload)) {
       return;
     }
-    clearDragState();
     var snapshot = isObject(payload.snapshot) ? payload.snapshot : null;
     if (snapshot && !Array.isArray(snapshot.items)) {
       snapshot = null;
@@ -529,6 +532,12 @@
       state.theme = payload.theme;
     }
     if (payload.dockEdge === 'left' || payload.dockEdge === 'right' || payload.dockEdge === 'top') {
+      // A drag whose settled dock edge changed has completed. State pushes
+      // during the gesture (expanded collapse, snapshots) must not cancel a
+      // pending pointer press or native drag.
+      if (dragging && dragStarted && dragStartEdge !== null && payload.dockEdge !== dragStartEdge) {
+        clearDragState();
+      }
       state.dockEdge = payload.dockEdge;
     }
     state.expanded = payload.expanded === true;
@@ -601,6 +610,7 @@
     dragging = false;
     dragStarted = false;
     dragPointerId = null;
+    dragStartEdge = null;
   }
 
   function beginDrag(event) {
@@ -614,9 +624,9 @@
     dragPointerId = event.pointerId !== undefined ? event.pointerId : null;
     dragStartX = event.clientX || 0;
     dragStartY = event.clientY || 0;
+    dragStartEdge = state.dockEdge;
     cancelHoverEnter();
     cancelHoverLeave();
-    send({ type: 'hover', hovered: false });
   }
 
   function continueDrag(event) {
@@ -630,6 +640,9 @@
     var dy = (event.clientY || 0) - dragStartY;
     if (dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX) {
       dragStarted = true;
+      // Collapse the expanded card only once the press becomes a real drag,
+      // immediately before asking the native side to start tracking.
+      send({ type: 'hover', hovered: false });
       send({ type: 'drag_start' });
     }
   }

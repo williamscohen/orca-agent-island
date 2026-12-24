@@ -17,6 +17,7 @@ import {
   type RuntimeOverrides
 } from '../src/main'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
+import { MAX_LINE_BYTES, decodeWorkerLine } from '../src/protocol'
 import type {
   HelperPlatform,
   IslandActionResult,
@@ -1009,6 +1010,53 @@ describe('helper integration (custom binary path)', () => {
     expect(spawn.records[0].command).toBe(custom)
   })
 
+  it('fits a 200-item long snapshot through the runtime and writes one complete line', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const bot: BotInfo = { id: 'bot-long', name: 'reviewer', agent: 'claude', paused: false, remote: false }
+    const longText = (i: number): string =>
+      `批次 ${i} 「发布计划」${'中文🙂🚀"\\\n'.repeat(260)}`
+    const cli = createFakeCli({
+      bots: [bot],
+      items: () =>
+        Array.from({ length: 200 }, (_, i) =>
+          makeItem(i + 1, 'needs_you', {
+            title: longText(i),
+            question: longText(i + 500),
+            chat: { id: `chat-${i + 1}`, title: `会话 ${i + 1}` },
+            rawStatus: 'needs_you'
+          })
+        ),
+      chats: () => []
+    })
+    const spawn = readySpawn()
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    expect(runtime.getState().items).toHaveLength(200)
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    runtime.pushState('snapshot-budget-test')
+
+    const child: FakeChildType = spawn.records[0].child
+    const lines = child.stdinChunks.join('').split('\n').filter(Boolean)
+    const snapshots = lines
+      .map((line) => ({ line, decoded: decodeWorkerLine(line) }))
+      .filter((entry) => entry.decoded.ok && entry.decoded.message.type === 'snapshot')
+    expect(snapshots.length).toBeGreaterThan(0)
+    for (const entry of snapshots) {
+      expect(Buffer.byteLength(`${entry.line}\n`, 'utf8')).toBeLessThanOrEqual(MAX_LINE_BYTES)
+      expect(entry.decoded.ok).toBe(true)
+    }
+    const last = snapshots[snapshots.length - 1]
+    if (!last.decoded.ok || last.decoded.message.type !== 'snapshot') throw new Error('expected snapshot')
+    expect(last.decoded.message.seq).toBeGreaterThan(0)
+    expect(last.decoded.message.items.length).toBeGreaterThan(0)
+    expect(last.decoded.message.items.length).toBeLessThanOrEqual(200)
+    expect(last.decoded.message.counts.total).toBe(200)
+    expect(mock.logs.some((line) => /无法|丢弃|too_long|line_too_long/.test(line))).toBe(false)
+  })
+
   it('syncs panel theme through island.theme.sync, persists it, and rejects invalid input', async () => {
     const custom = await createCustomHelper()
     const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
@@ -1257,6 +1305,41 @@ describe('settings change listener', () => {
     expect(runtime.getState().helper.running).toBe(true)
     const other = path.join(tempRoot, 'helper-two.exe')
     await writeFile(other, Buffer.from('other helper'))
+    mock.settingsStore.helperBinaryPath = other
+    await mock.triggerSettingsChange('helperBinaryPath')
+    await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
+    expect(spawn.records[1].command).toBe(other)
+  })
+
+  it('auto-starts a switched custom path after a fatal error from a non-exiting helper', async () => {
+    const custom = path.join(tempRoot, 'fatal-helper.exe')
+    await writeFile(custom, Buffer.from('helper bytes'))
+    const other = path.join(tempRoot, 'fatal-helper-two.exe')
+    await writeFile(other, Buffer.from('other helper'))
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child, index) => {
+      if (index === 0) {
+        child.autoExitOnStdinEnd = false
+        child.autoExitOnKill = false
+      }
+      child.sendReady('win32-x64', '0.1.0')
+    })
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    expect(runtime.getState().helper.running).toBe(true)
+    const first: FakeChildType = spawn.records[0].child
+    first.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => runtime.getState().helper.phase === 'error')
+    expect(runtime.getState().helper).toMatchObject({
+      running: false,
+      lastError: { code: 'helper_draw_failed', message: '窗口创建失败' }
+    })
+    expect(first.kills).toContain('SIGTERM')
+    expect(first.stdinEnded).toBe(true)
+
     mock.settingsStore.helperBinaryPath = other
     await mock.triggerSettingsChange('helperBinaryPath')
     await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)

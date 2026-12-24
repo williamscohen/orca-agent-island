@@ -1300,19 +1300,8 @@ select {
     return Math.max(0, item.elapsedMs) + drift;
   }
 
-  // src/panel/main.ts
-  var frame = globalThis.orca;
-  var root = document.getElementById("app");
-  var NOTICE_MS = 6500;
-  var current = null;
-  var loading = true;
-  var connectError = null;
-  var notice = null;
-  var noticeSeq = 0;
-  var noticeTimer = null;
-  var pathDraft = null;
-  var pathDirty = false;
-  var pending = /* @__PURE__ */ new Set();
+  // src/panel/render.ts
+  var EMPTY_PENDING = /* @__PURE__ */ new Set();
   var ICON_PATHS = {
     island: '<path d="M12 3l8 4.5-8 4.5-8-4.5L12 3z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.9-3.9"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3.9"/><path d="M20 20v-4h-4"/>',
@@ -1336,74 +1325,6 @@ select {
     const paths = ICON_PATHS[name] ?? ICON_PATHS.info;
     return `<span class="icon" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
   }
-  function isRecord(value) {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-  }
-  function describeError(error) {
-    if (isRecord(error)) {
-      const code = typeof error.code === "string" ? error.code : "";
-      const message = typeof error.message === "string" ? error.message : "";
-      if (message && code) return `${message}（${code}）`;
-      if (message) return message;
-      if (code) return code;
-    }
-    if (error instanceof Error && error.message) return error.message;
-    return String(error ?? "未知错误");
-  }
-  function adoptState(value) {
-    if (!isRecord(value)) return false;
-    if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
-      return false;
-    }
-    if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
-    current = value;
-    loading = false;
-    connectError = null;
-    return true;
-  }
-  function adoptActionResult(value) {
-    if (!isRecord(value)) return null;
-    if ("state" in value) adoptState(value.state);
-    if (typeof value.ok === "boolean") return value.ok;
-    return null;
-  }
-  function showNotice(tone, text) {
-    if (noticeTimer !== null) {
-      clearTimeout(noticeTimer);
-      noticeTimer = null;
-    }
-    notice = { tone, text, seq: ++noticeSeq };
-    const seq = notice.seq;
-    noticeTimer = setTimeout(() => {
-      noticeTimer = null;
-      if (notice && notice.seq === seq) {
-        notice = null;
-        render();
-      }
-    }, NOTICE_MS);
-    render();
-  }
-  function dismissNotice() {
-    if (noticeTimer !== null) {
-      clearTimeout(noticeTimer);
-      noticeTimer = null;
-    }
-    notice = null;
-    render();
-  }
-  function applyTheme(scheme) {
-    const rootEl = document.documentElement;
-    rootEl.classList.toggle("light", scheme === "light");
-    rootEl.classList.toggle("dark", scheme === "dark");
-  }
-  function reportTheme(scheme) {
-    if (!frame) return;
-    try {
-      void frame.plugin.request("island.theme.sync", { mode: scheme }).catch(() => {
-      });
-    } catch {
-    }
-  }
   function visibilityHint(mode) {
     switch (mode) {
       case "when-minimized":
@@ -1424,7 +1345,7 @@ select {
         return "悬浮岛吸附在屏幕顶部居中位置。";
     }
   }
-  function renderTopbar(state) {
+  function renderTopbar(state, pending2 = EMPTY_PENDING) {
     const h = state.helper;
     const busy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
     const pillTone = h.running ? "success" : busy ? "accent" : "warning";
@@ -1440,17 +1361,17 @@ select {
     <div class="topbar-spacer"></div>
     <div class="topbar-actions">
       <span class="pill" data-tone="${pillTone}"><span class="pill-dot"></span>${escapeHtml(pillText)}</span>
-      <button class="btn btn-sm" data-action="refresh" ${pending.has("refresh") ? "disabled" : ""}>${icon("refresh", 13)}${pending.has("refresh") ? "刷新中…" : "刷新状态"}</button>
+      <button class="btn btn-sm" data-action="refresh" ${pending2.has("refresh") ? "disabled" : ""}>${icon("refresh", 13)}${pending2.has("refresh") ? "刷新中…" : "刷新状态"}</button>
     </div>
   </header>`;
   }
-  function renderNotice() {
-    if (!notice) return "";
-    const tone = notice.tone;
+  function renderNotice(notice2 = null) {
+    if (!notice2) return "";
+    const tone = notice2.tone;
     const iconName = tone === "danger" || tone === "warning" ? "alert" : tone === "success" ? "check" : "info";
     return `<div class="notice" data-tone="${tone}" role="status">
     <span class="notice-icon">${icon(iconName, 14)}</span>
-    <div class="notice-body">${escapeHtml(notice.text)}</div>
+    <div class="notice-body">${escapeHtml(notice2.text)}</div>
     <button class="notice-close" type="button" data-action="dismiss-notice" aria-label="关闭提示">${icon("close", 13)}</button>
   </div>`;
   }
@@ -1542,7 +1463,7 @@ select {
     ${items.map((item) => renderItem(item, state)).join("")}
   </div>`;
   }
-  function renderItems(state) {
+  function renderItems(state, pending2 = EMPTY_PENDING) {
     const needs = state.items.filter((item) => item.state === "blocked" || item.state === "waiting");
     const working = state.items.filter((item) => item.state === "working");
     const finished = state.items.filter((item) => item.state === "done" || item.state === "failed");
@@ -1555,19 +1476,21 @@ select {
     return `<section class="card" id="items-card">
     <div class="card-header">
       <div class="card-title">${icon("list", 14)}实时概览 <span class="card-subtitle">${escapeHtml(state.counts.total)} 个条目${state.botMonitor.enabled ? " · 含 Orca Bot" : ""}</span></div>
-      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending.has("dismiss-all") ? "disabled" : ""}>全部标为已读（${escapeHtml(unreadTotal)}）</button>` : ""}
+      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending2.has("dismiss-all") ? "disabled" : ""}>全部标为已读（${escapeHtml(unreadTotal)}）</button>` : ""}
     </div>
     ${body}
   </section>`;
   }
-  function renderSettings(state) {
+  function renderSettings(state, options = {}) {
     const s = state.settings;
-    const now = Date.now();
-    const toggleDisabled = pending.has("toggle");
-    const visibilityDisabled = pending.has("visibility");
-    const dockDisabled = pending.has("dockEdge");
-    const botDisabled = pending.has("botMonitor");
-    const notifyDisabled = pending.has("notifications");
+    const pending2 = options.pending ?? EMPTY_PENDING;
+    const pathDirty2 = options.pathDirty === true;
+    const now = typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
+    const toggleDisabled = pending2.has("toggle");
+    const visibilityDisabled = pending2.has("visibility");
+    const dockDisabled = pending2.has("dockEdge");
+    const botDisabled = pending2.has("botMonitor");
+    const notifyDisabled = pending2.has("notifications");
     const visibilityOptions = Object.keys(VISIBILITY_LABELS).map(
       (mode) => `<option value="${escapeHtml(mode)}"${s.visibility === mode ? " selected" : ""}>${escapeHtml(VISIBILITY_LABELS[mode])}</option>`
     ).join("");
@@ -1637,19 +1560,22 @@ select {
     ${steps}
   </div>`;
   }
-  function renderHelper(state) {
+  function renderHelper(state, options = {}) {
     const h = state.helper;
+    const pending2 = options.pending ?? EMPTY_PENDING;
+    const pathDraft2 = options.pathDraft ?? null;
+    const pathDirty2 = options.pathDirty === true;
     const phaseBusy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
-    const downloadPending = pending.has("helper-download") || phaseBusy;
-    const restartPending = pending.has("helper-restart");
-    const pathPending = pending.has("path");
-    const pathValue = pathDraft ?? state.settings.helperBinaryPath;
+    const downloadPending = pending2.has("helper-download") || phaseBusy;
+    const restartPending = pending2.has("helper-restart");
+    const pathPending = pending2.has("path");
+    const pathValue = pathDraft2 ?? state.settings.helperBinaryPath;
     const hasCustomPath = state.settings.helperBinaryPath.trim() !== "";
     let downloadLabel = hasCustomPath ? "启用桌面悬浮岛" : "下载并启用桌面悬浮岛";
     if (h.phase === "downloading") downloadLabel = "正在下载…";
     else if (h.phase === "verifying") downloadLabel = "正在校验 SHA-256…";
     else if (h.phase === "starting") downloadLabel = "正在启动…";
-    else if (pending.has("helper-download")) downloadLabel = "处理中…";
+    else if (pending2.has("helper-download")) downloadLabel = "处理中…";
     const manifestText = h.manifestDigest ? escapeHtml(h.manifestDigest) : "占位 — 待 Release 回填（TODO(release)）";
     const placeholderHint = !h.manifestReady && !hasCustomPath ? `<div class="hint-box"><strong>尚无 Release 校验清单：</strong>当前版本内置的 SHA-256 清单为占位。点击“下载并启用桌面悬浮岛”会明确提示并拒绝下载，绝不会下载或执行未经校验的文件。等待首个 Release 回填校验值，或在下方填写本地自编译的 Helper 路径进行调试。</div>` : "";
     const downloadDisabled = downloadPending || pathPending || !h.supported;
@@ -1685,38 +1611,43 @@ select {
         <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? "disabled" : ""}>保存路径</button>
         ${pathValue.trim() !== "" ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? "disabled" : ""}>清除</button>` : ""}
       </div>
-      <div class="field-hint">非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。${pathDirty ? " 有未保存的修改。" : ""}</div>
+      <div class="field-hint">非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。${pathDirty2 ? " 有未保存的修改。" : ""}</div>
     </div>
     <div class="hint-box"><strong>降级模式说明：</strong>Helper 负责绘制桌面悬浮窗；它未运行时 Agent Island 仍通过状态栏计数、本控制台与系统通知工作。点击列表条目可跳转到对应的终端、工作区或 Bot 会话。</div>
   </section>`;
   }
-  function view(state) {
-    return `${renderTopbar(state)}
-  ${renderNotice()}
+  function renderView(state, context = {}) {
+    const pending2 = context.pending ?? EMPTY_PENDING;
+    const notice2 = context.notice ?? null;
+    const pathDraft2 = context.pathDraft ?? null;
+    const pathDirty2 = context.pathDirty === true;
+    const now = typeof context.now === "number" && Number.isFinite(context.now) ? context.now : Date.now();
+    return `${renderTopbar(state, pending2)}
+  ${renderNotice(notice2)}
   ${state.degraded ? renderBanner() : ""}
   <div class="layout">
     <div class="col">
       ${renderKpis(state)}
-      ${renderItems(state)}
+      ${renderItems(state, pending2)}
     </div>
     <div class="col">
-      ${renderSettings(state)}
-      ${renderHelper(state)}
+      ${renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now })}
+      ${renderHelper(state, { pending: pending2, pathDraft: pathDraft2, pathDirty: pathDirty2 })}
     </div>
   </div>
   <div class="footer-note">Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。</div>`;
   }
-  function renderLoading() {
-    if (connectError) {
+  function renderLoading(loading2, connectError2) {
+    if (connectError2) {
       return `<div class="loading"><div class="fatal-card">
       <div class="fatal-title">无法连接到 Agent Island worker</div>
-      <div class="fatal-text">${escapeHtml(connectError)}</div>
+      <div class="fatal-text">${escapeHtml(connectError2)}</div>
       <div class="actions-row actions-center">
         <button class="btn btn-primary" type="button" data-action="retry-connect">重试连接</button>
       </div>
     </div></div>`;
     }
-    if (!loading) return '<div class="loading"><div class="fatal-card"><div class="fatal-title">暂无状态</div><div class="fatal-text">worker 尚未返回状态，请点击重试。</div><div class="actions-row actions-center"><button class="btn btn-primary" type="button" data-action="retry-connect">重试连接</button></div></div></div>';
+    if (!loading2) return '<div class="loading"><div class="fatal-card"><div class="fatal-title">暂无状态</div><div class="fatal-text">worker 尚未返回状态，请点击重试。</div><div class="actions-row actions-center"><button class="btn btn-primary" type="button" data-action="retry-connect">重试连接</button></div></div></div>';
     return `<div class="loading"><div class="loading-card"><div class="spinner"></div><div class="fatal-title">正在加载 Agent Island…</div><div class="fatal-text">正在向插件 worker 获取当前状态。</div></div></div>`;
   }
   function renderFatalNoOrca() {
@@ -1724,6 +1655,88 @@ select {
     <div class="fatal-title">请在 Orca 中打开此控制台</div>
     <div class="fatal-text">Agent Island 控制台是一个受沙箱保护的 Orca 面板，需要通过 Orca 的插件系统加载后才能读取状态。</div>
   </div></div>`;
+  }
+
+  // src/panel/main.ts
+  var frame = globalThis.orca;
+  var root = document.getElementById("app");
+  var NOTICE_MS = 6500;
+  var current = null;
+  var loading = true;
+  var connectError = null;
+  var notice = null;
+  var noticeSeq = 0;
+  var noticeTimer = null;
+  var pathDraft = null;
+  var pathDirty = false;
+  var pending = /* @__PURE__ */ new Set();
+  function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+  function describeError(error) {
+    if (isRecord(error)) {
+      const code = typeof error.code === "string" ? error.code : "";
+      const message = typeof error.message === "string" ? error.message : "";
+      if (message && code) return `${message}（${code}）`;
+      if (message) return message;
+      if (code) return code;
+    }
+    if (error instanceof Error && error.message) return error.message;
+    return String(error ?? "未知错误");
+  }
+  function adoptState(value) {
+    if (!isRecord(value)) return false;
+    if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
+      return false;
+    }
+    if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
+    current = value;
+    loading = false;
+    connectError = null;
+    return true;
+  }
+  function adoptActionResult(value) {
+    if (!isRecord(value)) return null;
+    if ("state" in value) adoptState(value.state);
+    if (typeof value.ok === "boolean") return value.ok;
+    return null;
+  }
+  function showNotice(tone, text) {
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    notice = { tone, text, seq: ++noticeSeq };
+    const seq = notice.seq;
+    noticeTimer = setTimeout(() => {
+      noticeTimer = null;
+      if (notice && notice.seq === seq) {
+        notice = null;
+        render();
+      }
+    }, NOTICE_MS);
+    render();
+  }
+  function dismissNotice() {
+    if (noticeTimer !== null) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+    notice = null;
+    render();
+  }
+  function applyTheme(scheme) {
+    const rootEl = document.documentElement;
+    rootEl.classList.toggle("light", scheme === "light");
+    rootEl.classList.toggle("dark", scheme === "dark");
+  }
+  function reportTheme(scheme) {
+    if (!frame) return;
+    try {
+      void frame.plugin.request("island.theme.sync", { mode: scheme }).catch(() => {
+      });
+    } catch {
+    }
   }
   function restoreFocus(activeId, selection) {
     if (!activeId) return;
@@ -1747,11 +1760,11 @@ select {
     const activeId = active && active.id ? active.id : null;
     const selection = active instanceof HTMLInputElement && active.type === "text" ? [active.selectionStart, active.selectionEnd] : null;
     if (!current) {
-      root.innerHTML = renderLoading();
+      root.innerHTML = renderLoading(loading, connectError);
       restoreFocus(activeId, selection);
       return;
     }
-    root.innerHTML = view(current);
+    root.innerHTML = renderView(current, { pending, notice, pathDraft, pathDirty, now: Date.now() });
     restoreFocus(activeId, selection);
   }
   async function connect() {

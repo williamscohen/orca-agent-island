@@ -31,10 +31,11 @@ use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize};
 use raw_window_handle::{
     AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
 };
-use tao::event::Event;
+use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use wry::{WebView, WebViewBuilder};
 
+use crate::drag::{drag_origin, drag_should_finish};
 use crate::engine::Engine;
 use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
@@ -204,6 +205,15 @@ fn query_orca() -> (bool, bool) {
     aggregate_macos_orca(&apps, &windows, frontmost.as_ref(), self_pid)
 }
 
+#[derive(Clone, Copy)]
+struct MacDragState {
+    start_mouse: (f64, f64),
+    start_origin: (f64, f64),
+    current_origin: (f64, f64),
+    size: (f64, f64),
+    started_at: Instant,
+}
+
 struct MacApp {
     engine: Engine,
     panel: Retained<NSPanel>,
@@ -212,6 +222,7 @@ struct MacApp {
     mtm: MainThreadMarker,
     shown: bool,
     last_rect: Option<PixelRect>,
+    drag: Option<MacDragState>,
     _content: Retained<NSView>,
     _blocks: Vec<RcBlock<dyn Fn(NonNull<NSNotification>)>>,
     _tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -244,6 +255,11 @@ impl MacApp {
     }
 
     fn sync_window(&mut self, now: f64) {
+        if self.drag.is_some() {
+            // A cursor-tracked drag owns the panel position until it finishes;
+            // syncing layout here would snap the island back mid-drag.
+            return;
+        }
         let should_show = self.engine.state.should_show();
         if should_show {
             let (screens, primary_height) = collect_screens(self.mtm);
@@ -308,27 +324,55 @@ impl MacApp {
         }
     }
 
-    /// Manual window drag driven by global mouse state. `NSWindow`'s native
-    /// background drag needs the originating NSEvent, which is not available
-    /// through the async webview IPC bridge; polling is deterministic and
-    /// keeps the non-activating panel from taking focus.
-    fn perform_drag(&mut self) -> Vec<HelperMessage> {
-        let start_mouse = NSEvent::mouseLocation();
-        let start_frame = self.panel.frame();
-        let started = Instant::now();
-        loop {
-            let pressed = NSEvent::pressedMouseButtons();
-            if pressed & 1 == 0 || started.elapsed() > Duration::from_secs(30) {
-                break;
-            }
-            let mouse = NSEvent::mouseLocation();
-            let new_origin = NSPoint::new(
-                start_frame.origin.x + (mouse.x - start_mouse.x),
-                start_frame.origin.y + (mouse.y - start_mouse.y),
+    /// Starts a cursor-tracked drag without blocking the event loop. Mouse
+    /// state is polled from a ~16ms `ControlFlow::WaitUntil` timer so worker
+    /// messages, webview heartbeats and rebuild ticks keep flowing during a
+    /// long drag (matching the Windows backend).
+    fn start_drag(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
+        let mouse = NSEvent::mouseLocation();
+        let frame = self.panel.frame();
+        let start_origin = (frame.origin.x, frame.origin.y);
+        self.drag = Some(MacDragState {
+            start_mouse: (mouse.x, mouse.y),
+            start_origin,
+            current_origin: start_origin,
+            size: (frame.size.width, frame.size.height),
+            started_at: Instant::now(),
+        });
+    }
+
+    fn drag_tick(&mut self, now: f64) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let pressed = NSEvent::pressedMouseButtons() & 1 != 0;
+        let elapsed_ms = drag.started_at.elapsed().as_secs_f64() * 1000.0;
+        if drag_should_finish(elapsed_ms, pressed) {
+            self.finish_drag(now);
+            return;
+        }
+        let mouse = NSEvent::mouseLocation();
+        let origin = drag_origin(drag.start_origin, drag.start_mouse, (mouse.x, mouse.y));
+        if origin != drag.current_origin {
+            self.panel.setFrame_display(
+                NSRect::new(
+                    NSPoint::new(origin.0, origin.1),
+                    NSSize::new(drag.size.0, drag.size.1),
+                ),
+                true,
             );
-            let frame = NSRect::new(new_origin, start_frame.size);
-            self.panel.setFrame_display(frame, true);
-            thread::sleep(Duration::from_millis(8));
+            if let Some(state) = self.drag.as_mut() {
+                state.current_origin = origin;
+            }
+        }
+    }
+
+    fn finish_drag(&mut self, now: f64) {
+        if self.drag.take().is_none() {
+            return;
         }
         let (screens, primary_height) = collect_screens(self.mtm);
         let rect = self.points_rect(primary_height);
@@ -338,11 +382,12 @@ impl MacApp {
         self.engine.state.set_dock_edge(edge);
         self.engine.state.expanded = false;
         self.last_rect = None;
-        vec![HelperMessage::DockMoved {
+        emit_message(&HelperMessage::DockMoved {
             edge,
             x: Some(rect.x as f64),
             y: Some(rect.y as f64),
-        }]
+        });
+        self.sync_window(now);
     }
 
     fn handle_event(&mut self, event: UserEvent, now: f64, host: &PanelHost) {
@@ -360,8 +405,7 @@ impl MacApp {
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
                 if fx.drag_start {
-                    let messages = self.perform_drag();
-                    emit_all(&messages);
+                    self.start_drag();
                 }
                 self.sync_window(now);
             }
@@ -547,6 +591,7 @@ pub fn run() -> ! {
         mtm,
         shown: false,
         last_rect: None,
+        drag: None,
         _content: content,
         _blocks: blocks,
         _tokens: tokens,
@@ -567,10 +612,21 @@ pub fn run() -> ! {
     }
 
     event_loop.run(move |event, _elwt, control_flow| {
-        *control_flow = ControlFlow::Wait;
-        if let Event::UserEvent(user_event) = event {
-            let now = now_ms();
-            app.handle_event(user_event, now, &host);
+        match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                let now = now_ms();
+                app.drag_tick(now);
+            }
+            Event::UserEvent(user_event) => {
+                let now = now_ms();
+                app.handle_event(user_event, now, &host);
+            }
+            _ => {}
         }
+        *control_flow = if app.drag.is_some() {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
+        } else {
+            ControlFlow::Wait
+        };
     });
 }

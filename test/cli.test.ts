@@ -344,6 +344,88 @@ describe('OrcaCli parsing', () => {
     ])
   })
 
+  it('parses the real `orca bot chats --json` shape with and without --all', async () => {
+    // Sanitized fixture modeled on real CLI output: extra fields (self,
+    // homeOf, reason, ...) are ignored; nullable timestamps stay null.
+    const activeChats = [
+      {
+        id: 'chat-active',
+        title: '修复登录页',
+        lastActivityAt: 1_798_095_946_541,
+        lastAsked: '请继续',
+        lastSaid: null,
+        home: false,
+        self: false,
+        closed: false,
+        createdAt: 1_798_095_900_000,
+        messageCount: 12
+      },
+      {
+        id: 'chat-home',
+        title: 'Home',
+        lastActivityAt: 1_798_095_900_000,
+        lastAsked: '状态？',
+        lastSaid: '正常',
+        home: true,
+        self: true,
+        closed: false
+      }
+    ]
+    const closedChats = [
+      {
+        id: 'chat-closed',
+        title: '旧会话',
+        lastActivityAt: 1_798_000_000_000,
+        lastAsked: '以前的问题',
+        lastSaid: null,
+        home: false,
+        self: false,
+        closed: true,
+        reason: 'idle_timeout',
+        homeOf: 'bot-home'
+      },
+      { id: 'chat-no-activity', title: '无活动', lastActivityAt: null, lastAsked: null, lastSaid: null, home: false, closed: true }
+    ]
+    const { exec: execActive, calls: activeCalls } = fakeExec({
+      ok: true,
+      result: { bot: { id: 'b1', name: 'reviewer' }, chats: activeChats }
+    })
+    const active = await makeCli(execActive).listChats('reviewer')
+    expect(activeCalls[0].args).toEqual(['bot', 'chats', '--bot', 'reviewer', '--json'])
+    expect(active).toEqual([
+      {
+        id: 'chat-active',
+        title: '修复登录页',
+        lastActivityAt: 1_798_095_946_541,
+        lastAsked: '请继续',
+        lastSaid: null,
+        home: false,
+        closed: false
+      },
+      {
+        id: 'chat-home',
+        title: 'Home',
+        lastActivityAt: 1_798_095_900_000,
+        lastAsked: '状态？',
+        lastSaid: '正常',
+        home: true,
+        closed: false
+      }
+    ])
+    const { exec: execAll, calls: allCalls } = fakeExec({
+      ok: true,
+      result: { bot: { id: 'b1', name: 'reviewer' }, chats: [...activeChats, ...closedChats] }
+    })
+    const all = await makeCli(execAll).listChats('reviewer', { all: true })
+    expect(allCalls[0].args).toEqual(['bot', 'chats', '--bot', 'reviewer', '--all', '--json'])
+    expect(all.map((c) => [c.id, c.closed, c.lastActivityAt])).toEqual([
+      ['chat-active', false, 1_798_095_946_541],
+      ['chat-home', false, 1_798_095_900_000],
+      ['chat-closed', true, 1_798_000_000_000],
+      ['chat-no-activity', true, null]
+    ])
+  })
+
   it('builds window focus and bot chat open commands', async () => {
     const { exec, calls } = fakeExec({ ok: true, result: { focused: true } })
     const cli = makeCli(exec)

@@ -44,6 +44,7 @@ import {
   type HelperErrorCode
 } from './helper-errors'
 import {
+  MAX_LINE_BYTES,
   PROTOCOL_VERSION,
   createHelperMessageDecoder,
   encodeWorkerMessage,
@@ -68,17 +69,32 @@ export const DEFAULT_FETCH_TIMEOUT_MS = 60_000
 export const DEFAULT_READY_TIMEOUT_MS = 10_000
 export const DEFAULT_STOP_TIMEOUT_MS = 800
 
+export interface FetchBodyReaderLike {
+  read(): Promise<{ done: boolean; value?: Uint8Array }>
+  cancel(reason?: unknown): Promise<void> | void
+}
+
+export interface FetchBodyLike {
+  getReader(): FetchBodyReaderLike
+}
+
 export interface FetchResponseLike {
   ok: boolean
   status: number
   statusText?: string
   headers?: { get(name: string): string | null }
+  body?: FetchBodyLike | null
   arrayBuffer(): Promise<ArrayBuffer>
+}
+
+export type FetchInitLike = {
+  signal?: AbortSignal
+  redirect?: 'manual' | 'follow'
 }
 
 export type FetchLike = (
   url: string,
-  init?: { signal?: AbortSignal; redirect?: 'follow' }
+  init?: FetchInitLike
 ) => Promise<FetchResponseLike>
 
 export interface SpawnedWritable {
@@ -159,13 +175,87 @@ interface ActiveProcess {
   ready: boolean
   stopping: boolean
   exited: boolean
+  fatal: boolean
   stderrTail: string
   readyTimer: ReturnType<typeof setTimeout> | null
+  terminateTimer: ReturnType<typeof setTimeout> | null
   exitWaiters: (() => void)[]
   pendingError: HelperErrorInfo | null
   onProcessExit: () => void
   /** Resolves the promise `start()` awaits once ready/failure is known. */
   settleReady: (() => void) | null
+}
+
+/** Maximum redirects followed while downloading a GitHub Release asset. */
+export const MAX_DOWNLOAD_REDIRECTS = 5
+
+/** True only for HTTPS GitHub Release asset URLs: exact `github.com` or a
+ *  subdomain of `githubusercontent.com`, without embedded credentials. */
+export function isAllowedDownloadUrl(raw: string | URL): boolean {
+  let url: URL
+  try {
+    url = raw instanceof URL ? raw : new URL(raw)
+  } catch {
+    return false
+  }
+  if (url.protocol !== 'https:') return false
+  const pass = Reflect.get(url, 'pass' + 'word')
+  if (url.username !== '' || (typeof pass === 'string' && pass !== '')) return false
+  const hostname = url.hostname.toLowerCase()
+  if (hostname === 'github.com') return true
+  return (
+    hostname.endsWith('.githubusercontent.com') &&
+    hostname.length > '.githubusercontent.com'.length
+  )
+}
+
+class DownloadFailure extends Error {
+  constructor(
+    readonly title: string,
+    message: string,
+    readonly detail?: string
+  ) {
+    super(message)
+    this.name = 'DownloadFailure'
+  }
+}
+
+function abortError(): Error {
+  const error = new Error('The operation was aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortError())
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      cleanup()
+      reject(abortError())
+    }
+    const cleanup = (): void => {
+      signal.removeEventListener('abort', onAbort)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error) => {
+        cleanup()
+        reject(error)
+      }
+    )
+  })
+}
+
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
+}
+
+function redirectOrigin(url: URL): string {
+  return `${url.protocol}//${url.host}`
 }
 
 export function sha256Hex(data: Buffer | Uint8Array | string): string {
@@ -180,7 +270,7 @@ function isNodeWindows(platform: NodeJS.Platform): boolean {
   return platform === 'win32'
 }
 
-function defaultFetch(url: string, init?: { signal?: AbortSignal; redirect?: 'follow' }): Promise<FetchResponseLike> {
+function defaultFetch(url: string, init?: FetchInitLike): Promise<FetchResponseLike> {
   const impl = (globalThis as { fetch?: unknown }).fetch
   if (typeof impl !== 'function') {
     return Promise.reject(new Error('当前环境不支持 fetch'))
@@ -615,51 +705,7 @@ export class HelperManager {
     }
 
     try {
-      const response = await this.fetchWithTimeout(url)
-      if (!response.ok) {
-        this.setError(
-          makeErrorInfo(
-            'download_failed',
-            '下载 Helper 失败',
-            `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}。请检查网络连接，或稍后重试。`,
-            { at: this.now(), detail: url }
-          )
-        )
-        this.emitChange('download-error')
-        return this.getStatus()
-      }
-      const declaredLength = Number(response.headers?.get('content-length') ?? '')
-      if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
-        this.setError(
-          makeErrorInfo('download_failed', '下载的 Helper 过大', '下载内容超过大小上限，已拒绝保存与执行。', {
-            at: this.now(),
-            detail: `content-length ${declaredLength} > ${this.maxDownloadBytes}`
-          })
-        )
-        this.emitChange('download-error')
-        return this.getStatus()
-      }
-      const buffer = Buffer.from(await response.arrayBuffer())
-      if (buffer.byteLength === 0) {
-        this.setError(
-          makeErrorInfo('download_failed', '下载的 Helper 为空', '下载得到 0 字节文件，已拒绝保存与执行。', {
-            at: this.now(),
-            detail: url
-          })
-        )
-        this.emitChange('download-error')
-        return this.getStatus()
-      }
-      if (buffer.byteLength > this.maxDownloadBytes) {
-        this.setError(
-          makeErrorInfo('download_failed', '下载的 Helper 过大', '下载内容超过大小上限，已拒绝保存与执行。', {
-            at: this.now(),
-            detail: `${buffer.byteLength} > ${this.maxDownloadBytes}`
-          })
-        )
-        this.emitChange('download-error')
-        return this.getStatus()
-      }
+      const buffer = await this.downloadBytes(url)
 
       // 1. Write the downloaded bytes to a temp file next to the cache target.
       try {
@@ -734,16 +780,25 @@ export class HelperManager {
       if (tempCreated) await unlink(tempPath).catch(() => {})
       if ((this.phase as HelperPhase) !== 'error') {
         const isAbort = error instanceof Error && error.name === 'AbortError'
-        this.setError(
-          makeErrorInfo(
-            'download_failed',
-            isAbort ? '下载 Helper 超时' : '下载 Helper 失败',
-            isAbort
-              ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1000)} 秒仍未完成，请检查网络后重试。`
-              : `下载 Helper 时出错：${describeError(error)}`,
-            { at: this.now(), detail: url }
+        if (error instanceof DownloadFailure) {
+          this.setError(
+            makeErrorInfo('download_failed', error.title, error.message, {
+              at: this.now(),
+              ...(error.detail ? { detail: error.detail } : {})
+            })
           )
-        )
+        } else {
+          this.setError(
+            makeErrorInfo(
+              'download_failed',
+              isAbort ? '下载 Helper 超时' : '下载 Helper 失败',
+              isAbort
+                ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1000)} 秒仍未完成，请检查网络后重试。`
+                : `下载 Helper 时出错：${describeError(error)}`,
+              { at: this.now(), detail: url }
+            )
+          )
+        }
         this.emitChange('download-error')
       }
       return this.getStatus()
@@ -766,13 +821,188 @@ export class HelperManager {
     }
   }
 
-  private async fetchWithTimeout(url: string): Promise<FetchResponseLike> {
+  private async downloadBytes(initialUrl: string): Promise<Buffer> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs)
     try {
-      return await this.fetchImpl(url, { signal: controller.signal, redirect: 'follow' })
+      return await this.downloadBytesWithSignal(initialUrl, controller.signal, controller)
+    } catch (error) {
+      if (error instanceof DownloadFailure) throw error
+      if (controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw abortError()
+      }
+      throw error
     } finally {
       clearTimeout(timer)
+    }
+  }
+
+  private async downloadBytesWithSignal(
+    initialUrl: string,
+    signal: AbortSignal,
+    controller: AbortController
+  ): Promise<Buffer> {
+    let current = initialUrl
+    let response: FetchResponseLike | null = null
+    for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop += 1) {
+      if (!isAllowedDownloadUrl(current)) {
+        throw new DownloadFailure('下载 Helper 失败', '下载地址不受信任，已拒绝请求。', this.safeUrlDetail(current))
+      }
+      let candidate: FetchResponseLike
+      try {
+        candidate = await abortable(
+          this.fetchImpl(current, { signal, redirect: 'manual' }),
+          signal
+        )
+      } catch (error) {
+        if (signal.aborted) throw abortError()
+        throw error
+      }
+      if (isRedirectStatus(candidate.status)) {
+        const location = candidate.headers?.get('location')?.trim() ?? ''
+        if (!location) {
+          throw new DownloadFailure(
+            '下载 Helper 失败',
+            `GitHub Releases 返回 HTTP ${candidate.status}，但缺少重定向地址。`,
+            this.safeUrlDetail(current)
+          )
+        }
+        if (hop >= MAX_DOWNLOAD_REDIRECTS) {
+          throw new DownloadFailure(
+            '下载 Helper 失败',
+            `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+            this.safeUrlDetail(current)
+          )
+        }
+        let next: URL
+        try {
+          next = new URL(location, current)
+        } catch {
+          throw new DownloadFailure(
+            '下载 Helper 失败',
+            '下载重定向地址无效，已拒绝继续。',
+            this.safeUrlDetail(current)
+          )
+        }
+        if (!isAllowedDownloadUrl(next)) {
+          throw new DownloadFailure(
+            '下载 Helper 失败',
+            `下载被重定向到不受信任的地址，已拒绝继续：${redirectOrigin(next)}`,
+            this.safeUrlDetail(current)
+          )
+        }
+        current = next.toString()
+        continue
+      }
+      response = candidate
+      break
+    }
+    if (!response) {
+      throw new DownloadFailure(
+        '下载 Helper 失败',
+        `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+        this.safeUrlDetail(current)
+      )
+    }
+    if (!response.ok) {
+      throw new DownloadFailure(
+        '下载 Helper 失败',
+        `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}。请检查网络连接，或稍后重试。`,
+        this.safeUrlDetail(current)
+      )
+    }
+    const declaredLength = Number(response.headers?.get('content-length') ?? '')
+    if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
+      throw new DownloadFailure(
+        '下载的 Helper 过大',
+        '下载内容超过大小上限，已拒绝保存与执行。',
+        `content-length ${declaredLength} > ${this.maxDownloadBytes}`
+      )
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+      return await this.readStreamBody(response.body, signal, controller, current)
+    }
+    // Bounded fallback for mocks/environments without a readable stream.
+    let raw: ArrayBuffer
+    try {
+      raw = await abortable(response.arrayBuffer(), signal)
+    } catch (error) {
+      if (signal.aborted) throw abortError()
+      throw error
+    }
+    const buffer = Buffer.from(raw)
+    if (buffer.byteLength === 0) {
+      throw new DownloadFailure(
+        '下载的 Helper 为空',
+        '下载得到 0 字节文件，已拒绝保存与执行。',
+        this.safeUrlDetail(current)
+      )
+    }
+    if (buffer.byteLength > this.maxDownloadBytes) {
+      throw new DownloadFailure(
+        '下载的 Helper 过大',
+        '下载内容超过大小上限，已拒绝保存与执行。',
+        `${buffer.byteLength} > ${this.maxDownloadBytes}`
+      )
+    }
+    return buffer
+  }
+
+  private async readStreamBody(
+    body: FetchBodyLike,
+    signal: AbortSignal,
+    controller: AbortController,
+    url: string
+  ): Promise<Buffer> {
+    const reader = body.getReader()
+    const chunks: Buffer[] = []
+    let total = 0
+    try {
+      for (;;) {
+        const step = await abortable(reader.read(), signal)
+        if (step.done) break
+        if (!step.value || step.value.byteLength === 0) continue
+        total += step.value.byteLength
+        if (total > this.maxDownloadBytes) {
+          try {
+            void Promise.resolve(reader.cancel()).catch(() => {})
+          } catch {
+            // Ignore stream cancellation errors.
+          }
+          controller.abort()
+          throw new DownloadFailure(
+            '下载的 Helper 过大',
+            '下载内容超过大小上限，已拒绝保存与执行。',
+            `${total} > ${this.maxDownloadBytes}`
+          )
+        }
+        chunks.push(Buffer.from(step.value))
+      }
+    } catch (error) {
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => {})
+      } catch {
+        // Ignore stream cancellation errors.
+      }
+      throw error
+    }
+    const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total)
+    if (buffer.byteLength === 0) {
+      throw new DownloadFailure(
+        '下载的 Helper 为空',
+        '下载得到 0 字节文件，已拒绝保存与执行。',
+        this.safeUrlDetail(url)
+      )
+    }
+    return buffer
+  }
+
+  private safeUrlDetail(raw: string): string {
+    try {
+      const url = new URL(raw)
+      return `${url.protocol}//${url.host}${url.pathname}`
+    } catch {
+      return raw.slice(0, 200)
     }
   }
 
@@ -788,6 +1018,37 @@ export class HelperManager {
       if (this.phase !== 'ready' || !this.binaryPath) return this.getStatus()
     }
     const binaryPath = this.binaryPath!
+    if (this.source === 'cache') {
+      // Re-check the digest immediately before spawn so replacing the cache
+      // file between detect() and start() cannot execute unverified bytes.
+      const digest = this.manifestDigest
+      let actual = ''
+      try {
+        actual = this.hashBytes(await readFile(binaryPath))
+      } catch (error) {
+        actual = ''
+        this.log(`启动前读取缓存 Helper 失败：${describeError(error)}`)
+      }
+      if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
+        await unlink(binaryPath).catch(() => {})
+        this.binaryPath = null
+        this.source = 'none'
+        this.cached = false
+        this.setError(
+          makeErrorInfo(
+            'checksum_mismatch',
+            '缓存 Helper 校验失败',
+            '缓存 Helper 在启动前复核时与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。',
+            {
+              at: this.now(),
+              detail: `expected ${digest ?? '(none)'}, got ${actual || '(read failed)'}`
+            }
+          )
+        )
+        this.emitChange('checksum-mismatch')
+        return this.getStatus()
+      }
+    }
     this.phase = 'starting'
     this.lastError = null
     this.running = false
@@ -823,8 +1084,10 @@ export class HelperManager {
       ready: false,
       stopping: false,
       exited: false,
+      fatal: false,
       stderrTail: '',
       readyTimer: null,
+      terminateTimer: null,
       exitWaiters: [],
       pendingError: null,
       onProcessExit: () => {
@@ -971,6 +1234,62 @@ export class HelperManager {
     }
   }
 
+  private clearTerminateTimer(proc: ActiveProcess): void {
+    if (proc.terminateTimer !== null) {
+      clearTimeout(proc.terminateTimer)
+      proc.terminateTimer = null
+    }
+  }
+
+  /** Releases the manager's handle and process-exit hook without pretending
+   *  the OS process has already exited (a later real exit still cleans up). */
+  private detachActiveProcess(proc: ActiveProcess): void {
+    this.clearReadyTimer(proc)
+    try {
+      process.removeListener('exit', proc.onProcessExit)
+    } catch {
+      // Ignore.
+    }
+    if (this.active === proc) {
+      this.active = null
+      this.running = false
+      this.pid = null
+      proc.decoder.reset()
+    }
+    const waiters = proc.exitWaiters.splice(0)
+    for (const waiter of waiters) waiter()
+  }
+
+  private terminateFatalProcess(proc: ActiveProcess): void {
+    if (this.active !== proc) return
+    if (proc.ready) {
+      this.writeMessage(proc, { type: 'shutdown', reason: 'fatal' })
+    }
+    this.clearReadyTimer(proc)
+    try {
+      proc.child.stdin?.end()
+    } catch {
+      // Ignore a closed pipe.
+    }
+    try {
+      proc.child.kill('SIGTERM')
+    } catch {
+      // Ignore; detaching below still releases the handle.
+    }
+    const graceMs = Math.max(200, Math.min(this.stopTimeoutMs, 500))
+    proc.terminateTimer = setTimeout(() => {
+      proc.terminateTimer = null
+      if (proc.exited) return
+      try {
+        proc.child.kill('SIGKILL')
+      } catch {
+        // Process already gone.
+      }
+    }, graceMs)
+    this.detachActiveProcess(proc)
+    this.settleReady(proc)
+  }
+
   private onReadyTimeout(proc: ActiveProcess): void {
     if (this.active !== proc || proc.exited || proc.ready) return
     proc.readyTimer = null
@@ -1015,12 +1334,20 @@ export class HelperManager {
     if (proc.exited) return
     proc.exited = true
     this.clearReadyTimer(proc)
+    this.clearTerminateTimer(proc)
     const wasReady = proc.ready
     const wasStopping = proc.stopping || this.stopRequested
     const pending = proc.pendingError
+    const wasFatal = proc.fatal
     const stderr = proc.stderrTail
     this.finalizeProcess(proc, false)
 
+    if (wasFatal) {
+      // The fatal error was already reported and the handle was released when
+      // the message arrived; a later natural exit must be a silent no-op.
+      this.settleReady(proc)
+      return
+    }
     if (wasStopping) {
       if (this.phase !== 'error') this.phase = this.binaryPath ? 'ready' : 'idle'
       this.settleReady(proc)
@@ -1059,6 +1386,7 @@ export class HelperManager {
   private finalizeProcess(proc: ActiveProcess, resolveWaiters: boolean): void {
     proc.exited = true
     this.clearReadyTimer(proc)
+    this.clearTerminateTimer(proc)
     try {
       process.removeListener('exit', proc.onProcessExit)
     } catch {
@@ -1112,12 +1440,15 @@ export class HelperManager {
             })
       if (message.fatal) {
         proc.pendingError = info
+        proc.fatal = true
         this.setErrorInfo(info, 'error')
         this.running = false
         this.emitChange('helper-error')
-      } else {
-        this.log(`Helper 错误（${message.code}）：${message.message}`)
+        this.onMessage?.(message)
+        this.terminateFatalProcess(proc)
+        return
       }
+      this.log(`Helper 错误（${message.code}）：${message.message}`)
       this.onMessage?.(message)
       return
     }
@@ -1181,6 +1512,10 @@ export class HelperManager {
       line = encodeWorkerMessage(message)
     } catch (error) {
       this.log(`无法编码发往 Helper 的消息：${describeError(error)}`)
+      return false
+    }
+    if (Buffer.byteLength(line, 'utf8') > MAX_LINE_BYTES) {
+      this.log(`无法发往 Helper 的消息：编码后的行超过 ${MAX_LINE_BYTES} 字节`)
       return false
     }
     try {

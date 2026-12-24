@@ -2,6 +2,8 @@
 // NDJSON lifecycle smoke test for the native helper.
 //
 // Usage: node scripts/helper-smoke.mjs [path-to-helper-binary]
+// The binary may also be supplied via HELPER_BIN (used by CI after a
+// `cargo build --target ...`); positional arguments win over the env var.
 // Default binary: helper/target/release/orca-agent-island-helper[.exe]
 //
 // The helper is spawned with stdio pipes only (shell:false) and receives
@@ -17,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const exeName = process.platform === 'win32' ? 'orca-agent-island-helper.exe' : 'orca-agent-island-helper';
-const binary = resolve(process.argv[2] || join(root, 'helper', 'target', 'release', exeName));
+const binaryArg = (process.argv[2] || process.env.HELPER_BIN || '').trim();
+const binary = resolve(binaryArg || join(root, 'helper', 'target', 'release', exeName));
 const expectedPlatform =
   process.platform === 'win32'
     ? 'win32-x64'

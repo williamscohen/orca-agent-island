@@ -20,6 +20,34 @@ pub fn drag_threshold_exceeded(dx: f64, dy: f64, threshold_px: f64) -> bool {
     dx * dx + dy * dy >= threshold_px * threshold_px
 }
 
+/// True when a nonblocking drag should end because the pointer was released or
+/// the safety timeout elapsed. The event loop polls this instead of sleeping.
+pub fn drag_should_finish(elapsed_ms: f64, pointer_down: bool) -> bool {
+    !pointer_down || !elapsed_ms.is_finite() || elapsed_ms > DRAG_TIMEOUT_MS as f64
+}
+
+/// New free-floating origin (macOS points / NSWindow coordinates) from the
+/// cursor delta since the press. Size is preserved by the caller.
+pub fn drag_origin(
+    start_origin: (f64, f64),
+    start_cursor: (f64, f64),
+    current_cursor: (f64, f64),
+) -> (f64, f64) {
+    let dx = current_cursor.0 - start_cursor.0;
+    let dy = current_cursor.1 - start_cursor.1;
+    let x = if dx.is_finite() {
+        start_origin.0 + dx
+    } else {
+        start_origin.0
+    };
+    let y = if dy.is_finite() {
+        start_origin.1 + dy
+    } else {
+        start_origin.1
+    };
+    (x, y)
+}
+
 /// New window rectangle while dragging: preserve the starting size and add the
 /// cursor delta (physical pixels on Windows) to the starting origin.
 pub fn drag_window_rect(
@@ -95,6 +123,34 @@ mod tests {
         assert_eq!((moved.width, moved.height), (72, 76));
         // No movement leaves the rectangle untouched.
         assert_eq!(drag_window_rect(start, (10, 20), (10, 20)), start);
+    }
+
+    #[test]
+    fn nonblocking_drag_finishes_on_release_or_timeout() {
+        assert!(!drag_should_finish(0.0, true));
+        assert!(!drag_should_finish(DRAG_TIMEOUT_MS as f64, true));
+        assert!(drag_should_finish(DRAG_TIMEOUT_MS as f64 + 0.001, true));
+        assert!(drag_should_finish(10.0, false));
+        assert!(drag_should_finish(f64::NAN, true));
+        assert!(drag_should_finish(f64::INFINITY, true));
+        // Well beyond the webview heartbeat timeout, a held drag stays active.
+        assert!(!drag_should_finish(8_500.0, true));
+    }
+
+    #[test]
+    fn drag_origin_tracks_fractional_pointer_delta() {
+        assert_eq!(
+            drag_origin((1800.0, 400.0), (100.0, 200.0), (50.5, 100.25)),
+            (1750.5, 300.25)
+        );
+        assert_eq!(
+            drag_origin((-50.0, -20.0), (0.0, 0.0), (10.0, 5.0)),
+            (-40.0, -15.0)
+        );
+        assert_eq!(
+            drag_origin((1.0, 2.0), (0.0, 0.0), (f64::NAN, 5.0)),
+            (1.0, 7.0)
+        );
     }
 
     #[test]

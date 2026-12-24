@@ -158,17 +158,35 @@ describe('computeBotPollDelay', () => {
 
 describe('isActiveBotChat', () => {
   const windowMs = 5 * 60_000
-  it('accepts unclosed chats with pending lastAsked and no reply yet', () => {
+  it('accepts fresh unclosed chats with pending lastAsked and no reply yet', () => {
     expect(isActiveBotChat(chat('c1', { lastSaid: null }), T0, windowMs)).toBe(true)
     expect(isActiveBotChat(chat('c1', { lastSaid: '' }), T0, windowMs)).toBe(true)
     expect(isActiveBotChat(chat('c1', { lastSaid: '   ' }), T0, windowMs)).toBe(true)
-    // Activity age no longer decides: a pending request stays working.
-    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 - 3_600_000 }), T0, windowMs)).toBe(true)
-    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: null }), T0, windowMs)).toBe(true)
+    // Fresh activity inside the window, including the exact boundary.
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 - windowMs }), T0, windowMs)).toBe(true)
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 + 5_000 }), T0, windowMs)).toBe(true)
   })
 
-  it('includes Home chats when they are genuinely running', () => {
+  it('rejects silent NO_REPLY chats whose lastActivityAt is stale or missing', () => {
+    // A silent NO_REPLY turn is a completed turn; once outside the freshness
+    // window it must no longer spin green just because lastSaid is null.
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 - windowMs - 1 }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 - 3_600_000 }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: null }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: 0 }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: Number.NaN }), T0, windowMs)).toBe(false)
+    // Far-future timestamps are not treated as fresh activity either.
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 + 10 * 60_000 }), T0, windowMs)).toBe(false)
+  })
+
+  it('includes fresh Home chats when they are genuinely running', () => {
     expect(isActiveBotChat(chat('home', { home: true, lastAsked: '继续处理', lastSaid: null }), T0, windowMs)).toBe(true)
+    expect(
+      isActiveBotChat(chat('home', { home: true, lastAsked: '继续处理', lastSaid: null, lastActivityAt: T0 - 30_000 }), T0, windowMs)
+    ).toBe(true)
+    expect(
+      isActiveBotChat(chat('home', { home: true, lastAsked: '继续处理', lastSaid: null, lastActivityAt: T0 - 600_000 }), T0, windowMs)
+    ).toBe(false)
   })
 
   it('rejects completed, closed or unasked chats', () => {
@@ -257,6 +275,30 @@ describe('BotTracker polling', () => {
     expect(changes).toContain('initial-poll')
     // The first poll never notifies.
     expect(notified).toHaveLength(0)
+  })
+
+  it('passes the injected clock and window through polling for silent NO_REPLY chats', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('reviewer')]
+    cli.chats = {
+      reviewer: [
+        chat('fresh', { title: '窗口内', lastAsked: '在吗', lastSaid: null, lastActivityAt: T0 - 60_000 }),
+        chat('expired', { title: '窗口外', lastAsked: '在吗', lastSaid: null, lastActivityAt: T0 - 360_000 }),
+        chat('fresh-home', { home: true, title: 'Home', lastAsked: '继续', lastSaid: null, lastActivityAt: T0 - 1_000 }),
+        chat('expired-home', { home: true, title: 'Home 旧', lastAsked: '继续', lastSaid: null, lastActivityAt: T0 - 360_000 })
+      ]
+    }
+    const { tracker, nowRef } = makeTracker(cli, { activeChatWindowMs: 5 * 60_000 })
+    await tracker.pollNow()
+    expect(tracker.getEntries().map((i) => i.id)).toEqual([
+      'bot:chat:reviewer:fresh',
+      'bot:chat:reviewer:fresh-home'
+    ])
+
+    // Moving the injected clock forward expires even previously fresh chats.
+    nowRef.value = T0 + 5 * 60_000 + 1_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
   })
 
   it('notifies once for newly seen or changed Needs you items only after the first poll', async () => {

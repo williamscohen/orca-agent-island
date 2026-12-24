@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
-use crate::drag::{drag_window_rect, DRAG_TIMEOUT_MS};
+use crate::drag::{drag_should_finish, drag_window_rect};
 use crate::engine::{Effects, Engine};
 use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
 use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
@@ -491,8 +491,8 @@ impl WinApp {
         let Some(drag) = self.drag else {
             return;
         };
-        let timed_out = drag.started_at.elapsed() > Duration::from_millis(DRAG_TIMEOUT_MS);
-        if timed_out || !left_button_down() {
+        let elapsed_ms = drag.started_at.elapsed().as_secs_f64() * 1000.0;
+        if drag_should_finish(elapsed_ms, left_button_down()) {
             self.finish_drag(now);
             return;
         }

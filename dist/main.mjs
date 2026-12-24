@@ -416,6 +416,214 @@ function clipText(value, max) {
   if (code >= 55296 && code <= 56319) end -= 1;
   return `${normalized.slice(0, Math.max(0, end))}…`;
 }
+function jsonByteLength(value) {
+  return Buffer.byteLength(JSON.stringify(value), "utf8");
+}
+function clipRawText(value, max) {
+  if (typeof value !== "string" || max <= 0) return "";
+  if (value.length <= max) return value;
+  let end = max - 1;
+  const code = value.charCodeAt(end - 1);
+  if (code >= 55296 && code <= 56319) end -= 1;
+  return `${value.slice(0, Math.max(0, end))}…`;
+}
+function finiteOr(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+function sanitizeSnapshotTarget(target) {
+  if (!target || typeof target !== "object") return void 0;
+  if (target.type === "terminal") {
+    const terminalId = clipRawText(target.terminalId ?? "", 512);
+    if (!terminalId.trim()) return void 0;
+    const workspaceId = target.workspaceId === void 0 ? void 0 : clipRawText(target.workspaceId, 512);
+    if (workspaceId !== void 0) {
+      return workspaceId.trim() ? { type: "terminal", terminalId, workspaceId } : { type: "terminal", terminalId };
+    }
+    return { type: "terminal", terminalId };
+  }
+  if (target.type === "workspace") {
+    const workspaceId = clipRawText(target.workspaceId ?? "", 512);
+    return workspaceId.trim() ? { type: "workspace", workspaceId } : void 0;
+  }
+  if (target.type === "bot_chat") {
+    const bot = clipRawText(target.bot ?? "", 256);
+    const chatId = clipRawText(target.chatId ?? "", 512);
+    return bot.trim() && chatId.trim() ? { type: "bot_chat", bot, chatId } : void 0;
+  }
+  return void 0;
+}
+function sanitizeSnapshotItem(item) {
+  if (!item || typeof item !== "object") return null;
+  const kind = item.kind === "agent" || item.kind === "bot" ? item.kind : null;
+  const source = item.source === "terminal" || item.source === "bot_item" || item.source === "bot_chat" ? item.source : null;
+  if (!kind || !source || !isAgentState(item.state)) return null;
+  const id = clipRawText(item.id, 512);
+  if (!id.trim()) return null;
+  const out = {
+    id,
+    kind,
+    source,
+    state: item.state,
+    unread: item.unread === true,
+    title: clipRawText(item.title, 2e3),
+    startedAt: finiteOr(item.startedAt, 0),
+    updatedAt: finiteOr(item.updatedAt, 0),
+    elapsedMs: finiteOr(item.elapsedMs, 0)
+  };
+  const optionalText = (key, max) => {
+    const value = item[key];
+    if (value !== void 0) out[key] = clipRawText(value, max);
+  };
+  optionalText("subtitle", 2e3);
+  optionalText("agent", 256);
+  optionalText("workspaceId", 512);
+  optionalText("workspaceName", 512);
+  optionalText("terminalId", 512);
+  optionalText("sessionId", 512);
+  optionalText("question", 4e3);
+  optionalText("botName", 256);
+  for (const key of ["tokens", "messageCount", "finishedAt", "itemNumber"]) {
+    const value = item[key];
+    if (value !== void 0 && typeof value === "number" && Number.isFinite(value)) out[key] = value;
+  }
+  const target = sanitizeSnapshotTarget(item.target);
+  if (target) out.target = target;
+  return out;
+}
+function sanitizeSnapshotCounts(counts) {
+  const source = counts ?? {};
+  const read = (key) => {
+    const value = source[key];
+    return isNonNegativeInt(value) ? value : 0;
+  };
+  return {
+    working: read("working"),
+    blocked: read("blocked"),
+    waiting: read("waiting"),
+    done: read("done"),
+    failed: read("failed"),
+    unreadDone: read("unreadDone"),
+    needsYou: read("needsYou"),
+    total: read("total")
+  };
+}
+var TRIMMABLE_ITEM_FIELDS = ["question", "subtitle", "title"];
+function fitItemToJsonBudget(item, budgetBytes) {
+  if (jsonByteLength(item) <= budgetBytes) return item;
+  let candidate = { ...item };
+  for (const field of TRIMMABLE_ITEM_FIELDS) {
+    if (jsonByteLength(candidate) <= budgetBytes) return candidate;
+    const value = candidate[field];
+    if (typeof value !== "string") continue;
+    if (field === "title") {
+      const emptyTrial = { ...candidate, title: "" };
+      if (jsonByteLength(emptyTrial) > budgetBytes) return null;
+    } else {
+      const without = { ...candidate };
+      delete without[field];
+      if (jsonByteLength(without) > budgetBytes) {
+        delete candidate[field];
+        continue;
+      }
+    }
+    const codePoints = Array.from(value);
+    let lo = 0;
+    let hi = codePoints.length;
+    let best = field === "title" ? 0 : -1;
+    while (lo <= hi) {
+      const mid = lo + hi >> 1;
+      const probe = { ...candidate };
+      probe[field] = codePoints.slice(0, mid).join("");
+      if (jsonByteLength(probe) <= budgetBytes) {
+        best = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (field === "title") {
+      candidate = { ...candidate, title: codePoints.slice(0, Math.max(0, best)).join("") };
+    } else if (best <= 0) {
+      delete candidate[field];
+    } else {
+      candidate = {
+        ...candidate,
+        [field]: codePoints.slice(0, best).join("")
+      };
+    }
+  }
+  return jsonByteLength(candidate) <= budgetBytes ? candidate : null;
+}
+function fitSnapshotMessage(snapshot, options = {}) {
+  const maxLineBytes = typeof options.maxLineBytes === "number" && Number.isFinite(options.maxLineBytes) ? Math.max(0, Math.floor(options.maxLineBytes)) : MAX_LINE_BYTES;
+  const maxItems = typeof options.maxItems === "number" && Number.isFinite(options.maxItems) ? Math.min(MAX_SNAPSHOT_ITEMS, Math.max(0, Math.floor(options.maxItems))) : MAX_SNAPSHOT_ITEMS;
+  const jsonBudget = Math.max(0, maxLineBytes - 1);
+  const seq = isNonNegativeInt(snapshot.seq) ? snapshot.seq : 0;
+  const generatedAt = finiteOr(snapshot.generatedAt, 0);
+  const counts = sanitizeSnapshotCounts(snapshot.counts);
+  const base = {
+    type: "snapshot",
+    seq,
+    generatedAt,
+    counts,
+    items: []
+  };
+  const baseBytes = jsonByteLength(base);
+  if (baseBytes > jsonBudget) {
+    const empty = {
+      type: "snapshot",
+      seq,
+      generatedAt,
+      counts: sanitizeSnapshotCounts({}),
+      items: []
+    };
+    return validateBoundedSnapshot(empty, jsonBudget) ?? empty;
+  }
+  const fitted = [];
+  let usedBytes = baseBytes;
+  const rawItems = Array.isArray(snapshot.items) ? snapshot.items : [];
+  for (const rawItem of rawItems.slice(0, maxItems)) {
+    const item = sanitizeSnapshotItem(rawItem);
+    if (!item) continue;
+    const separator = fitted.length > 0 ? 1 : 0;
+    const fullBytes = jsonByteLength(item);
+    if (usedBytes + separator + fullBytes <= jsonBudget) {
+      fitted.push(item);
+      usedBytes += separator + fullBytes;
+      continue;
+    }
+    const remaining = jsonBudget - usedBytes - separator;
+    if (remaining <= 0) break;
+    const trimmed = fitItemToJsonBudget(item, remaining);
+    if (!trimmed) break;
+    const trimmedBytes = jsonByteLength(trimmed);
+    if (usedBytes + separator + trimmedBytes > jsonBudget) break;
+    fitted.push(trimmed);
+    usedBytes += separator + trimmedBytes;
+  }
+  const result = {
+    type: "snapshot",
+    seq,
+    generatedAt,
+    counts,
+    items: fitted
+  };
+  const validated = validateBoundedSnapshot(result, jsonBudget);
+  if (validated) return validated;
+  while (result.items.length > 0) {
+    result.items.pop();
+    const check = validateBoundedSnapshot(result, jsonBudget);
+    if (check) return check;
+  }
+  return base;
+}
+function validateBoundedSnapshot(snapshot, jsonBudget) {
+  if (jsonByteLength(snapshot) > jsonBudget) return null;
+  if (Buffer.byteLength(`${JSON.stringify(snapshot)}
+`, "utf8") > jsonBudget + 1) return null;
+  if (parseWorkerToHelper(snapshot) === null) return null;
+  return snapshot;
+}
 
 // src/agent-tracker.ts
 var TERMINAL_STATES = /* @__PURE__ */ new Set(["done", "failed"]);
@@ -1451,11 +1659,19 @@ function computeBotPollDelay(state, baseIntervalMs = DEFAULT_BOT_POLL_INTERVAL_M
   }
   return { delayMs: base, throttled: false, reason: "normal" };
 }
-function isActiveBotChat(chat, _now, _windowMs) {
+var FUTURE_ACTIVITY_SKEW_MS = 6e4;
+function isActiveBotChat(chat, now, windowMs) {
   if (chat.closed) return false;
   if (typeof chat.lastAsked !== "string" || chat.lastAsked.trim() === "") return false;
   if (typeof chat.lastSaid === "string" && chat.lastSaid.trim() !== "") return false;
-  return true;
+  const lastActivityAt = chat.lastActivityAt;
+  if (typeof lastActivityAt !== "number" || !Number.isFinite(lastActivityAt) || lastActivityAt <= 0) {
+    return false;
+  }
+  const current = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const window = typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : DEFAULT_ACTIVE_CHAT_WINDOW_MS;
+  const age = current - lastActivityAt;
+  return age >= -FUTURE_ACTIVITY_SKEW_MS && age <= window;
 }
 function botItemState(item) {
   if (isNeedsYou(item)) return "blocked";
@@ -2102,6 +2318,65 @@ var DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
 var DEFAULT_FETCH_TIMEOUT_MS = 6e4;
 var DEFAULT_READY_TIMEOUT_MS = 1e4;
 var DEFAULT_STOP_TIMEOUT_MS = 800;
+var MAX_DOWNLOAD_REDIRECTS = 5;
+function isAllowedDownloadUrl(raw) {
+  let url;
+  try {
+    url = raw instanceof URL ? raw : new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:") return false;
+  const pass = Reflect.get(url, "password");
+  if (url.username !== "" || typeof pass === "string" && pass !== "") return false;
+  const hostname = url.hostname.toLowerCase();
+  if (hostname === "github.com") return true;
+  return hostname.endsWith(".githubusercontent.com") && hostname.length > ".githubusercontent.com".length;
+}
+var DownloadFailure = class extends Error {
+  constructor(title, message, detail) {
+    super(message);
+    this.title = title;
+    this.detail = detail;
+    this.name = "DownloadFailure";
+  }
+  title;
+  detail;
+};
+function abortError() {
+  const error = new Error("The operation was aborted");
+  error.name = "AbortError";
+  return error;
+}
+function abortable(promise, signal) {
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(abortError());
+    };
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (error) => {
+        cleanup();
+        reject(error);
+      }
+    );
+  });
+}
+function isRedirectStatus(status) {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+function redirectOrigin(url) {
+  return `${url.protocol}//${url.host}`;
+}
 function sha256Hex(data) {
   return createHash("sha256").update(data).digest("hex");
 }
@@ -2503,51 +2778,7 @@ var HelperManager = class {
       return this.getStatus();
     }
     try {
-      const response = await this.fetchWithTimeout(url);
-      if (!response.ok) {
-        this.setError(
-          makeErrorInfo(
-            "download_failed",
-            "下载 Helper 失败",
-            `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。请检查网络连接，或稍后重试。`,
-            { at: this.now(), detail: url }
-          )
-        );
-        this.emitChange("download-error");
-        return this.getStatus();
-      }
-      const declaredLength = Number(response.headers?.get("content-length") ?? "");
-      if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
-        this.setError(
-          makeErrorInfo("download_failed", "下载的 Helper 过大", "下载内容超过大小上限，已拒绝保存与执行。", {
-            at: this.now(),
-            detail: `content-length ${declaredLength} > ${this.maxDownloadBytes}`
-          })
-        );
-        this.emitChange("download-error");
-        return this.getStatus();
-      }
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.byteLength === 0) {
-        this.setError(
-          makeErrorInfo("download_failed", "下载的 Helper 为空", "下载得到 0 字节文件，已拒绝保存与执行。", {
-            at: this.now(),
-            detail: url
-          })
-        );
-        this.emitChange("download-error");
-        return this.getStatus();
-      }
-      if (buffer.byteLength > this.maxDownloadBytes) {
-        this.setError(
-          makeErrorInfo("download_failed", "下载的 Helper 过大", "下载内容超过大小上限，已拒绝保存与执行。", {
-            at: this.now(),
-            detail: `${buffer.byteLength} > ${this.maxDownloadBytes}`
-          })
-        );
-        this.emitChange("download-error");
-        return this.getStatus();
-      }
+      const buffer = await this.downloadBytes(url);
       try {
         await writeFile(tempPath, buffer, { mode: 384 });
         tempCreated = true;
@@ -2616,14 +2847,23 @@ actual   ${actual}` }
       });
       if (this.phase !== "error") {
         const isAbort = error instanceof Error && error.name === "AbortError";
-        this.setError(
-          makeErrorInfo(
-            "download_failed",
-            isAbort ? "下载 Helper 超时" : "下载 Helper 失败",
-            isAbort ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1e3)} 秒仍未完成，请检查网络后重试。` : `下载 Helper 时出错：${describeError3(error)}`,
-            { at: this.now(), detail: url }
-          )
-        );
+        if (error instanceof DownloadFailure) {
+          this.setError(
+            makeErrorInfo("download_failed", error.title, error.message, {
+              at: this.now(),
+              ...error.detail ? { detail: error.detail } : {}
+            })
+          );
+        } else {
+          this.setError(
+            makeErrorInfo(
+              "download_failed",
+              isAbort ? "下载 Helper 超时" : "下载 Helper 失败",
+              isAbort ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1e3)} 秒仍未完成，请检查网络后重试。` : `下载 Helper 时出错：${describeError3(error)}`,
+              { at: this.now(), detail: url }
+            )
+          );
+        }
         this.emitChange("download-error");
       }
       return this.getStatus();
@@ -2646,13 +2886,175 @@ actual   ${actual}` }
       }
     }
   }
-  async fetchWithTimeout(url) {
+  async downloadBytes(initialUrl) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.fetchTimeoutMs);
     try {
-      return await this.fetchImpl(url, { signal: controller.signal, redirect: "follow" });
+      return await this.downloadBytesWithSignal(initialUrl, controller.signal, controller);
+    } catch (error) {
+      if (error instanceof DownloadFailure) throw error;
+      if (controller.signal.aborted || error instanceof Error && error.name === "AbortError") {
+        throw abortError();
+      }
+      throw error;
     } finally {
       clearTimeout(timer);
+    }
+  }
+  async downloadBytesWithSignal(initialUrl, signal, controller) {
+    let current = initialUrl;
+    let response = null;
+    for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop += 1) {
+      if (!isAllowedDownloadUrl(current)) {
+        throw new DownloadFailure("下载 Helper 失败", "下载地址不受信任，已拒绝请求。", this.safeUrlDetail(current));
+      }
+      let candidate;
+      try {
+        candidate = await abortable(
+          this.fetchImpl(current, { signal, redirect: "manual" }),
+          signal
+        );
+      } catch (error) {
+        if (signal.aborted) throw abortError();
+        throw error;
+      }
+      if (isRedirectStatus(candidate.status)) {
+        const location = candidate.headers?.get("location")?.trim() ?? "";
+        if (!location) {
+          throw new DownloadFailure(
+            "下载 Helper 失败",
+            `GitHub Releases 返回 HTTP ${candidate.status}，但缺少重定向地址。`,
+            this.safeUrlDetail(current)
+          );
+        }
+        if (hop >= MAX_DOWNLOAD_REDIRECTS) {
+          throw new DownloadFailure(
+            "下载 Helper 失败",
+            `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+            this.safeUrlDetail(current)
+          );
+        }
+        let next;
+        try {
+          next = new URL(location, current);
+        } catch {
+          throw new DownloadFailure(
+            "下载 Helper 失败",
+            "下载重定向地址无效，已拒绝继续。",
+            this.safeUrlDetail(current)
+          );
+        }
+        if (!isAllowedDownloadUrl(next)) {
+          throw new DownloadFailure(
+            "下载 Helper 失败",
+            `下载被重定向到不受信任的地址，已拒绝继续：${redirectOrigin(next)}`,
+            this.safeUrlDetail(current)
+          );
+        }
+        current = next.toString();
+        continue;
+      }
+      response = candidate;
+      break;
+    }
+    if (!response) {
+      throw new DownloadFailure(
+        "下载 Helper 失败",
+        `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+        this.safeUrlDetail(current)
+      );
+    }
+    if (!response.ok) {
+      throw new DownloadFailure(
+        "下载 Helper 失败",
+        `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。请检查网络连接，或稍后重试。`,
+        this.safeUrlDetail(current)
+      );
+    }
+    const declaredLength = Number(response.headers?.get("content-length") ?? "");
+    if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
+      throw new DownloadFailure(
+        "下载的 Helper 过大",
+        "下载内容超过大小上限，已拒绝保存与执行。",
+        `content-length ${declaredLength} > ${this.maxDownloadBytes}`
+      );
+    }
+    if (response.body && typeof response.body.getReader === "function") {
+      return await this.readStreamBody(response.body, signal, controller, current);
+    }
+    let raw;
+    try {
+      raw = await abortable(response.arrayBuffer(), signal);
+    } catch (error) {
+      if (signal.aborted) throw abortError();
+      throw error;
+    }
+    const buffer = Buffer.from(raw);
+    if (buffer.byteLength === 0) {
+      throw new DownloadFailure(
+        "下载的 Helper 为空",
+        "下载得到 0 字节文件，已拒绝保存与执行。",
+        this.safeUrlDetail(current)
+      );
+    }
+    if (buffer.byteLength > this.maxDownloadBytes) {
+      throw new DownloadFailure(
+        "下载的 Helper 过大",
+        "下载内容超过大小上限，已拒绝保存与执行。",
+        `${buffer.byteLength} > ${this.maxDownloadBytes}`
+      );
+    }
+    return buffer;
+  }
+  async readStreamBody(body, signal, controller, url) {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (; ; ) {
+        const step = await abortable(reader.read(), signal);
+        if (step.done) break;
+        if (!step.value || step.value.byteLength === 0) continue;
+        total += step.value.byteLength;
+        if (total > this.maxDownloadBytes) {
+          try {
+            void Promise.resolve(reader.cancel()).catch(() => {
+            });
+          } catch {
+          }
+          controller.abort();
+          throw new DownloadFailure(
+            "下载的 Helper 过大",
+            "下载内容超过大小上限，已拒绝保存与执行。",
+            `${total} > ${this.maxDownloadBytes}`
+          );
+        }
+        chunks.push(Buffer.from(step.value));
+      }
+    } catch (error) {
+      try {
+        void Promise.resolve(reader.cancel()).catch(() => {
+        });
+      } catch {
+      }
+      throw error;
+    }
+    const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+    if (buffer.byteLength === 0) {
+      throw new DownloadFailure(
+        "下载的 Helper 为空",
+        "下载得到 0 字节文件，已拒绝保存与执行。",
+        this.safeUrlDetail(url)
+      );
+    }
+    return buffer;
+  }
+  safeUrlDetail(raw) {
+    try {
+      const url = new URL(raw);
+      return `${url.protocol}//${url.host}${url.pathname}`;
+    } catch {
+      return raw.slice(0, 200);
     }
   }
   // -------------------------------------------------------------------------
@@ -2666,6 +3068,36 @@ actual   ${actual}` }
       if (this.phase !== "ready" || !this.binaryPath) return this.getStatus();
     }
     const binaryPath = this.binaryPath;
+    if (this.source === "cache") {
+      const digest = this.manifestDigest;
+      let actual = "";
+      try {
+        actual = this.hashBytes(await readFile(binaryPath));
+      } catch (error) {
+        actual = "";
+        this.log(`启动前读取缓存 Helper 失败：${describeError3(error)}`);
+      }
+      if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
+        await unlink(binaryPath).catch(() => {
+        });
+        this.binaryPath = null;
+        this.source = "none";
+        this.cached = false;
+        this.setError(
+          makeErrorInfo(
+            "checksum_mismatch",
+            "缓存 Helper 校验失败",
+            "缓存 Helper 在启动前复核时与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。",
+            {
+              at: this.now(),
+              detail: `expected ${digest ?? "(none)"}, got ${actual || "(read failed)"}`
+            }
+          )
+        );
+        this.emitChange("checksum-mismatch");
+        return this.getStatus();
+      }
+    }
     this.phase = "starting";
     this.lastError = null;
     this.running = false;
@@ -2699,8 +3131,10 @@ actual   ${actual}` }
       ready: false,
       stopping: false,
       exited: false,
+      fatal: false,
       stderrTail: "",
       readyTimer: null,
+      terminateTimer: null,
       exitWaiters: [],
       pendingError: null,
       onProcessExit: () => {
@@ -2837,6 +3271,55 @@ actual   ${actual}` }
       proc.readyTimer = null;
     }
   }
+  clearTerminateTimer(proc) {
+    if (proc.terminateTimer !== null) {
+      clearTimeout(proc.terminateTimer);
+      proc.terminateTimer = null;
+    }
+  }
+  /** Releases the manager's handle and process-exit hook without pretending
+   *  the OS process has already exited (a later real exit still cleans up). */
+  detachActiveProcess(proc) {
+    this.clearReadyTimer(proc);
+    try {
+      process.removeListener("exit", proc.onProcessExit);
+    } catch {
+    }
+    if (this.active === proc) {
+      this.active = null;
+      this.running = false;
+      this.pid = null;
+      proc.decoder.reset();
+    }
+    const waiters = proc.exitWaiters.splice(0);
+    for (const waiter of waiters) waiter();
+  }
+  terminateFatalProcess(proc) {
+    if (this.active !== proc) return;
+    if (proc.ready) {
+      this.writeMessage(proc, { type: "shutdown", reason: "fatal" });
+    }
+    this.clearReadyTimer(proc);
+    try {
+      proc.child.stdin?.end();
+    } catch {
+    }
+    try {
+      proc.child.kill("SIGTERM");
+    } catch {
+    }
+    const graceMs = Math.max(200, Math.min(this.stopTimeoutMs, 500));
+    proc.terminateTimer = setTimeout(() => {
+      proc.terminateTimer = null;
+      if (proc.exited) return;
+      try {
+        proc.child.kill("SIGKILL");
+      } catch {
+      }
+    }, graceMs);
+    this.detachActiveProcess(proc);
+    this.settleReady(proc);
+  }
   onReadyTimeout(proc) {
     if (this.active !== proc || proc.exited || proc.ready) return;
     proc.readyTimer = null;
@@ -2878,11 +3361,17 @@ actual   ${actual}` }
     if (proc.exited) return;
     proc.exited = true;
     this.clearReadyTimer(proc);
+    this.clearTerminateTimer(proc);
     const wasReady = proc.ready;
     const wasStopping = proc.stopping || this.stopRequested;
     const pending = proc.pendingError;
+    const wasFatal = proc.fatal;
     const stderr = proc.stderrTail;
     this.finalizeProcess(proc, false);
+    if (wasFatal) {
+      this.settleReady(proc);
+      return;
+    }
     if (wasStopping) {
       if (this.phase !== "error") this.phase = this.binaryPath ? "ready" : "idle";
       this.settleReady(proc);
@@ -2920,6 +3409,7 @@ actual   ${actual}` }
   finalizeProcess(proc, resolveWaiters) {
     proc.exited = true;
     this.clearReadyTimer(proc);
+    this.clearTerminateTimer(proc);
     try {
       process.removeListener("exit", proc.onProcessExit);
     } catch {
@@ -2968,12 +3458,15 @@ actual   ${actual}` }
       });
       if (message.fatal) {
         proc.pendingError = info;
+        proc.fatal = true;
         this.setErrorInfo(info, "error");
         this.running = false;
         this.emitChange("helper-error");
-      } else {
-        this.log(`Helper 错误（${message.code}）：${message.message}`);
+        this.onMessage?.(message);
+        this.terminateFatalProcess(proc);
+        return;
       }
+      this.log(`Helper 错误（${message.code}）：${message.message}`);
       this.onMessage?.(message);
       return;
     }
@@ -3025,6 +3518,10 @@ actual   ${actual}` }
       line = encodeWorkerMessage(message);
     } catch (error) {
       this.log(`无法编码发往 Helper 的消息：${describeError3(error)}`);
+      return false;
+    }
+    if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
+      this.log(`无法发往 Helper 的消息：编码后的行超过 ${MAX_LINE_BYTES} 字节`);
       return false;
     }
     try {
@@ -3892,13 +4389,14 @@ var AgentIslandRuntime = class {
     try {
       const state = this.getState();
       const items = state.items.slice(0, MAX_SNAPSHOT_ITEMS).map(toSnapshotItem);
-      const snapshot = {
+      const candidate = {
         type: "snapshot",
         seq: ++this.snapshotSeq,
         generatedAt: state.generatedAt,
         counts: state.counts,
         items
       };
+      const snapshot = fitSnapshotMessage(candidate);
       this.helper.setConfig({
         visible: this.islandVisible,
         visibility: this.settings.visibility,

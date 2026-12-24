@@ -695,3 +695,268 @@ export function clipText(value: unknown, max: number): string {
   if (code >= 0xd800 && code <= 0xdbff) end -= 1
   return `${normalized.slice(0, Math.max(0, end))}…`
 }
+
+// ---------------------------------------------------------------------------
+// Snapshot UTF-8 budget
+// ---------------------------------------------------------------------------
+
+export interface SnapshotBudgetOptions {
+  /** Whole-line byte limit including the terminating LF; defaults to 256 KiB. */
+  maxLineBytes?: number
+  /** Maximum number of items to keep; defaults to MAX_SNAPSHOT_ITEMS. */
+  maxItems?: number
+}
+
+function jsonByteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8')
+}
+
+/** UTF-16-safe truncation that preserves the original characters (including
+ *  newlines/control chars) and never splits a surrogate pair. */
+function clipRawText(value: unknown, max: number): string {
+  if (typeof value !== 'string' || max <= 0) return ''
+  if (value.length <= max) return value
+  let end = max - 1
+  const code = value.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1
+  return `${value.slice(0, Math.max(0, end))}…`
+}
+
+function finiteOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function sanitizeSnapshotTarget(target: JumpTarget | undefined): JumpTarget | undefined {
+  if (!target || typeof target !== 'object') return undefined
+  if (target.type === 'terminal') {
+    const terminalId = clipRawText(target.terminalId ?? '', 512)
+    if (!terminalId.trim()) return undefined
+    const workspaceId = target.workspaceId === undefined ? undefined : clipRawText(target.workspaceId, 512)
+    if (workspaceId !== undefined) {
+      return workspaceId.trim() ? { type: 'terminal', terminalId, workspaceId } : { type: 'terminal', terminalId }
+    }
+    return { type: 'terminal', terminalId }
+  }
+  if (target.type === 'workspace') {
+    const workspaceId = clipRawText(target.workspaceId ?? '', 512)
+    return workspaceId.trim() ? { type: 'workspace', workspaceId } : undefined
+  }
+  if (target.type === 'bot_chat') {
+    const bot = clipRawText(target.bot ?? '', 256)
+    const chatId = clipRawText(target.chatId ?? '', 512)
+    return bot.trim() && chatId.trim() ? { type: 'bot_chat', bot, chatId } : undefined
+  }
+  return undefined
+}
+
+function sanitizeSnapshotItem(item: IslandItemView): IslandItemView | null {
+  if (!item || typeof item !== 'object') return null
+  const kind = item.kind === 'agent' || item.kind === 'bot' ? item.kind : null
+  const source =
+    item.source === 'terminal' || item.source === 'bot_item' || item.source === 'bot_chat'
+      ? item.source
+      : null
+  if (!kind || !source || !isAgentState(item.state)) return null
+  const id = clipRawText(item.id, 512)
+  if (!id.trim()) return null
+  const out: IslandItemView = {
+    id,
+    kind,
+    source,
+    state: item.state,
+    unread: item.unread === true,
+    title: clipRawText(item.title, 2000),
+    startedAt: finiteOr(item.startedAt, 0),
+    updatedAt: finiteOr(item.updatedAt, 0),
+    elapsedMs: finiteOr(item.elapsedMs, 0)
+  }
+  const optionalText = (
+    key: 'subtitle' | 'agent' | 'workspaceId' | 'workspaceName' | 'terminalId' | 'sessionId' | 'question' | 'botName',
+    max: number
+  ): void => {
+    const value = item[key]
+    if (value !== undefined) out[key] = clipRawText(value, max)
+  }
+  optionalText('subtitle', 2000)
+  optionalText('agent', 256)
+  optionalText('workspaceId', 512)
+  optionalText('workspaceName', 512)
+  optionalText('terminalId', 512)
+  optionalText('sessionId', 512)
+  optionalText('question', 4000)
+  optionalText('botName', 256)
+  for (const key of ['tokens', 'messageCount', 'finishedAt', 'itemNumber'] as const) {
+    const value = item[key]
+    if (value !== undefined && typeof value === 'number' && Number.isFinite(value)) out[key] = value
+  }
+  const target = sanitizeSnapshotTarget(item.target)
+  if (target) out.target = target
+  return out
+}
+
+function sanitizeSnapshotCounts(counts: IslandCounts): IslandCounts {
+  const source = (counts ?? {}) as Partial<Record<keyof IslandCounts, unknown>>
+  const read = (key: keyof IslandCounts): number => {
+    const value = source[key]
+    return isNonNegativeInt(value) ? value : 0
+  }
+  return {
+    working: read('working'),
+    blocked: read('blocked'),
+    waiting: read('waiting'),
+    done: read('done'),
+    failed: read('failed'),
+    unreadDone: read('unreadDone'),
+    needsYou: read('needsYou'),
+    total: read('total')
+  }
+}
+
+const TRIMMABLE_ITEM_FIELDS = ['question', 'subtitle', 'title'] as const
+
+/** Shrinks `question`, then `subtitle`, then `title` by whole Unicode code
+ *  points until the item's actual JSON-escaped UTF-8 bytes fit `budgetBytes`.
+ *  Returns null when even the required fields cannot fit. */
+function fitItemToJsonBudget(item: IslandItemView, budgetBytes: number): IslandItemView | null {
+  if (jsonByteLength(item) <= budgetBytes) return item
+  let candidate: IslandItemView = { ...item }
+  for (const field of TRIMMABLE_ITEM_FIELDS) {
+    if (jsonByteLength(candidate) <= budgetBytes) return candidate
+    const value = candidate[field]
+    if (typeof value !== 'string') continue
+    if (field === 'title') {
+      const emptyTrial: IslandItemView = { ...candidate, title: '' }
+      if (jsonByteLength(emptyTrial) > budgetBytes) return null
+    } else {
+      const without: IslandItemView = { ...candidate }
+      delete without[field]
+      if (jsonByteLength(without) > budgetBytes) {
+        // Removing this whole field still leaves too much; drop it and let
+        // the following fields be trimmed too.
+        delete candidate[field]
+        continue
+      }
+    }
+    const codePoints = Array.from(value)
+    let lo = 0
+    let hi = codePoints.length
+    let best = field === 'title' ? 0 : -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      const probe: IslandItemView = { ...candidate }
+      ;(probe as unknown as Record<string, unknown>)[field] = codePoints.slice(0, mid).join('')
+      if (jsonByteLength(probe) <= budgetBytes) {
+        best = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    if (field === 'title') {
+      candidate = { ...candidate, title: codePoints.slice(0, Math.max(0, best)).join('') }
+    } else if (best <= 0) {
+      delete candidate[field]
+    } else {
+      candidate = {
+        ...candidate,
+        [field]: codePoints.slice(0, best).join('')
+      }
+    }
+  }
+  return jsonByteLength(candidate) <= budgetBytes ? candidate : null
+}
+
+/**
+ * Produces a protocol-valid snapshot whose encoded NDJSON line (including the
+ * trailing LF) is guaranteed to fit the helper's line limit.
+ *
+ * The budget is measured with `JSON.stringify` + UTF-8 bytes, so multi-byte
+ * Chinese text, astral emoji/surrogate pairs, quotes, backslashes and control
+ * character escapes are all accounted for exactly. Long optional fields are
+ * trimmed first (by code point, never splitting surrogate pairs); if the frame
+ * still does not fit, lower-priority tail items are dropped. `seq` and
+ * `generatedAt` are preserved so the helper can still reject stale snapshots.
+ */
+export function fitSnapshotMessage(
+  snapshot: SnapshotMessage,
+  options: SnapshotBudgetOptions = {}
+): SnapshotMessage {
+  const maxLineBytes =
+    typeof options.maxLineBytes === 'number' && Number.isFinite(options.maxLineBytes)
+      ? Math.max(0, Math.floor(options.maxLineBytes))
+      : MAX_LINE_BYTES
+  const maxItems =
+    typeof options.maxItems === 'number' && Number.isFinite(options.maxItems)
+      ? Math.min(MAX_SNAPSHOT_ITEMS, Math.max(0, Math.floor(options.maxItems)))
+      : MAX_SNAPSHOT_ITEMS
+  // encodeWorkerMessage appends `\n`; keep the whole line within the limit.
+  const jsonBudget = Math.max(0, maxLineBytes - 1)
+  const seq = isNonNegativeInt(snapshot.seq) ? snapshot.seq : 0
+  const generatedAt = finiteOr(snapshot.generatedAt, 0)
+  const counts = sanitizeSnapshotCounts(snapshot.counts)
+  const base = {
+    type: 'snapshot' as const,
+    seq,
+    generatedAt,
+    counts,
+    items: [] as IslandItemView[]
+  }
+  const baseBytes = jsonByteLength(base)
+  if (baseBytes > jsonBudget) {
+    const empty = {
+      type: 'snapshot' as const,
+      seq,
+      generatedAt,
+      counts: sanitizeSnapshotCounts({} as IslandCounts),
+      items: [] as IslandItemView[]
+    }
+    return validateBoundedSnapshot(empty, jsonBudget) ?? empty
+  }
+
+  const fitted: IslandItemView[] = []
+  let usedBytes = baseBytes
+  const rawItems = Array.isArray(snapshot.items) ? snapshot.items : []
+  for (const rawItem of rawItems.slice(0, maxItems)) {
+    const item = sanitizeSnapshotItem(rawItem)
+    if (!item) continue
+    const separator = fitted.length > 0 ? 1 : 0
+    const fullBytes = jsonByteLength(item)
+    if (usedBytes + separator + fullBytes <= jsonBudget) {
+      fitted.push(item)
+      usedBytes += separator + fullBytes
+      continue
+    }
+    const remaining = jsonBudget - usedBytes - separator
+    if (remaining <= 0) break
+    const trimmed = fitItemToJsonBudget(item, remaining)
+    if (!trimmed) break
+    const trimmedBytes = jsonByteLength(trimmed)
+    if (usedBytes + separator + trimmedBytes > jsonBudget) break
+    fitted.push(trimmed)
+    usedBytes += separator + trimmedBytes
+  }
+
+  const result: SnapshotMessage = {
+    type: 'snapshot',
+    seq,
+    generatedAt,
+    counts,
+    items: fitted
+  }
+  const validated = validateBoundedSnapshot(result, jsonBudget)
+  if (validated) return validated
+  // Extremely defensive fallback: drop tail items until valid.
+  while (result.items.length > 0) {
+    result.items.pop()
+    const check = validateBoundedSnapshot(result, jsonBudget)
+    if (check) return check
+  }
+  return base
+}
+
+function validateBoundedSnapshot(snapshot: SnapshotMessage, jsonBudget: number): SnapshotMessage | null {
+  if (jsonByteLength(snapshot) > jsonBudget) return null
+  if (Buffer.byteLength(`${JSON.stringify(snapshot)}\n`, 'utf8') > jsonBudget + 1) return null
+  if (parseWorkerToHelper(snapshot as unknown as Rec) === null) return null
+  return snapshot
+}

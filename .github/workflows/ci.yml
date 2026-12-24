@@ -139,6 +139,13 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked --manifest-path helper/Cargo.toml --target ${{ matrix.target }}
 
+      - name: Smoke test Windows helper binary
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        env:
+          HELPER_BIN: ${{ matrix.binary }}
+        run: node scripts/helper-smoke.mjs
+
       - name: Ad-hoc codesign (macOS)
         if: runner.os == 'macOS'
         run: |

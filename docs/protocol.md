@@ -35,7 +35,8 @@
 - 超出上限时抛 `ProtocolError`：
   - `line_too_long`：整行超过 `MAX_LINE_BYTES`；
   - 其他校验失败：`invalid_message`。
-- 字符串字段有显式长度上限（见 `src/protocol.ts` 中各字段校验）；Worker 发送前还会用 `toSnapshotItem()` 对标题、问题、ID 等做截断，保证单条 `snapshot` 一定可交付。`snapshot.items` 最多 `MAX_SNAPSHOT_ITEMS = 200` 条。
+- 字符串字段有显式长度上限（见 `src/protocol.ts` 中各字段校验）；Worker 发送前还会用 `toSnapshotItem()` 对标题、问题、ID 等做截断。`snapshot.items` 最多 `MAX_SNAPSHOT_ITEMS = 200` 条。
+- **快照字节预算**：`encodeWorkerMessage` 对整行（JSON + 末尾 `\n`）做 UTF-8 字节校验；为避免超长快照被整帧丢弃，`fitSnapshotMessage()` 在序列化前按实际 JSON 转义后的 UTF-8 字节数确定性裁剪：保留 `seq` 与必填字段，先按优先级顺序裁掉尾部低优先级条目，必要时依次精简可选字段 `question` → `subtitle` → `title`（不拆分代理对、保证 JSON 合法）；极端情况下必填字段本身超限时安全降级为空列表且不抛 `line_too_long`。`writeMessage()` 同样校验整行字节数，超限时记录日志并拒绝写入，绝不写出截断行。
 
 ## 3. 消息类型总览
 
@@ -278,5 +279,5 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 
 ## 7. 测试与参考实现
 
-- Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验）。
+- Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验、200 条长快照字节预算裁剪与退化）。
 - Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，11 个单测）、`helper/src/state.rs`（revision/seq 单调、可见性状态机）、`helper/src/layout.rs`（布局与边缘吸附）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。

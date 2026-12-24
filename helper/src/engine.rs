@@ -523,6 +523,54 @@ mod tests {
     }
 
     #[test]
+    fn nonblocking_drag_beyond_heartbeat_timeout_does_not_trigger_rebuild() {
+        use crate::drag::{drag_origin, drag_should_finish, DRAG_TIMEOUT_MS};
+
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 1000.0);
+
+        let drag_started = 1000.0_f64;
+        let start_origin = (0.0_f64, 500.0_f64);
+        let start_cursor = (100.0_f64, 100.0_f64);
+        let mut current_origin = start_origin;
+        let mut ticks = 0;
+        for ms in (1000..=10_800).step_by(16) {
+            let now = ms as f64;
+            // The JS webview keeps sending heartbeats while the native drag is
+            // active because the event loop is no longer blocked in a sleep loop.
+            let elapsed = now - drag_started;
+            // Heartbeat every 2s of simulated drag time.
+            if (elapsed as u64) % 2000 == 0 {
+                let fx = engine.handle_ipc(r#"{"type":"heartbeat"}"#, now);
+                assert_eq!(fx, Effects::default());
+            }
+            assert!(!drag_should_finish(elapsed, true));
+            let cursor = (
+                start_cursor.0 + elapsed / 16.0,
+                start_cursor.1 + elapsed / 32.0,
+            );
+            current_origin = drag_origin(start_origin, start_cursor, cursor);
+            // Native Tick keeps running health checks during the drag.
+            if (elapsed as u64) % 400 == 0 {
+                let fx = engine.health_tick(now);
+                assert_eq!(fx, Effects::default());
+            }
+            ticks += 1;
+        }
+        let held_ms = 10_800.0 - drag_started;
+        assert!(held_ms > HEARTBEAT_TIMEOUT_MS);
+        assert!(ticks > 600);
+        assert!(engine.webview_ready);
+        assert_eq!(engine.consecutive_failures, 0);
+        assert_eq!(engine.next_rebuild_at_ms, None);
+        assert!(current_origin.0 > start_origin.0 && current_origin.1 > start_origin.1);
+        assert!(drag_should_finish(held_ms, false));
+        assert!(drag_should_finish(DRAG_TIMEOUT_MS as f64 + 1.0, true));
+    }
+
+    #[test]
     fn page_ready_timeout_only_while_should_show() {
         let mut engine = Engine::new();
         engine.apply_worker(config(1, true, VisibilityMode::WhenMinimized), 0.0);

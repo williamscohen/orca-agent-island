@@ -19,12 +19,12 @@
   - 初始快照（`workspace.list({ includeStatus: true })`、`agents.list({ workspaceId })`、`agent.listSessions({ limit: 50 })`）
   - 4 个实时事件：`agent.status.changed`、`workspace.created`、`workspace.removed`、`workspace.changed`
   - 完工/失败的**未读标记**：在面板点击跳转、显式清除（单条/全部）、或切回目标工作区（`workspace.changed`）时清除；Orca 回到前台不会清空未读
-- **Bot 监控**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid` 的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。
+- **Bot 监控**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid`、`lastActivityAt` 有效且距今不超过 5 分钟（默认活跃窗口，容忍 60 秒时钟偏移）的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。
 - **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。
-- **桌面 Helper 管理**：按平台从 GitHub Releases 下载 → 校验 SHA-256（磁盘临时文件）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；校验不通过绝不执行。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
+- **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与悬停卡片 UI：
   - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
-  - 胶囊停靠左 / 右 / 上边缘，拖拽（4 px 启动阈值，松手或 30 秒超时自动吸附最近边缘并上报 `dock_moved`）在双端均使用光标跟踪，不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸
+  - 胶囊停靠左 / 右 / 上边缘，拖拽（4 px 启动阈值，松手或 30 秒超时自动吸附最近边缘并上报 `dock_moved`）在双端均使用光标跟踪与非阻塞事件循环轮询（16 ms `WaitUntil`，Windows/macOS 均不阻塞主事件循环），不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸
   - 严格逐字段实现 `docs/protocol.md`（256 KiB 行上限、CRLF 剥离、空行忽略、未知字段忽略、非法消息丢弃不退出），首条 stdout 消息为 `ready`
   - WebView 心跳（2 s）、页面就绪超时（10 s）与进程失败看门狗：自动重建并退避，多次失败后上报 `error { fatal: true }`
   - 不监听端口、无外链、无遥测；不打包 Chromium
@@ -76,14 +76,14 @@ src/
   bot-tracker.ts          Orca Bot 只读轮询与自适应节流
   cli.ts                  安全的本地 orca CLI 封装（args 数组、无 shell、超时、输出上限）
   jump.ts                 点击跳转命令编排与错误分类
-  protocol.ts             Worker ⇄ Helper NDJSON 协议（校验、编解码、流式容错解码器）
+  protocol.ts             Worker ⇄ Helper NDJSON 协议（校验、编解码、流式容错解码器、快照字节预算裁剪）
   helper-manager.ts       Helper 检测、下载、SHA-256 校验、缓存、进程生命周期、降级
   helper-manifest.ts      资产名、下载 URL、缓存路径、内嵌 SHA-256 清单（含 TODO(release)）
   helper-errors.ts        启动失败分类与未签名三步放行指引
   settings.ts             设置默认值、校验、补丁合并
   panel-contract.ts       面板请求名、事件名与类型
   types.ts                共享类型
-  panel/                  控制台面板（index.html / styles.css / main.ts / format.ts）
+  panel/                  控制台面板（index.html / styles.css / main.ts / format.ts / render.ts）
 helper/                   Rust Helper crate（orca-agent-island-helper 0.1.0，不提交二进制）
   Cargo.toml / Cargo.lock
   src/main.rs             入口（platform::run）
@@ -137,7 +137,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（219 个用例，11 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（249 个用例，13 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -155,7 +155,7 @@ npm run verify
 ```bash
 cd helper
 
-# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 71 个用例）
+# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 74 个用例）
 cargo test --locked
 
 # 格式检查
@@ -205,11 +205,13 @@ orca plugin dev unload .
 
 - **Plugin 任务**（`ubuntu-latest`，Node 24）：`npm ci` → `node build.mjs` → `git diff --exit-code -- dist/`（验证 `dist/` 可复现）→ `npx vitest run` → `node --check helper/src/ui/app.js` → `node scripts/validate-plugin.mjs`（官方插件 JSON Schema 离线副本 + 打包/LF/能力/面板零网络扫描）→ LF 行尾检查 → 禁止提交 Helper 二进制 / `target/` 检查。
 - **Helper 测试**（矩阵 `ubuntu-latest / windows-latest / macos-15-intel`）：`cargo fmt --check`（Linux）与 `cargo test --locked`（三平台均真实编译运行平台代码）。
-- **Helper 构建**（矩阵 Windows x64、macOS arm64、macOS x64）：`cargo build --release --locked --target ...`，macOS 二进制执行 ad-hoc `codesign --force --sign -` 并 `codesign --verify`，随后上传资产 artifact。
+- **Helper 构建**（矩阵 Windows x64、macOS arm64、macOS x64）：`cargo build --release --locked --target ...`，Windows 任务额外以 `HELPER_BIN=<矩阵二进制路径>` 运行 `node scripts/helper-smoke.mjs` 冒烟验证，macOS 二进制执行 ad-hoc `codesign --force --sign -` 并 `codesign --verify`，随后上传资产 artifact。
 
 **如实说明**：CI 中没有官方 `orca` CLI（它随 Orca 桌面端分发，不在 npm 上）。因此 `npm run typecheck`（依赖 `orca plugin types .` 生成的 `.orca/types`）与 `orca plugin validate .` 只在本地执行；CI 用 `scripts/validate-plugin.mjs` 对提交的 schema 副本做离线等价校验，并运行全部 Vitest 测试与构建可复现检查。macOS 二进制在 CI 上真实编译链接，但 macOS 运行时行为在本机（Windows）无法执行，只做了类型检查（`DOCS_RS=1 cargo check --target aarch64-apple-darwin`）。
 
 `.github/workflows/release.yml`（仅推送 `v*` tag 时触发，**不会**在 PR/CI 中触发）：
+
+权限采用最小化配置：顶层 `permissions: contents: read`，仅 `release` 任务单独提升为 `contents: write`，构建与上传 artifact 任务保持只读。
 
 1. 三平台矩阵构建 Release 二进制并上传 artifact；
 2. `release` 任务下载全部 artifact，按固定顺序生成 `SHA256SUMS.txt`：

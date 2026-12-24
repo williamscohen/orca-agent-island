@@ -11,6 +11,7 @@ import {
   decodeWorkerLine,
   encodeHelperMessage,
   encodeWorkerMessage,
+  fitSnapshotMessage,
   type ConfigMessage,
   type HelperToWorkerMessage,
   type SnapshotMessage,
@@ -343,5 +344,156 @@ describe('clipText', () => {
     expect(emoji.length).toBeLessThanOrEqual(5)
     expect(emoji.endsWith('…')).toBe(true)
     expect(clipText(undefined, 10)).toBe('')
+  })
+})
+
+
+describe('fitSnapshotMessage byte budget', () => {
+  function longItem(index: number): IslandItemView {
+    const text = `第${index}项 😀🚀👩‍💻 \"quoted\" \\ back\u0001\u0007\nline\t{json} `
+    return {
+      id: `bot:item:reviewer-${index}:${index}`,
+      kind: 'bot',
+      source: 'bot_item',
+      state: index % 2 === 0 ? 'working' : 'blocked',
+      unread: false,
+      title: `${text}标题`.repeat(90).slice(0, 2000),
+      subtitle: `${text}副标题`.repeat(70).slice(0, 1200),
+      question: index % 2 === 0 ? null as unknown as string : `${text}问题`.repeat(200).slice(0, 4000),
+      botName: 'reviewer',
+      itemNumber: index,
+      startedAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000 + index,
+      elapsedMs: index * 1000,
+      target: { type: 'bot_chat', bot: 'reviewer', chatId: `chat-${index}` }
+    } as IslandItemView
+  }
+
+  it('fits 200 long Chinese/emoji/escaped items into one whole NDJSON line without splitting surrogates', () => {
+    const source: SnapshotMessage = {
+      ...SNAPSHOT,
+      seq: 42,
+      items: Array.from({ length: 200 }, (_, i) => longItem(i + 1))
+    }
+    const fitted = fitSnapshotMessage(source)
+    const line = encodeWorkerMessage(fitted)
+    expect(Buffer.byteLength(line, 'utf8')).toBeLessThanOrEqual(MAX_LINE_BYTES)
+    expect(line.endsWith('\n')).toBe(true)
+    expect(line.indexOf('\n')).toBe(line.length - 1)
+    expect(line.includes('\r')).toBe(false)
+    expect(fitted.seq).toBe(42)
+    expect(fitted.generatedAt).toBe(SNAPSHOT.generatedAt)
+    expect(fitted.counts).toEqual(SNAPSHOT.counts)
+    expect(fitted.items.length).toBeGreaterThan(0)
+    expect(fitted.items.length).toBeLessThan(200)
+    expect(fitted.items.map((i) => i.itemNumber)).toEqual(
+      Array.from({ length: fitted.items.length }, (_, i) => i + 1)
+    )
+
+    const decoded = decodeWorkerLine(line)
+    expect(decoded.ok).toBe(true)
+    if (decoded.ok) {
+      expect(decoded.message.type).toBe('snapshot')
+      const snapshot = decoded.message as SnapshotMessage
+      expect(snapshot.seq).toBe(42)
+      expect(snapshot.items).toHaveLength(fitted.items.length)
+    }
+    const parsed = JSON.parse(line) as { items: IslandItemView[] }
+    expect(parsed.items).toHaveLength(fitted.items.length)
+
+    // No lone surrogates in any trimmed string, and escaped/control text stays intact.
+    for (const item of fitted.items) {
+      for (const value of [item.id, item.title, item.subtitle ?? '', item.question ?? '']) {
+        for (let i = 0; i < value.length; i++) {
+          const code = value.charCodeAt(i)
+          if (code >= 0xd800 && code <= 0xdbff) {
+            const next = value.charCodeAt(i + 1)
+            expect(next >= 0xdc00 && next <= 0xdfff, `lone high surrogate in ${value.slice(i, i + 4)}`).toBe(true)
+            i += 1
+          } else {
+            expect(code >= 0xdc00 && code <= 0xdfff, 'lone low surrogate').toBe(false)
+          }
+        }
+      }
+    }
+  })
+
+  it('is deterministic and does not mutate its input', () => {
+    const source: SnapshotMessage = {
+      ...SNAPSHOT,
+      seq: 9,
+      items: Array.from({ length: 60 }, (_, i) => longItem(i + 1))
+    }
+    const before = JSON.stringify(source)
+    const first = fitSnapshotMessage(source)
+    const second = fitSnapshotMessage(source)
+    expect(JSON.stringify(first)).toBe(JSON.stringify(second))
+    expect(JSON.stringify(source)).toBe(before)
+  })
+
+  it('trims an oversized optional question/subtitle instead of dropping the frame', () => {
+    const item = longItem(1)
+    item.question = `问 ${'😀"\\'.repeat(3000)}`
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, seq: 11, items: [item] })
+    expect(fitted.seq).toBe(11)
+    expect(fitted.items).toHaveLength(1)
+    expect(fitted.items[0].title).toBe(item.title)
+    expect(fitted.items[0].question!.length).toBeLessThan(item.question!.length)
+    expect(Buffer.byteLength(encodeWorkerMessage(fitted), 'utf8')).toBeLessThanOrEqual(MAX_LINE_BYTES)
+    expect(decodeWorkerLine(encodeWorkerMessage(fitted)).ok).toBe(true)
+  })
+
+  it('trims question before subtitle before title within a fixed budget', () => {
+    const item = makeItem(1)
+    item.question = '问'.repeat(100)
+    item.subtitle = '副'.repeat(60)
+    item.title = '标'.repeat(40)
+    const minimal: IslandItemView = { ...item, title: '' }
+    delete minimal.question
+    delete minimal.subtitle
+    const minimalBytes = Buffer.byteLength(JSON.stringify({ ...SNAPSHOT, items: [minimal] }), 'utf8')
+    const titleBytes = Buffer.byteLength(JSON.stringify(item.title), 'utf8') - 2
+    const subtitleBytes = Buffer.byteLength(JSON.stringify(item.subtitle), 'utf8') - 2
+    // Budget enough for the required fields and the full subtitle, plus a
+    // little room for the question, but nowhere near the full question.
+    const budget = minimalBytes + titleBytes + subtitleBytes + 40
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, items: [item] }, { maxLineBytes: budget })
+    expect(fitted.items).toHaveLength(1)
+    const out = fitted.items[0]
+    expect(typeof out.question).toBe('string')
+    expect(out.question!.length).toBeGreaterThan(0)
+    expect(out.question!.length).toBeLessThan(100)
+    expect(item.question!.startsWith(out.question!)).toBe(true)
+    expect(out.subtitle).toBe(item.subtitle)
+    expect(out.title).toBe(item.title)
+    expect(Buffer.byteLength(encodeWorkerMessage(fitted), 'utf8')).toBeLessThanOrEqual(budget)
+  })
+
+  it('safely degrades when required fields cannot fit, dropping tail items and staying valid', () => {
+    const tinyMax = 280
+    const items = Array.from({ length: 5 }, (_, i) => {
+      const item = makeItem(i + 1)
+      item.id = `agent:${'id'.repeat(200)}:${i}`
+      item.title = `必填标题 ${'😀'.repeat(500)}`
+      item.question = '可裁剪问题'.repeat(500)
+      return item
+    })
+    const fitted = fitSnapshotMessage(
+      { ...SNAPSHOT, seq: 13, counts: { ...SNAPSHOT.counts, total: 5, working: 5 }, items },
+      { maxLineBytes: tinyMax }
+    )
+    expect(fitted.seq).toBe(13)
+    expect(fitted.items.length).toBeLessThan(5)
+    const line = encodeWorkerMessage(fitted)
+    expect(Buffer.byteLength(line, 'utf8')).toBeLessThanOrEqual(tinyMax)
+    expect(decodeWorkerLine(line).ok).toBe(true)
+    // Even an extreme single oversized item never throws line_too_long.
+    const single = fitSnapshotMessage(
+      { ...SNAPSHOT, seq: 14, items: [items[0]] },
+      { maxLineBytes: 240 }
+    )
+    expect(single.seq).toBe(14)
+    expect(single.items).toEqual([])
+    expect(Buffer.byteLength(encodeWorkerMessage(single), 'utf8')).toBeLessThanOrEqual(240)
   })
 })

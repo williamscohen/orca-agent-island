@@ -134,7 +134,7 @@
 }
 ```
 
-Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json`，绝不访问网络、绝不把 SVG 传入 Web UI。`mascot:<ID>` 对应 Orca 安装资源中的透明 WebP，`upload:<version>:<digest>` 对应 Bot 目录内上传的 PNG，旧式 emoji 进入 `avatarEmoji`；`fitSnapshotMessage()` 与 Rust 解码器都会严格校验这些字段，非法值被丢弃而不是原样下发。
+Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json`，绝不访问网络、绝不把 SVG 传入 Web UI。`AgentTracker` 条目在 `island.state` 与 `island.jump` 中复用同一富化方法：按工作区目录边界/名称匹配本地 Bot，补齐 `botName`、头像字段，并把缺失或仅有 `workspace` 回退目标的 `target` 升级为 `{ type: "bot_chat", bot, chatId }`，使面板展示与点击跳转目标一致。`mascot:<ID>` 对应 Orca 安装资源中的透明 WebP，`upload:<version>:<digest>` 对应 Bot 目录内上传的 PNG，旧式 emoji 进入 `avatarEmoji`；`fitSnapshotMessage()` 与 Rust 解码器都会严格校验这些字段，非法值被丢弃而不是原样下发。
 
 ### `config`
 
@@ -315,4 +315,4 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 
 - Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验、200 条长快照字节预算裁剪与退化）。
 - Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，含 `bottom`）、`helper/src/state.rs`（revision/seq 单调、可见性状态机、超过 64 个头像时优先淘汰未引用项且被淘汰键可重发）、`helper/src/layout.rs`（布局、`bottom` 向上展开与 `settle_free_drag` 智能定边）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。
-- 测试规模：Worker 侧 `test/` 共 14 个测试文件 323 个 Vitest 用例；Helper 侧 Windows 本地 102 个 Rust 单测。
+- 测试规模：Worker 侧 `test/` 共 14 个测试文件 325 个 Vitest 用例；Helper 侧 Windows 本地 102 个 Rust 单测。

@@ -139,7 +139,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（288 个用例，14 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（289 个用例，14 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）

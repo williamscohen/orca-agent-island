@@ -34,12 +34,12 @@ src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测
 ```bash
 cd helper
 
-cargo test --locked                # 74 个平台无关单测（当前 Windows 本地）
+cargo test --locked                # 91 个平台无关单测（当前 Windows 本地）
 cargo fmt --all -- --check
 cargo build --release --locked     # 当前平台 Release 构建
 ```
 
-Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **567,296 字节（0.541 MiB）**（较上一轮 +1,024 字节，来自非阻塞拖拽与测试）。
+Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **614,400 字节（0.586 MiB）**（较上一轮 +47,104 字节，来自 Bot 头像、自由拖拽布局与缩放）。
 
 跨目标类型检查（本地无 Apple 工具链时）：
 

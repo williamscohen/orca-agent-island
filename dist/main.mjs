@@ -5079,24 +5079,33 @@ var AgentIslandRuntime = class {
   // -------------------------------------------------------------------------
   // State & push
   // -------------------------------------------------------------------------
+  /** Current local Bot avatar index for agent-item enrichment. */
+  currentAvatarSnapshot() {
+    return this.botTracker.getAvatarSnapshot() ?? this.botAvatars.getSnapshot?.() ?? this.initialAvatarSnapshot;
+  }
+  /** Enriches an AgentTracker item with local Bot avatar fields/name and a
+   *  bot_chat jump target when the raw entry has no target or only a workspace
+   *  fallback. Shared by panel state and jump handling so what the panel shows
+   *  is exactly what clicking it opens. */
+  enrichAgentItem(raw, avatarSnapshot) {
+    const workspacePath = this.tracker.getEntryWorkspacePath(raw.id);
+    const record = matchBotRecordForAgentItem(raw, workspacePath, avatarSnapshot);
+    if (!record) return raw;
+    let item = applyBotAvatarFields(raw, record);
+    if (!item.botName) item = { ...item, botName: record.name };
+    const target = item.target;
+    if (!target || target.type === "workspace") {
+      const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id));
+      if (chatId) {
+        item = { ...item, target: { type: "bot_chat", bot: record.name, chatId } };
+      }
+    }
+    return item;
+  }
   /** Builds the state view shown in the panel. */
   getState() {
-    const avatarSnapshot = this.botTracker.getAvatarSnapshot() ?? this.botAvatars.getSnapshot?.() ?? this.initialAvatarSnapshot;
-    const agentItems = this.tracker.getEntries().map((raw) => {
-      const workspacePath = this.tracker.getEntryWorkspacePath(raw.id);
-      const record = matchBotRecordForAgentItem(raw, workspacePath, avatarSnapshot);
-      if (!record) return raw;
-      let item = applyBotAvatarFields(raw, record);
-      if (!item.botName) item = { ...item, botName: record.name };
-      const target = item.target;
-      if (!target || target.type === "workspace") {
-        const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id));
-        if (chatId) {
-          item = { ...item, target: { type: "bot_chat", bot: record.name, chatId } };
-        }
-      }
-      return item;
-    });
+    const avatarSnapshot = this.currentAvatarSnapshot();
+    const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
     const botItems = this.botTracker.getEntries();
     const items = sortItems([...agentItems, ...botItems]);
     const counts = countItems(items);
@@ -5426,7 +5435,8 @@ var AgentIslandRuntime = class {
   }
   /** Executes a jump target (item id from the panel, or target from helper). */
   async jumpToItem(id) {
-    const entry = this.tracker.getEntry(id) ?? this.botTracker.getEntries().find((item) => item.id === id);
+    const rawEntry = this.tracker.getEntry(id);
+    const entry = rawEntry ? this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot()) : this.botTracker.getEntries().find((item) => item.id === id);
     if (!entry) {
       return {
         ok: false,

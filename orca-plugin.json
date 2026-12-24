@@ -126,6 +126,15 @@
         "default": "",
         "maxLength": 1024,
         "placeholder": "例如：helper/target/release/orca-agent-island-helper.exe"
+      },
+      {
+        "key": "islandScale",
+        "title": "悬浮岛缩放比例",
+        "description": "调整桌面悬浮岛的显示大小（0.6 至 1.3，默认 0.8）。",
+        "type": "number",
+        "default": 0.8,
+        "minimum": 0.6,
+        "maximum": 1.3
       }
     ]
   },

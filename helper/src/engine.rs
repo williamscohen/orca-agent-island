@@ -2,12 +2,15 @@
 //! visibility/hover state and webview health. Each platform event loop feeds
 //! events into `Engine` and applies the returned effects to its window/webview.
 
+use std::collections::BTreeMap;
+
 use crate::ipc::{parse_ipc, IpcCommand};
+use crate::layout::CardSide;
 use crate::protocol::{HelperMessage, WorkerMessage};
 use crate::state::{
     dismiss_all_message, dismiss_message_for_item, jump_message_for_item, SessionState,
 };
-use crate::ui::apply_state_script;
+use crate::ui::{apply_state_script_with_card_side, set_avatar_script};
 
 /// First retry delay after a webview failure.
 pub const REBUILD_BACKOFF_FIRST_MS: f64 = 300.0;
@@ -58,6 +61,11 @@ pub struct Engine {
     snapshot_received_at_ms: f64,
     last_ui_seq: Option<u64>,
     last_ui_script: Option<String>,
+    /// Platform-provided card direction (depends on monitor work area for free
+    /// positions); defaults to the dock edge's natural side when unset.
+    card_side_override: Option<CardSide>,
+    /// Avatars already injected into the current webview lifetime.
+    sent_avatars: BTreeMap<String, String>,
 }
 
 impl Default for Engine {
@@ -78,7 +86,41 @@ impl Engine {
             snapshot_received_at_ms: 0.0,
             last_ui_seq: None,
             last_ui_script: None,
+            card_side_override: None,
+            sent_avatars: BTreeMap::new(),
         }
+    }
+
+    /// Record the card direction chosen by platform layout for the current
+    /// monitor; the payload changes next time `ui_script()` runs.
+    pub fn set_card_side(&mut self, card_side: CardSide) {
+        if self.card_side_override != Some(card_side) {
+            self.card_side_override = Some(card_side);
+            self.last_ui_script = None;
+        }
+    }
+
+    /// Drain unsent avatar injections for this webview lifetime. Each unique
+    /// key/data-URI pair is emitted once; ready/recreate clears the cache so
+    /// the helper replays them after a page rebuild.
+    pub fn take_avatar_scripts(&mut self) -> Vec<String> {
+        let pending: Vec<(String, String)> = self
+            .state
+            .avatars
+            .iter()
+            .filter(|(key, uri)| self.sent_avatars.get(*key) != Some(*uri))
+            .map(|(key, uri)| (key.clone(), uri.clone()))
+            .collect();
+        let mut scripts = Vec::with_capacity(pending.len());
+        for (key, uri) in pending {
+            scripts.push(set_avatar_script(&key, &uri));
+            self.sent_avatars.insert(key, uri);
+        }
+        let current_keys: std::collections::BTreeSet<String> =
+            self.state.avatars.keys().cloned().collect();
+        self.sent_avatars
+            .retain(|key, _| current_keys.contains(key));
+        scripts
     }
 
     /// Call whenever a webview is (re)created so a stuck page load is noticed.
@@ -87,6 +129,7 @@ impl Engine {
         self.last_heartbeat_ms = None;
         self.page_started_at_ms = Some(now_ms);
         self.last_ui_script = None;
+        self.sent_avatars.clear();
     }
 
     /// Build the `applyState` script for the current state, or `None` when the
@@ -100,10 +143,14 @@ impl Engine {
                 self.snapshot_received_at_ms = now_ms;
             }
         }
-        let script = apply_state_script(
+        let card_side = self
+            .card_side_override
+            .unwrap_or_else(|| crate::layout::default_card_side(self.state.config.dock_edge));
+        let script = apply_state_script_with_card_side(
             &self.state,
             self.state.should_show(),
             self.snapshot_received_at_ms,
+            card_side,
         );
         if self.last_ui_script.as_deref() == Some(script.as_str()) {
             return None;
@@ -122,7 +169,7 @@ impl Engine {
             fx.exit = true;
             return fx;
         }
-        fx.ui = result.ui_dirty;
+        fx.ui = result.ui_dirty || result.avatar_dirty;
         fx.layout = result.layout_dirty;
         if !self.state.should_show() {
             self.state.expanded = false;
@@ -140,6 +187,7 @@ impl Engine {
                 self.consecutive_failures = 0;
                 self.next_rebuild_at_ms = None;
                 self.last_ui_script = None;
+                self.sent_avatars.clear();
                 fx.page_ready = true;
                 fx.ui = true;
             }
@@ -305,6 +353,9 @@ mod tests {
             question: None,
             bot_name: None,
             item_number: None,
+            avatar_key: None,
+            avatar_bg: None,
+            avatar_emoji: None,
         }
     }
 
@@ -325,6 +376,7 @@ mod tests {
                 visibility: mode,
                 dock_edge: DockEdge::Right,
                 monitor_bot: true,
+                ..Config::default()
             },
         }
     }
@@ -618,5 +670,82 @@ mod tests {
         engine.handle_ipc(r#"{"type":"ready"}"#, 500.0);
         assert_eq!(engine.consecutive_failures, 0);
         assert_eq!(engine.next_rebuild_at_ms, None);
+    }
+
+    #[test]
+    fn avatars_inject_incrementally_once_and_replay_after_ready_or_rebuild() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        let uri_png = "data:image/png;base64,AAAA";
+        let fx = engine.apply_worker(
+            WorkerMessage::Avatar {
+                key: "mascot:A1".into(),
+                data_uri: uri_png.into(),
+            },
+            0.0,
+        );
+        assert!(fx.ui && !fx.layout && !fx.exit);
+        let scripts = engine.take_avatar_scripts();
+        assert_eq!(scripts.len(), 1);
+        assert!(scripts[0].starts_with("window.__agentIsland&&window.__agentIsland.setAvatar("));
+        assert!(scripts[0].contains("\"mascot:A1\""));
+        assert!(scripts[0].contains(uri_png));
+        // The same key/URI is never injected twice in one webview lifetime.
+        assert!(engine.take_avatar_scripts().is_empty());
+        // A real change for the same key is injected as a fresh script.
+        let fx = engine.apply_worker(
+            WorkerMessage::Avatar {
+                key: "mascot:A1".into(),
+                data_uri: "data:image/webp;base64,BBBB".into(),
+            },
+            0.0,
+        );
+        assert!(fx.ui);
+        let scripts = engine.take_avatar_scripts();
+        assert_eq!(scripts.len(), 1);
+        assert!(scripts[0].contains("data:image/webp;base64,BBBB"));
+        assert!(engine.take_avatar_scripts().is_empty());
+        // Replaying the state payload never embeds base64 avatar data.
+        let script = engine.ui_script(1.0).unwrap();
+        assert!(!script.contains("data:image/"));
+        // A webview rebuild clears the sent cache so avatars replay.
+        engine.note_webview_created(2.0);
+        let scripts = engine.take_avatar_scripts();
+        assert_eq!(scripts.len(), 1);
+        assert!(scripts[0].contains("data:image/webp;base64,BBBB"));
+        assert!(engine.take_avatar_scripts().is_empty());
+        // The page's ready IPC also clears it (e.g. reloaded page).
+        engine.handle_ipc(r#"{"type":"ready"}"#, 3.0);
+        let scripts = engine.take_avatar_scripts();
+        assert_eq!(scripts.len(), 1);
+        assert!(scripts[0].contains("\"mascot:A1\""));
+    }
+
+    #[test]
+    fn card_side_override_is_reflected_in_state_script() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.note_webview_created(0.0);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        let first = engine.ui_script(10.0).unwrap();
+        assert!(first.contains("\"cardSide\":\"left\""));
+        engine.set_card_side(CardSide::Right);
+        let second = engine.ui_script(10.0).unwrap();
+        assert!(second.contains("\"cardSide\":\"right\""));
+        // Same side again keeps the cached script.
+        assert!(engine.ui_script(20.0).is_none());
+        // Invalid avatar lines are rejected without dirtying state.
+        let before = engine.state.avatars.len();
+        let fx = engine.apply_worker(
+            WorkerMessage::Avatar {
+                key: "mascot:A1".into(),
+                data_uri: "data:image/svg+xml;base64,AAAA".into(),
+            },
+            0.0,
+        );
+        assert_eq!(fx, Effects::default());
+        assert_eq!(engine.state.avatars.len(), before);
     }
 }

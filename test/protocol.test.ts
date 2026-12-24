@@ -100,6 +100,16 @@ describe('encode/decode valid messages', () => {
     const messages: WorkerToHelperMessage[] = [
       SNAPSHOT,
       CONFIG,
+      {
+        type: 'avatar',
+        key: 'mascot:A1',
+        dataUri: `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBP').toString('base64')}`
+      },
+      {
+        type: 'avatar',
+        key: 'upload:v1:abcdef0123456789',
+        dataUri: `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')}`
+      },
       { type: 'theme', mode: 'dark' },
       { type: 'shutdown', reason: 'deactivate' }
     ]
@@ -495,5 +505,192 @@ describe('fitSnapshotMessage byte budget', () => {
     expect(single.seq).toBe(14)
     expect(single.items).toEqual([])
     expect(Buffer.byteLength(encodeWorkerMessage(single), 'utf8')).toBeLessThanOrEqual(240)
+  })
+})
+
+
+describe('avatar, free position and scale protocol extensions', () => {
+  const PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64')}`
+  const WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBP').toString('base64')}`
+
+  it('round-trips valid avatar messages and rejects invalid ones in both encode and decode', () => {
+    for (const [key, dataUri] of [
+      ['mascot:A1', WEBP_URI],
+      ['mascot:T10', WEBP_URI],
+      ['upload:2026-01.v2:abcdef0123456789', PNG_URI]
+    ] as const) {
+      const message = { type: 'avatar' as const, key, dataUri }
+      const decoded = decodeWorkerLine(encodeWorkerMessage(message))
+      expect(decoded.ok).toBe(true)
+      if (decoded.ok) expect(decoded.message).toEqual(message)
+    }
+
+    const longKey = 'a'.repeat(129)
+    const maxUri = `data:image/png;base64,${'A'.repeat(220 * 1024 - 'data:image/png;base64,'.length)}`
+    expect(maxUri.length).toBe(220 * 1024)
+    expect(decodeWorkerLine(JSON.stringify({ type: 'avatar', key: 'k1', dataUri: maxUri })).ok).toBe(true)
+    const overUri = `data:image/png;base64,${'A'.repeat(220 * 1024 - 'data:image/png;base64,'.length + 1)}`
+    const bad: Array<Record<string, unknown>> = [
+      { key: '', dataUri: PNG_URI },
+      { key: longKey, dataUri: PNG_URI },
+      { key: 'bad key', dataUri: PNG_URI },
+      { key: 'bad/key', dataUri: PNG_URI },
+      { key: 123, dataUri: PNG_URI },
+      { key: 'k1', dataUri: 'https://example.invalid/a.png' },
+      { key: 'k1', dataUri: 'data:image/svg+xml;base64,PHN2Zz4=' },
+      { key: 'k1', dataUri: 'data:image/jpeg;base64,AAAA' },
+      { key: 'k1', dataUri: 'javascript:alert(1)' },
+      { key: 'k1', dataUri: 'data:image/png,raw' },
+      { key: 'k1', dataUri: 'data:image/png;base64,' },
+      { key: 'k1', dataUri: 'data:image/png;base64,AA AA' },
+      { key: 'k1', dataUri: `${PNG_URI}\n` },
+      { key: 'k1', dataUri: 'data:image/png;base64,AAAA\u0000' },
+      { key: 'k1', dataUri: overUri },
+      { key: 'k1', dataUri: 'data:image/webp;base64,***' },
+      { key: 'k1', dataUri: 42 }
+    ]
+    for (const payload of bad) {
+      const line = JSON.stringify({ type: 'avatar', ...payload })
+      expect(decodeWorkerLine(line).ok, JSON.stringify(payload).slice(0, 120)).toBe(false)
+      expect(() => encodeWorkerMessage({ type: 'avatar', ...payload } as unknown as WorkerToHelperMessage)).toThrow(ProtocolError)
+    }
+    // Avatar messages are unknown on the helper->worker channel.
+    expect(decodeHelperLine(JSON.stringify({ type: 'avatar', key: 'k1', dataUri: PNG_URI })).ok).toBe(false)
+  })
+
+  it('accepts optional config position and scale, including null position and range endpoints', () => {
+    const variants: ConfigMessage[] = [
+      CONFIG,
+      { ...CONFIG, position: null },
+      { ...CONFIG, position: { x: 12, y: 34 } },
+      { ...CONFIG, position: { x: -123.5, y: 456.25 }, scale: 0.8 },
+      { ...CONFIG, position: { x: 0, y: 0 }, scale: 0.6 },
+      { ...CONFIG, position: { x: 100000, y: -100000 }, scale: 1.3 }
+    ]
+    for (const message of variants) {
+      const decoded = decodeWorkerLine(encodeWorkerMessage(message))
+      expect(decoded.ok, JSON.stringify(message)).toBe(true)
+      if (decoded.ok) expect(decoded.message).toEqual(message)
+    }
+    expect('position' in CONFIG).toBe(false)
+    expect('scale' in CONFIG).toBe(false)
+    const bad: Array<Record<string, unknown>> = [
+      { position: { x: '1', y: 2 } },
+      { position: { x: 1 } },
+      { position: [1, 2] },
+      { position: 'center' },
+      { position: { x: null, y: 0 } },
+      { scale: 0.59 },
+      { scale: 1.31 },
+      { scale: null },
+      { scale: '0.8' },
+      { scale: Number.NaN },
+      { scale: Number.POSITIVE_INFINITY },
+      { position: { x: Number.NaN, y: 0 } },
+      { position: { x: 0, y: Number.POSITIVE_INFINITY } }
+    ]
+    for (const extra of bad) {
+      const line = JSON.stringify({ ...CONFIG, ...extra })
+      const result = decodeWorkerLine(line)
+      expect(result.ok, JSON.stringify(extra)).toBe(false)
+      // NaN/Infinity do not survive JSON.stringify as numbers; those cases serialize to null.
+      if (!result.ok) expect(result.reason).toBe('invalid_payload')
+    }
+    for (const extra of [{ scale: 0.59 }, { scale: 1.31 }, { scale: '0.8' }, { scale: null }]) {
+      expect(() => encodeWorkerMessage({ ...CONFIG, ...extra } as unknown as WorkerToHelperMessage)).toThrow(ProtocolError)
+    }
+  })
+
+  it('preserves strict dock_moved x/y coordinates and rejects invalid coordinate shapes', () => {
+    for (const message of [
+      { type: 'dock_moved' as const, edge: 'left' as const, x: 10, y: 20 },
+      { type: 'dock_moved' as const, edge: 'right' as const, x: -1.5, y: 0 },
+      { type: 'dock_moved' as const, edge: 'top' as const }
+    ]) {
+      const decoded = decodeHelperLine(encodeHelperMessage(message))
+      expect(decoded.ok).toBe(true)
+      if (decoded.ok) expect(decoded.message).toEqual(message)
+    }
+    for (const extra of [
+      { x: null },
+      { y: '3' },
+      { x: Number.NaN },
+      { y: Number.POSITIVE_INFINITY }
+    ]) {
+      const decoded = decodeHelperLine(JSON.stringify({ type: 'dock_moved', edge: 'left', ...extra }))
+      expect(decoded.ok, JSON.stringify(extra)).toBe(false)
+    }
+    expect(() => encodeHelperMessage({ type: 'dock_moved', edge: 'left', x: Number.NaN })).toThrow(ProtocolError)
+  })
+
+  it('validates snapshot avatar fields and preserves them through the byte-budget fit', () => {
+    const valid = {
+      ...makeItem(1),
+      avatarKey: 'mascot:A1',
+      avatarBg: '#a1B2c3',
+      avatarEmoji: '🤖'
+    }
+    const snapshot: SnapshotMessage = { ...SNAPSHOT, items: [valid] }
+    const decoded = decodeWorkerLine(encodeWorkerMessage(snapshot))
+    expect(decoded.ok).toBe(true)
+    if (decoded.ok && decoded.message.type === 'snapshot') {
+      expect(decoded.message.items[0]).toMatchObject({
+        avatarKey: 'mascot:A1',
+        avatarBg: '#a1B2c3',
+        avatarEmoji: '🤖'
+      })
+    }
+
+    const invalidFields: Array<Record<string, unknown>> = [
+      { avatarKey: 'bad key' },
+      { avatarKey: 'k'.repeat(129) },
+      { avatarKey: 'https://example.invalid/a.png' },
+      { avatarKey: 'data:image/png;base64,AAAA' },
+      { avatarKey: 7 },
+      { avatarBg: 'red' },
+      { avatarBg: '#abcd' },
+      { avatarBg: '#zzzzzz' },
+      { avatarBg: '#11223344' },
+      { avatarBg: 'url(javascript:alert(1))' },
+      { avatarEmoji: '\u0000' },
+      { avatarEmoji: 'a\nb' },
+      { avatarEmoji: 'x'.repeat(17) },
+      { avatarEmoji: 4 }
+    ]
+    for (const field of invalidFields) {
+      const badSnapshot = { ...SNAPSHOT, items: [{ ...makeItem(1), ...field }] }
+      const result = decodeWorkerLine(JSON.stringify(badSnapshot))
+      expect(result.ok, JSON.stringify(field)).toBe(false)
+    }
+
+    // The budget fitter keeps valid avatar fields and strips invalid ones.
+    const source: IslandItemView = {
+      ...valid,
+      title: '标'.repeat(2000),
+      subtitle: '副'.repeat(2000),
+      question: '问'.repeat(4000)
+    }
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, items: [source] })
+    expect(fitted.items).toHaveLength(1)
+    expect(fitted.items[0]).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: '#a1B2c3',
+      avatarEmoji: '🤖'
+    })
+    const fittedLine = encodeWorkerMessage(fitted)
+    expect(Buffer.byteLength(fittedLine, 'utf8')).toBeLessThanOrEqual(MAX_LINE_BYTES)
+    expect(decodeWorkerLine(fittedLine).ok).toBe(true)
+
+    const withInvalid = {
+      ...source,
+      avatarKey: 'bad key',
+      avatarBg: '#xyzxyz',
+      avatarEmoji: 'bad\nemoji'
+    } as unknown as IslandItemView
+    const sanitized = fitSnapshotMessage({ ...SNAPSHOT, items: [withInvalid] })
+    expect(sanitized.items[0].avatarKey).toBeUndefined()
+    expect(sanitized.items[0].avatarBg).toBeUndefined()
+    expect(sanitized.items[0].avatarEmoji).toBeUndefined()
+    expect(decodeWorkerLine(encodeWorkerMessage(sanitized)).ok).toBe(true)
   })
 })

@@ -15,6 +15,13 @@ pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_LINE_BYTES: usize = 256 * 1024;
 pub const MAX_SNAPSHOT_ITEMS: usize = 200;
 pub const MAX_ITEMS_IN_CAPSULE: usize = 8;
+pub const MAX_AVATAR_KEY_CHARS: usize = 128;
+pub const MAX_AVATAR_EMOJI_CHARS: usize = 16;
+pub const MAX_AVATAR_DATA_URI_BYTES: usize = 220 * 1024;
+pub const MIN_SCALE: f64 = 0.6;
+pub const DEFAULT_SCALE: f64 = 0.8;
+pub const MAX_SCALE: f64 = 1.3;
+pub const MAX_POSITION_COORD: f64 = 100000.0;
 
 const MAX_TITLE_CHARS: usize = 2000;
 pub const MAX_ID_CHARS: usize = 512;
@@ -211,6 +218,12 @@ pub struct Item {
     pub bot_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_number: Option<f64>,
+    #[serde(rename = "avatarKey", skip_serializing_if = "Option::is_none")]
+    pub avatar_key: Option<String>,
+    #[serde(rename = "avatarBg", skip_serializing_if = "Option::is_none")]
+    pub avatar_bg: Option<String>,
+    #[serde(rename = "avatarEmoji", skip_serializing_if = "Option::is_none")]
+    pub avatar_emoji: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -236,12 +249,20 @@ pub struct Snapshot {
     pub items: Vec<Item>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CustomPosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
     pub visible: bool,
     pub visibility: VisibilityMode,
     pub dock_edge: DockEdge,
     pub monitor_bot: bool,
+    pub position: Option<CustomPosition>,
+    pub scale: f64,
 }
 
 impl Default for Config {
@@ -251,6 +272,8 @@ impl Default for Config {
             visibility: VisibilityMode::WhenMinimized,
             dock_edge: DockEdge::Right,
             monitor_bot: true,
+            position: None,
+            scale: DEFAULT_SCALE,
         }
     }
 }
@@ -259,6 +282,7 @@ impl Default for Config {
 pub enum WorkerMessage {
     Snapshot(Snapshot),
     Config { revision: u64, config: Config },
+    Avatar { key: String, data_uri: String },
     Theme { mode: ThemeMode },
     Shutdown { reason: Option<String> },
 }
@@ -445,6 +469,58 @@ fn parse_number(v: &Value) -> Option<f64> {
     v.as_f64().filter(|n| n.is_finite())
 }
 
+pub fn is_avatar_key(s: &str) -> bool {
+    let len = js_len(s);
+    len >= 1
+        && len <= MAX_AVATAR_KEY_CHARS
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'-'))
+}
+
+fn is_avatar_bg(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_avatar_emoji(s: &str) -> bool {
+    js_len(s) <= MAX_AVATAR_EMOJI_CHARS
+        && !s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f)
+}
+
+pub fn is_avatar_data_uri(s: &str) -> bool {
+    if s.len() > MAX_AVATAR_DATA_URI_BYTES {
+        return false;
+    }
+    let Some(rest) = s
+        .strip_prefix("data:image/png;base64,")
+        .or_else(|| s.strip_prefix("data:image/webp;base64,"))
+    else {
+        return false;
+    };
+    !rest.is_empty()
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+}
+
+fn parse_optional_avatar_text(
+    map: &Map<String, Value>,
+    key: &str,
+    pred: fn(&str) -> bool,
+) -> Option<Option<String>> {
+    match map.get(key) {
+        None => Some(None),
+        Some(v) => {
+            let s = v.as_str()?;
+            if pred(s) {
+                Some(Some(s.to_string()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
 #[allow(dead_code)]
 fn parse_optional_number(map: &Map<String, Value>, key: &str) -> Result<Option<f64>, DecodeError> {
     match map.get(key) {
@@ -597,6 +673,9 @@ fn parse_item(v: &Value) -> Option<Item> {
         None => None,
         Some(v) => Some(parse_number(v)?),
     };
+    let avatar_key = parse_optional_avatar_text(map, "avatarKey", is_avatar_key)?;
+    let avatar_bg = parse_optional_avatar_text(map, "avatarBg", is_avatar_bg)?;
+    let avatar_emoji = parse_optional_avatar_text(map, "avatarEmoji", is_avatar_emoji)?;
 
     Some(Item {
         id,
@@ -621,6 +700,9 @@ fn parse_item(v: &Value) -> Option<Item> {
         question,
         bot_name,
         item_number,
+        avatar_key,
+        avatar_bg,
+        avatar_emoji,
     })
 }
 
@@ -671,6 +753,8 @@ fn parse_config(map: &Map<String, Value>) -> Result<(u64, Config), DecodeError> 
     if locale != "zh-CN" {
         return Err(DecodeError::InvalidField("invalid_locale"));
     }
+    let position = parse_config_position(map)?;
+    let scale = parse_config_scale(map)?;
     Ok((
         revision,
         Config {
@@ -678,8 +762,59 @@ fn parse_config(map: &Map<String, Value>) -> Result<(u64, Config), DecodeError> 
             visibility,
             dock_edge,
             monitor_bot,
+            position,
+            scale,
         },
     ))
+}
+
+fn parse_config_position(map: &Map<String, Value>) -> Result<Option<CustomPosition>, DecodeError> {
+    match map.get("position") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let object = v
+                .as_object()
+                .ok_or(DecodeError::InvalidField("invalid_position"))?;
+            let x = object
+                .get("x")
+                .and_then(parse_number)
+                .filter(|n| *n >= -MAX_POSITION_COORD && *n <= MAX_POSITION_COORD)
+                .ok_or(DecodeError::InvalidField("invalid_position"))?;
+            let y = object
+                .get("y")
+                .and_then(parse_number)
+                .filter(|n| *n >= -MAX_POSITION_COORD && *n <= MAX_POSITION_COORD)
+                .ok_or(DecodeError::InvalidField("invalid_position"))?;
+            Ok(Some(CustomPosition { x, y }))
+        }
+    }
+}
+
+fn parse_config_scale(map: &Map<String, Value>) -> Result<f64, DecodeError> {
+    match map.get("scale") {
+        None => Ok(DEFAULT_SCALE),
+        Some(v) => parse_number(v)
+            .filter(|n| *n >= MIN_SCALE && *n <= MAX_SCALE)
+            .ok_or(DecodeError::InvalidField("invalid_scale")),
+    }
+}
+
+fn parse_avatar(map: &Map<String, Value>) -> Result<WorkerMessage, DecodeError> {
+    let key = map
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|s| is_avatar_key(s))
+        .ok_or(DecodeError::InvalidField("invalid_avatar_key"))?;
+    let data_uri = map
+        .get("dataUri")
+        .and_then(Value::as_str)
+        .filter(|s| is_avatar_data_uri(s))
+        .ok_or(DecodeError::InvalidField("invalid_avatar_data_uri"))?;
+    Ok(WorkerMessage::Avatar {
+        key: key.to_string(),
+        data_uri: data_uri.to_string(),
+    })
 }
 
 /// Decode one worker line. Trailing `\r` is tolerated, blank lines and
@@ -707,6 +842,7 @@ pub fn decode_worker_line(line: &[u8]) -> Result<WorkerMessage, DecodeError> {
         "config" => {
             parse_config(map).map(|(revision, config)| WorkerMessage::Config { revision, config })
         }
+        "avatar" => parse_avatar(map),
         "theme" => {
             let mode = map
                 .get("mode")
@@ -1027,5 +1163,209 @@ mod tests {
         assert_eq!(vis, "when-minimized");
         let _ = MAX_VERSION_CHARS;
         let _ = parse_optional_number;
+    }
+
+    #[test]
+    fn decode_config_position_and_scale_strictly() {
+        let base = json!({
+            "type": "config", "revision": 7, "visible": true,
+            "visibility": "always", "dockEdge": "left", "monitorBot": true,
+            "locale": "zh-CN", "position": {"x": -1200.5, "y": 340.25}, "scale": 1.15
+        });
+        match decode_worker_line(base.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Config { revision, config } => {
+                assert_eq!(revision, 7);
+                assert_eq!(
+                    config.position,
+                    Some(CustomPosition {
+                        x: -1200.5,
+                        y: 340.25
+                    })
+                );
+                assert!((config.scale - 1.15).abs() < 1e-9);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // Absent or null position means edge-centered; absent scale is 0.8.
+        let mut defaults = base.clone();
+        defaults.as_object_mut().unwrap().remove("position");
+        defaults.as_object_mut().unwrap().remove("scale");
+        match decode_worker_line(defaults.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Config { config, .. } => {
+                assert_eq!(config.position, None);
+                assert!((config.scale - 0.8).abs() < 1e-9);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        for pos in [
+            json!(null),
+            json!({"x": 1.0, "y": 2.0}),
+            json!({"x": -100000.0, "y": 100000.0}),
+        ] {
+            let mut ok = base.clone();
+            ok["position"] = pos.clone();
+            let decoded = decode_worker_line(ok.to_string().as_bytes()).unwrap();
+            match decoded {
+                WorkerMessage::Config { config, .. } => {
+                    assert_eq!(config.position.is_some(), !pos.is_null());
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        for bad in [
+            json!("400,300"),
+            json!([400.0, 300.0]),
+            json!({"x": 400.0}),
+            json!({"x": "400", "y": 300.0}),
+            json!({"x": null, "y": 300.0}),
+            json!({"x": 100001.0, "y": 0.0}),
+            json!({"x": 0.0, "y": -100001.0}),
+        ] {
+            let mut msg = base.clone();
+            msg["position"] = bad.clone();
+            assert_eq!(
+                decode_worker_line(msg.to_string().as_bytes()),
+                Err(DecodeError::InvalidField("invalid_position")),
+                "position {bad}"
+            );
+        }
+        for bad in [
+            json!(null),
+            json!("0.8"),
+            json!(0.59),
+            json!(1.31),
+            json!(true),
+            json!([0.8]),
+        ] {
+            let mut msg = base.clone();
+            msg["scale"] = bad.clone();
+            assert_eq!(
+                decode_worker_line(msg.to_string().as_bytes()),
+                Err(DecodeError::InvalidField("invalid_scale")),
+                "scale {bad}"
+            );
+        }
+        for edge in [0.6, 0.8, 1.0, 1.3] {
+            let mut msg = base.clone();
+            msg["scale"] = json!(edge);
+            match decode_worker_line(msg.to_string().as_bytes()).unwrap() {
+                WorkerMessage::Config { config, .. } => assert!((config.scale - edge).abs() < 1e-9),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn decode_avatar_accepts_png_and_webp_and_rejects_invalid_schema() {
+        for uri in [
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/webp;base64,UklGRgAAAABXRUJQ",
+        ] {
+            let msg = json!({"type": "avatar", "key": "mascot:A1", "dataUri": uri});
+            assert_eq!(
+                decode_worker_line(msg.to_string().as_bytes()).unwrap(),
+                WorkerMessage::Avatar {
+                    key: "mascot:A1".into(),
+                    data_uri: uri.into()
+                }
+            );
+        }
+        let good_uri = "data:image/png;base64,AAAA";
+        let bad_keys = [
+            String::new(),
+            "bad key".into(),
+            "mascot:A1\n".into(),
+            "a".repeat(MAX_AVATAR_KEY_CHARS + 1),
+            "mascot:A1/../x".into(),
+        ];
+        for key in bad_keys {
+            let msg = json!({"type": "avatar", "key": key, "dataUri": good_uri});
+            assert_eq!(
+                decode_worker_line(msg.to_string().as_bytes()),
+                Err(DecodeError::InvalidField("invalid_avatar_key")),
+                "key {key:?}"
+            );
+        }
+        let bad_uris = [
+            String::new(),
+            "https://example.com/a.png".into(),
+            "data:image/svg+xml;base64,PHN2Zz4=".into(),
+            "data:image/png;base64,".into(),
+            "data:image/jpeg;base64,AAAA".into(),
+            "data:image/png;base64,AAA A".into(),
+            "data:image/png;base64,AAA\n".into(),
+            "data:text/html;base64,AAAA".into(),
+            format!(
+                "data:image/png;base64,{}",
+                "A".repeat(MAX_AVATAR_DATA_URI_BYTES)
+            ),
+        ];
+        for uri in bad_uris {
+            let msg = json!({"type": "avatar", "key": "mascot:A1", "dataUri": uri});
+            let result = decode_worker_line(msg.to_string().as_bytes());
+            assert_eq!(
+                result,
+                Err(DecodeError::InvalidField("invalid_avatar_data_uri")),
+                "uri len {}",
+                uri.len()
+            );
+        }
+        assert_eq!(
+            decode_worker_line(br#"{"type":"avatar","key":"mascot:A1"}"#),
+            Err(DecodeError::InvalidField("invalid_avatar_data_uri"))
+        );
+    }
+
+    #[test]
+    fn decode_snapshot_item_avatar_fields_shape_and_validation() {
+        let mut item = json!({
+            "id": "item-1", "kind": "bot", "source": "bot_item",
+            "state": "done", "unread": true, "title": "任务",
+            "startedAt": 1.0, "updatedAt": 2.0, "elapsedMs": 1000.0,
+            "avatarKey": "mascot:A1", "avatarBg": "#123abc", "avatarEmoji": "🤖"
+        });
+        let snap = json!({
+            "type": "snapshot", "seq": 1, "generatedAt": 1000.0,
+            "counts": {"working":0,"blocked":0,"waiting":0,"done":1,"failed":0,"unreadDone":1,"needsYou":0,"total":1},
+            "items": [item]
+        });
+        match decode_worker_line(snap.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Snapshot(s) => {
+                let parsed = &s.items[0];
+                assert_eq!(parsed.avatar_key.as_deref(), Some("mascot:A1"));
+                assert_eq!(parsed.avatar_bg.as_deref(), Some("#123abc"));
+                assert_eq!(parsed.avatar_emoji.as_deref(), Some("🤖"));
+                let encoded = serde_json::to_value(parsed).unwrap();
+                assert_eq!(encoded["avatarKey"], "mascot:A1");
+                assert_eq!(encoded["avatarBg"], "#123abc");
+                assert_eq!(encoded["avatarEmoji"], "🤖");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        for (field, bad) in [
+            ("avatarKey", json!("bad key")),
+            ("avatarBg", json!("red")),
+            ("avatarBg", json!("#12345")),
+            ("avatarEmoji", json!("12345678901234567")),
+            ("avatarEmoji", json!("bad\nemoji")),
+            ("avatarKey", json!(null)),
+            ("avatarBg", json!(123)),
+        ] {
+            item[field] = bad;
+            let bad_snap = json!({
+                "type": "snapshot", "seq": 1, "generatedAt": 1000.0,
+                "counts": {"working":0,"blocked":0,"waiting":0,"done":1,"failed":0,"unreadDone":1,"needsYou":0,"total":1},
+                "items": [item]
+            });
+            assert!(
+                decode_worker_line(bad_snap.to_string().as_bytes()).is_err(),
+                "{field} should reject"
+            );
+            item[field] = match field {
+                "avatarKey" => json!("mascot:A1"),
+                "avatarBg" => json!("#123abc"),
+                _ => json!("🤖"),
+            };
+        }
     }
 }

@@ -48,6 +48,7 @@ import {
   PROTOCOL_VERSION,
   createHelperMessageDecoder,
   encodeWorkerMessage,
+  type AvatarMessage,
   type ConfigMessage,
   type HelperToWorkerMessage,
   type NdjsonDecoder,
@@ -55,13 +56,16 @@ import {
   type ThemeMessage,
   type WorkerToHelperMessage
 } from './protocol'
-import type {
-  DockEdge,
-  HelperErrorInfo,
-  HelperPhase,
-  HelperPlatform,
-  HelperStatusView,
-  VisibilityMode
+import {
+  isAvatarDataUri,
+  isAvatarKey,
+  type DockEdge,
+  type HelperErrorInfo,
+  type HelperPhase,
+  type HelperPlatform,
+  type HelperStatusView,
+  type IslandPosition,
+  type VisibilityMode
 } from './types'
 
 export const DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
@@ -136,6 +140,8 @@ export interface HelperConfigInput {
   visibility: VisibilityMode
   dockEdge: DockEdge
   monitorBot: boolean
+  position?: IslandPosition | null
+  scale?: number
 }
 
 export interface HelperManagerOptions {
@@ -353,6 +359,10 @@ export class HelperManager {
   private configRevision = 0
   private theme: ThemeMessage | null = null
   private snapshot: SnapshotMessage | null = null
+  /** Desired raster avatars (key -> validated data URI). */
+  private avatars = new Map<string, string>()
+  /** Avatars already written to the current helper process (cleared on restart). */
+  private sentAvatars = new Map<string, string>()
   private stopRequested = false
 
   constructor(options: HelperManagerOptions = {}) {
@@ -1100,6 +1110,8 @@ export class HelperManager {
       settleReady: null
     }
     this.active = proc
+    // A new helper process gets a fresh avatar replay lifecycle.
+    this.sentAvatars.clear()
     this.pid = typeof child.pid === 'number' ? child.pid : null
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
@@ -1469,20 +1481,28 @@ export class HelperManager {
       monitorBot: input.monitorBot,
       locale: 'zh-CN'
     }
+    if (input.position !== undefined) next.position = input.position
+    if (input.scale !== undefined) next.scale = input.scale
     const previous = this.config
-    if (
-      previous &&
-      previous.visible === next.visible &&
-      previous.visibility === next.visibility &&
-      previous.dockEdge === next.dockEdge &&
-      previous.monitorBot === next.monitorBot
-    ) {
+    if (previous && configsEqual(previous, next)) {
       return
     }
     this.configRevision = next.revision
     this.config = next
     const proc = this.active
     if (proc?.ready) this.writeMessage(proc, next)
+  }
+
+  /** Updates the desired avatar set; each unique key/URI is sent once per helper process. */
+  setAvatars(avatars: Record<string, string>): void {
+    const next = new Map<string, string>()
+    for (const [key, dataUri] of Object.entries(avatars)) {
+      if (!isAvatarKey(key) || !isAvatarDataUri(dataUri)) continue
+      next.set(key, dataUri)
+    }
+    this.avatars = next
+    const proc = this.active
+    if (proc?.ready) this.flushAvatars(proc)
   }
 
   setTheme(mode: 'light' | 'dark'): void {
@@ -1503,6 +1523,15 @@ export class HelperManager {
     if (this.config) this.writeMessage(proc, this.config)
     if (this.theme) this.writeMessage(proc, this.theme)
     if (this.snapshot) this.writeMessage(proc, this.snapshot)
+    this.flushAvatars(proc)
+  }
+
+  private flushAvatars(proc: ActiveProcess): void {
+    for (const [key, dataUri] of this.avatars) {
+      if (this.sentAvatars.get(key) === dataUri) continue
+      const message: AvatarMessage = { type: 'avatar', key, dataUri }
+      if (this.writeMessage(proc, message)) this.sentAvatars.set(key, dataUri)
+    }
   }
 
   private writeMessage(proc: ActiveProcess, message: WorkerToHelperMessage): boolean {
@@ -1538,4 +1567,27 @@ export class HelperManager {
   get protocolVersion(): number {
     return PROTOCOL_VERSION
   }
+}
+
+function samePosition(
+  a: IslandPosition | null | undefined,
+  b: IslandPosition | null | undefined
+): boolean {
+  const ax = a?.x ?? null
+  const ay = a?.y ?? null
+  const bx = b?.x ?? null
+  const by = b?.y ?? null
+  return ax === bx && ay === by
+}
+
+function configsEqual(a: ConfigMessage, b: ConfigMessage): boolean {
+  return (
+    a.visible === b.visible &&
+    a.visibility === b.visibility &&
+    a.dockEdge === b.dockEdge &&
+    a.monitorBot === b.monitorBot &&
+    (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN') &&
+    samePosition(a.position, b.position) &&
+    a.scale === b.scale
+  )
 }

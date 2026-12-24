@@ -8,6 +8,62 @@
     '<circle class="ring-arc" cx="22" cy="22" r="19"></circle>' +
     '</svg>';
 
+  var BRAND_ICONS = {
+    claude:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="currentColor" d="M12 2l1.8 6.4L20 6l-4.4 4.3L22 12l-6.4 1.8L20 18l-6.2-2.2L12 22l-1.8-6.2L4 18l4.4-4.2L2 12l6.4-1.7L4 6l6.2 2.4z"/>' +
+      '</svg>',
+    codex:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/>' +
+      '</svg>',
+    antigravity:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="currentColor" d="M12 3l9 16H3z"/><circle fill="#0b1220" cx="12" cy="14" r="2.3"/>' +
+      '</svg>',
+    gemini:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="currentColor" d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10z"/>' +
+      '</svg>',
+    deepseek:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="currentColor" d="M3 14c3-5 7-7 11-6 2-3 5-4 7-4-1 2-1 4-2 5 2 1 3 3 2 6-2 3-6 5-10 4-4-1-7-2-8-5z"/>' +
+      '<circle fill="#0b1220" cx="15.5" cy="9.5" r="1.1"/>' +
+      '</svg>',
+    cursor:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="currentColor" d="M5 3l14 8-6 2-3 6z"/>' +
+      '</svg>',
+    opencode:
+      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 5l-2 14"/>' +
+      '</svg>'
+  };
+  var BRAND_KEYS = ['antigravity', 'opencode', 'deepseek', 'gemini', 'claude', 'cursor', 'codex'];
+
+  var DEFAULT_AVATAR_BG = '#b3dbf4';
+  var MAX_AVATAR_KEY_CHARS = 128;
+  var MAX_AVATAR_EMOJI_CHARS = 16;
+  var MAX_AVATAR_DATA_URI_CHARS = 220 * 1024;
+  var AVATAR_KEY_RE = /^[A-Za-z0-9:._-]+$/;
+  var AVATAR_BG_RE = /^#[0-9a-fA-F]{6}$/;
+  var AVATAR_URI_RE = /^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+  var DEFAULT_METRICS = {
+    capsuleThickness: 48,
+    capsulePad: 8,
+    slot: 36,
+    avatar: 28,
+    idleSlot: 30,
+    badge: 13,
+    shadowPad: 6,
+    cardGap: 6,
+    edgeMargin: 8,
+    cardWidth: 286,
+    cardHeight: 286,
+    cardScale: 0.85
+  };
+
   var COLORS = [
     '#3b82f6',
     '#8b5cf6',
@@ -36,10 +92,12 @@
   var state = {
     theme: 'dark',
     dockEdge: 'right',
+    cardSide: 'left',
     expanded: false,
     monitorBot: true,
     visible: false,
     receivedAtLocal: Date.now(),
+    position: null,
     snapshot: null
   };
 
@@ -54,6 +112,14 @@
   var dragStartX = 0;
   var dragStartY = 0;
   var dragStartEdge = null;
+  var dragStartPosition = null;
+  var suppressNextClick = false;
+  var avatarCache = Object.create(null);
+  var failedAvatars = Object.create(null);
+
+  function hasOwn(obj, key) {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+  }
 
   function send(message) {
     try {
@@ -89,17 +155,25 @@
   }
 
   function displayName(item) {
-    var name = textOr(item.agent, '');
+    var name;
+    if (item.kind === 'bot') {
+      name = textOr(item.botName, '');
+      if (!name) {
+        name = textOr(item.agent, '');
+      }
+      if (!name) {
+        name = textOr(item.workspaceName, '');
+      }
+      return name || 'Bot';
+    }
+    name = textOr(item.agent, '');
     if (!name) {
       name = textOr(item.botName, '');
     }
     if (!name) {
       name = textOr(item.workspaceName, '');
     }
-    if (!name) {
-      name = item.kind === 'bot' ? 'Bot' : 'Agent';
-    }
-    return name;
+    return name || 'Agent';
   }
 
   function taskTitle(item) {
@@ -254,6 +328,240 @@
     send({ type: 'dismiss_all' });
   }
 
+  /* ---------------- Avatar validation and painting ---------------- */
+
+  function isValidAvatarKey(key) {
+    return (
+      typeof key === 'string' &&
+      key.length > 0 &&
+      key.length <= MAX_AVATAR_KEY_CHARS &&
+      AVATAR_KEY_RE.test(key)
+    );
+  }
+
+  function isValidAvatarBg(bg) {
+    return typeof bg === 'string' && AVATAR_BG_RE.test(bg);
+  }
+
+  function isValidAvatarEmoji(value) {
+    return (
+      typeof value === 'string' &&
+      value.length > 0 &&
+      value.length <= MAX_AVATAR_EMOJI_CHARS &&
+      !/[\u0000-\u001f\u007f]/.test(value)
+    );
+  }
+
+  function isValidAvatarDataUri(uri) {
+    return (
+      typeof uri === 'string' &&
+      uri.length > 0 &&
+      uri.length <= MAX_AVATAR_DATA_URI_CHARS &&
+      AVATAR_URI_RE.test(uri)
+    );
+  }
+
+  function normalizeAgent(agent) {
+    return typeof agent === 'string' ? agent.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  }
+
+  function brandSvgFor(agent) {
+    var normalized = normalizeAgent(agent);
+    if (!normalized) {
+      return null;
+    }
+    for (var i = 0; i < BRAND_KEYS.length; i += 1) {
+      var key = BRAND_KEYS[i];
+      if (normalized.indexOf(key) !== -1) {
+        return BRAND_ICONS[key];
+      }
+    }
+    return null;
+  }
+
+  function avatarMode(item, name) {
+    var key = isValidAvatarKey(item.avatarKey) ? item.avatarKey : null;
+    if (key && !failedAvatars[key]) {
+      var uri = avatarCache[key];
+      if (isValidAvatarDataUri(uri)) {
+        return {
+          kind: 'image',
+          key: key,
+          uri: uri,
+          bg: isValidAvatarBg(item.avatarBg) ? item.avatarBg : DEFAULT_AVATAR_BG
+        };
+      }
+    }
+    if (isValidAvatarEmoji(item.avatarEmoji)) {
+      return { kind: 'emoji', text: item.avatarEmoji };
+    }
+    if (item.kind === 'agent') {
+      var svg = brandSvgFor(item.agent);
+      if (svg) {
+        return { kind: 'brand', svg: svg, bg: colorFor(textOr(item.agent, name)) };
+      }
+    }
+    return { kind: 'initial', text: initialOf(name), bg: colorFor(name) };
+  }
+
+  function paintAvatar(container, item, name, isRow) {
+    var dot = isRow ? container.querySelector('.row-dot') : null;
+    container.textContent = '';
+    var baseClass = isRow ? 'row-avatar' : 'avatar';
+    container.className = baseClass;
+    var mode = avatarMode(item, name);
+    if (mode.kind === 'image') {
+      container.setAttribute('data-avatar-key', mode.key);
+      container.style.backgroundColor = mode.bg;
+      var img = el('img', 'avatar-img');
+      img.setAttribute('src', mode.uri);
+      img.setAttribute('alt', '');
+      img.setAttribute('draggable', 'false');
+      img.addEventListener('error', function () {
+        failedAvatars[mode.key] = true;
+        paintAvatar(container, item, name, isRow);
+      });
+      container.appendChild(img);
+    } else if (mode.kind === 'emoji') {
+      container.setAttribute('data-avatar-key', '');
+      container.className = baseClass + ' avatar-emoji';
+      container.style.backgroundColor = 'transparent';
+      container.appendChild(el('span', 'avatar-glyph', mode.text));
+    } else if (mode.kind === 'brand') {
+      container.setAttribute('data-avatar-key', '');
+      container.className = baseClass + ' avatar-brand';
+      container.style.backgroundColor = mode.bg;
+      var brand = el('span', 'avatar-glyph');
+      brand.innerHTML = mode.svg;
+      container.appendChild(brand);
+    } else {
+      container.setAttribute('data-avatar-key', '');
+      container.style.backgroundColor = mode.bg;
+      container.appendChild(el('span', 'avatar-glyph', mode.text));
+    }
+    container.__avatarInfo = { item: item, name: name, isRow: isRow };
+    if (dot) {
+      container.appendChild(dot);
+    }
+  }
+
+  function repaintAvatarsFor(key) {
+    var nodes = [];
+    var slots = shell.querySelectorAll('.avatar');
+    var rows = shell.querySelectorAll('.row-avatar');
+    for (var i = 0; i < slots.length; i += 1) {
+      nodes.push(slots[i]);
+    }
+    for (var j = 0; j < rows.length; j += 1) {
+      nodes.push(rows[j]);
+    }
+    for (var k = 0; k < nodes.length; k += 1) {
+      var info = nodes[k].__avatarInfo;
+      if (!info) {
+        continue;
+      }
+      if (info.item && info.item.avatarKey === key) {
+        paintAvatar(nodes[k], info.item, info.name, info.isRow);
+      }
+    }
+  }
+
+  function setAvatar(key, dataUri) {
+    if (!isValidAvatarKey(key) || !isValidAvatarDataUri(dataUri)) {
+      return false;
+    }
+    avatarCache[key] = dataUri;
+    delete failedAvatars[key];
+    repaintAvatarsFor(key);
+    return true;
+  }
+
+  /* ---------------- Layout scale and card side ---------------- */
+
+  function setCssVar(name, value) {
+    if (shell.style && typeof shell.style.setProperty === 'function') {
+      shell.style.setProperty(name, value);
+    } else if (shell.style) {
+      shell.style[name] = value;
+    }
+  }
+
+  function metricNumber(metrics, names, fallback) {
+    for (var i = 0; i < names.length; i += 1) {
+      if (hasOwn(metrics, names[i])) {
+        var value = metrics[names[i]];
+        if (typeof value === 'number' && isFinite(value) && value > 0 && value <= 4000) {
+          return value;
+        }
+      }
+    }
+    return fallback;
+  }
+
+  function applyMetrics(payload) {
+    var metrics = isObject(payload.metrics) ? payload.metrics : {};
+    var thickness = metricNumber(metrics, ['capsuleThickness', 'capsule_thickness'], DEFAULT_METRICS.capsuleThickness);
+    var pad = metricNumber(metrics, ['capsulePad', 'capsule_pad'], DEFAULT_METRICS.capsulePad);
+    var slot = metricNumber(metrics, ['slot', 'slotSize', 'slot_size'], DEFAULT_METRICS.slot);
+    var avatar = metricNumber(metrics, ['avatar', 'avatarSize', 'avatar_size'], DEFAULT_METRICS.avatar);
+    var idleSlot = metricNumber(metrics, ['idleSlot', 'idle_slot'], DEFAULT_METRICS.idleSlot);
+    var badge = metricNumber(metrics, ['badge', 'badgeSize', 'badge_size'], DEFAULT_METRICS.badge);
+    var shadowPad = metricNumber(metrics, ['shadowPad', 'shadow_pad'], DEFAULT_METRICS.shadowPad);
+    var cardGap = metricNumber(metrics, ['cardGap', 'card_gap'], DEFAULT_METRICS.cardGap);
+    var edgeMargin = metricNumber(metrics, ['edgeMargin', 'edge_margin'], DEFAULT_METRICS.edgeMargin);
+    var cardWidth = metricNumber(metrics, ['cardWidth', 'card_width'], DEFAULT_METRICS.cardWidth);
+    var cardHeight = metricNumber(metrics, ['cardHeight', 'card_height'], DEFAULT_METRICS.cardHeight);
+    var cardScale = metricNumber(metrics, ['cardScale', 'card_scale'], DEFAULT_METRICS.cardScale);
+    setCssVar('--capsule-thickness', thickness + 'px');
+    setCssVar('--capsule-pad', pad + 'px');
+    setCssVar('--slot-size', slot + 'px');
+    setCssVar('--avatar-size', avatar + 'px');
+    setCssVar('--idle-slot', idleSlot + 'px');
+    setCssVar('--badge-size', badge + 'px');
+    setCssVar('--shadow-pad', shadowPad + 'px');
+    setCssVar('--card-gap', cardGap + 'px');
+    setCssVar('--edge-margin', edgeMargin + 'px');
+    setCssVar('--card-width', cardWidth + 'px');
+    setCssVar('--card-height', cardHeight + 'px');
+    setCssVar('--card-scale', String(cardScale));
+  }
+
+  function defaultCardSide(edge) {
+    if (edge === 'left') {
+      return 'right';
+    }
+    if (edge === 'top') {
+      return 'bottom';
+    }
+    return 'left';
+  }
+
+  function validCardSide(value) {
+    return value === 'left' || value === 'right' || value === 'top' || value === 'bottom';
+  }
+
+  function safePosition(value) {
+    if (
+      isObject(value) &&
+      typeof value.x === 'number' &&
+      typeof value.y === 'number' &&
+      isFinite(value.x) &&
+      isFinite(value.y) &&
+      Math.abs(value.x) <= 100000 &&
+      Math.abs(value.y) <= 100000
+    ) {
+      return { x: value.x, y: value.y };
+    }
+    return null;
+  }
+
+  function positionKey(position) {
+    if (!position) {
+      return 'null';
+    }
+    return position.x + ',' + position.y;
+  }
+
   /* ---------------- Capsule rendering ---------------- */
 
   function buildSlot(item) {
@@ -267,8 +575,8 @@
     slot.title = name + ' · ' + taskTitle(item);
     slot.innerHTML = SVG_TEMPLATE;
 
-    var avatar = el('span', 'avatar', initialOf(name));
-    avatar.style.backgroundColor = colorFor(name);
+    var avatar = el('span', 'avatar');
+    paintAvatar(avatar, item, name, false);
     slot.appendChild(avatar);
 
     if (item.state === 'done' && item.unread) {
@@ -291,6 +599,13 @@
 
     slot.addEventListener('click', function (event) {
       event.stopPropagation();
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        if (typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
+        return;
+      }
       jump(item.id);
     });
     return slot;
@@ -335,10 +650,10 @@
     row.setAttribute('role', 'button');
     row.tabIndex = 0;
 
-    var avatar = el('div', 'row-avatar', initialOf(name));
-    avatar.style.backgroundColor = colorFor(name);
+    var avatar = el('div', 'row-avatar');
     var dot = el('span', 'row-dot');
     avatar.appendChild(dot);
+    paintAvatar(avatar, item, name, true);
     row.appendChild(avatar);
 
     var body = el('div', 'row-body');
@@ -389,7 +704,9 @@
         if (event.key !== 'Enter' && event.key !== ' ') {
           return;
         }
-        event.preventDefault();
+        if (typeof event.preventDefault === 'function') {
+          event.preventDefault();
+        }
       }
       jump(item.id);
     }
@@ -447,7 +764,7 @@
     for (var i = 0; i < items.length; i += 1) {
       var item = items[i];
       if (item.state === 'done' && item.unread === true) {
-        var prev = seenItems[item.id];
+        var prev = hasOwn(seenItems, item.id) ? seenItems[item.id] : null;
         if (!prev || prev.state !== 'done' || prev.unread !== true) {
           fresh.push(item);
         }
@@ -473,6 +790,7 @@
   function render() {
     shell.setAttribute('data-theme', state.theme);
     shell.setAttribute('data-edge', state.dockEdge);
+    shell.setAttribute('data-card-side', state.cardSide);
     shell.setAttribute('data-expanded', state.expanded ? 'true' : 'false');
     shell.setAttribute('data-visible', state.visible ? 'true' : 'false');
 
@@ -528,18 +846,38 @@
     var nextItems = snapshot ? snapshot.items : [];
     var freshDone = detectNewCompletions(nextItems);
 
+    applyMetrics(payload);
+
     if (payload.theme === 'light' || payload.theme === 'dark') {
       state.theme = payload.theme;
     }
+    var edgeChangedDuringDrag = false;
     if (payload.dockEdge === 'left' || payload.dockEdge === 'right' || payload.dockEdge === 'top') {
       // A drag whose settled dock edge changed has completed. State pushes
       // during the gesture (expanded collapse, snapshots) must not cancel a
       // pending pointer press or native drag.
       if (dragging && dragStarted && dragStartEdge !== null && payload.dockEdge !== dragStartEdge) {
-        clearDragState();
+        edgeChangedDuringDrag = true;
       }
       state.dockEdge = payload.dockEdge;
     }
+
+    var hasPosition = hasOwn(payload, 'position');
+    var nextPosition = hasPosition ? safePosition(payload.position) : state.position;
+    var positionChangedDuringDrag =
+      dragging &&
+      dragStarted &&
+      dragStartPosition !== null &&
+      hasPosition &&
+      positionKey(nextPosition) !== dragStartPosition;
+    if (edgeChangedDuringDrag || positionChangedDuringDrag) {
+      clearDragState();
+    }
+    state.position = nextPosition;
+
+    state.cardSide = validCardSide(payload.cardSide)
+      ? payload.cardSide
+      : defaultCardSide(state.dockEdge);
     state.expanded = payload.expanded === true;
     state.monitorBot = payload.monitorBot !== false;
     state.visible = payload.visible === true;
@@ -548,7 +886,7 @@
     }
     state.snapshot = snapshot;
 
-    var map = {};
+    var map = Object.create(null);
     for (var i = 0; i < nextItems.length; i += 1) {
       map[nextItems[i].id] = { state: nextItems[i].state, unread: nextItems[i].unread === true };
     }
@@ -611,6 +949,7 @@
     dragStarted = false;
     dragPointerId = null;
     dragStartEdge = null;
+    dragStartPosition = null;
   }
 
   function beginDrag(event) {
@@ -619,12 +958,14 @@
     }
     event.preventDefault();
     event.stopPropagation();
+    suppressNextClick = false;
     dragging = true;
     dragStarted = false;
     dragPointerId = event.pointerId !== undefined ? event.pointerId : null;
     dragStartX = event.clientX || 0;
     dragStartY = event.clientY || 0;
     dragStartEdge = state.dockEdge;
+    dragStartPosition = positionKey(state.position);
     cancelHoverEnter();
     cancelHoverLeave();
   }
@@ -640,6 +981,7 @@
     var dy = (event.clientY || 0) - dragStartY;
     if (dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX) {
       dragStarted = true;
+      suppressNextClick = true;
       // Collapse the expanded card only once the press becomes a real drag,
       // immediately before asking the native side to start tracking.
       send({ type: 'hover', hovered: false });
@@ -666,12 +1008,9 @@
     document.documentElement.addEventListener('mouseenter', requestExpand);
     document.documentElement.addEventListener('mouseleave', requestCollapse);
 
-    capsule.addEventListener('pointerdown', function (event) {
-      var target = event.target;
-      if (target === capsule || (target && target.classList && target.classList.contains('drag-handle'))) {
-        beginDrag(event);
-      }
-    });
+    // Any press inside the capsule (background, drag grip, or a slot) can
+    // become a drag; releases below the 4px threshold still act as clicks.
+    capsule.addEventListener('pointerdown', beginDrag);
 
     window.addEventListener('pointermove', continueDrag);
     window.addEventListener('pointerup', endDrag);
@@ -690,7 +1029,8 @@
   }
 
   window.__agentIsland = {
-    applyState: applyState
+    applyState: applyState,
+    setAvatar: setAvatar
   };
 
   bindEvents();

@@ -55,6 +55,18 @@ export interface IslandItemView {
   question?: string
   botName?: string
   itemNumber?: number
+  /** Stable key for a raster avatar sent separately via the `avatar` message. */
+  avatarKey?: string
+  /** Background colour for a transparent mascot avatar (`#rrggbb`). */
+  avatarBg?: string
+  /** Legacy emoji avatar (small, sanitized). */
+  avatarEmoji?: string
+}
+
+/** Free-drag screen coordinates (capsule top-left anchor in logical pixels). */
+export interface IslandPosition {
+  x: number
+  y: number
 }
 
 export interface IslandCounts {
@@ -76,6 +88,8 @@ export interface IslandSettings {
   enableBotMonitor: boolean
   enableNotifications: boolean
   helperBinaryPath: string
+  /** Floating-island display scale, 0.6..1.3 (default 0.8). */
+  islandScale: number
 }
 
 export type HelperPhase =
@@ -148,6 +162,10 @@ export interface IslandStateView {
   protocolVersion: number
   platform: HelperPlatform | null
   helperVersion: string
+  /** True when the person dragged the island away from the dock edge. */
+  customPosition: IslandPosition | null
+  /** Validated raster avatar data URIs keyed by `avatarKey` (panel preview). */
+  avatars?: Record<string, string>
 }
 
 /** Response shape every panel mutation returns. */
@@ -172,6 +190,64 @@ export interface JumpFailure {
 }
 
 export const MAX_HELPER_PATH_LENGTH = 1024
+export const MAX_AVATAR_KEY_CHARS = 128
+export const MAX_AVATAR_EMOJI_CHARS = 16
+export const MAX_AVATAR_DATA_URI_CHARS = 220 * 1024
+export const AVATAR_KEY_PATTERN = /^[A-Za-z0-9:._-]+$/
+export const AVATAR_BG_PATTERN = /^#[0-9a-fA-F]{6}$/
+export const AVATAR_DATA_URI_PATTERN = /^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/
+export const AVATAR_EMOJI_PATTERN = /^[^\u0000-\u001f\u007f]*$/
+
+export function isAvatarKey(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= MAX_AVATAR_KEY_CHARS &&
+    AVATAR_KEY_PATTERN.test(value)
+  )
+}
+
+export function isAvatarBg(value: unknown): value is string {
+  return typeof value === 'string' && AVATAR_BG_PATTERN.test(value)
+}
+
+export function isAvatarEmoji(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_AVATAR_EMOJI_CHARS &&
+    AVATAR_EMOJI_PATTERN.test(value)
+  )
+}
+
+/** Accepts only base64 PNG/WebP data URIs within the protocol's size cap. */
+export function isAvatarDataUri(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= MAX_AVATAR_DATA_URI_CHARS &&
+    AVATAR_DATA_URI_PATTERN.test(value)
+  )
+}
+
+export function isIslandPosition(value: unknown): value is IslandPosition {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  const x = record.x
+  const y = record.y
+  return (
+    typeof x === 'number' &&
+    typeof y === 'number' &&
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    x >= -100000 &&
+    x <= 100000 &&
+    y >= -100000 &&
+    y <= 100000
+  )
+}
+
+export const MIN_ISLAND_SCALE = 0.6
+export const DEFAULT_ISLAND_SCALE = 0.8
+export const MAX_ISLAND_SCALE = 1.3
 
 export const ISLAND_STATES: readonly AgentState[] = [
   'working',

@@ -19,9 +19,11 @@ import {
 } from './agent-tracker'
 import {
   BotTracker,
+  type BotAvatarResolver,
   type BotCli,
   type BotTrackerOptions
 } from './bot-tracker'
+import { BotAvatarStore } from './bot-avatar'
 import { createOrcaCli, type OrcaCli } from './cli'
 import {
   HelperManager,
@@ -54,17 +56,21 @@ import {
   parseSettings,
   validateSettingsPatch
 } from './settings'
-import type {
-  HelperPlatform,
-  HelperStatusView,
-  IslandActionResult,
-  IslandCounts,
-  IslandItemView,
-  IslandSettings,
-  IslandStateView,
-  JumpResponse,
-  JumpTarget,
-  ThemeMode
+import {
+  isAvatarBg,
+  isAvatarEmoji,
+  isAvatarKey,
+  type HelperPlatform,
+  type HelperStatusView,
+  type IslandActionResult,
+  type IslandCounts,
+  type IslandItemView,
+  type IslandPosition,
+  type IslandSettings,
+  type IslandStateView,
+  type JumpResponse,
+  type JumpTarget,
+  type ThemeMode
 } from './types'
 
 export const STATUS_BAR_ID = 'island'
@@ -72,6 +78,7 @@ export const PANEL_ID = 'console'
 export const VISIBLE_STORAGE_KEY = 'islandVisible'
 export const HELPER_ENABLED_STORAGE_KEY = 'helperEnabled'
 export const THEME_STORAGE_KEY = 'islandTheme'
+export const POSITION_STORAGE_KEY = 'islandPosition'
 const NOTIFY_COOLDOWN_MS = 1200
 
 export interface RuntimeOverrides {
@@ -97,6 +104,8 @@ export interface RuntimeOverrides {
   skipSnapshot?: boolean
   /** Extra BotTracker options (tests). */
   botTrackerOptions?: Partial<BotTrackerOptions>
+  /** Local Bot avatar resolver override (tests); defaults to BotAvatarStore. */
+  avatarResolver?: BotAvatarResolver
 }
 
 function describeError(error: unknown): string {
@@ -115,6 +124,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Clamps an item into the bounds the NDJSON protocol validates, so a long
  *  task title can never make the whole snapshot undeliverable. */
+function finiteClamped(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  return Math.max(-100000, Math.min(100000, value))
+}
+
+/** Reads a persisted free-drag position, clamping coordinates and rejecting junk. */
+export function sanitizeStoredPosition(value: unknown): IslandPosition | null {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const x = finiteClamped(record.x)
+  const y = finiteClamped(record.y)
+  if (x === null || y === null) return null
+  return { x, y }
+}
+
+function samePosition(a: IslandPosition | null, b: IslandPosition | null): boolean {
+  return a?.x === b?.x && a?.y === b?.y
+}
+
 export function toSnapshotItem(item: IslandItemView): IslandItemView {
   const out: IslandItemView = {
     id: clipText(item.id, 512) || 'item',
@@ -139,6 +168,9 @@ export function toSnapshotItem(item: IslandItemView): IslandItemView {
   if (item.question !== undefined) out.question = clipText(item.question, 3990)
   if (item.botName !== undefined) out.botName = clipText(item.botName, 250)
   if (item.itemNumber !== undefined) out.itemNumber = item.itemNumber
+  if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey
+  if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg
+  if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji
   const target = sanitizeJumpTarget(item.target)
   if (target) out.target = target
   return out
@@ -175,7 +207,9 @@ export class AgentIslandRuntime {
   private readonly cli: OrcaCli | null
   private readonly disposables: { dispose(): void }[] = []
 
+  private readonly botAvatars: BotAvatarResolver
   private settings: IslandSettings = { ...DEFAULT_SETTINGS }
+  private customPosition: IslandPosition | null = null
   private islandVisible = true
   private helperEnabled = false
   private theme: ThemeMode = 'dark'
@@ -246,6 +280,14 @@ export class AgentIslandRuntime {
       onChange: (reason) => this.pushState(`agent:${reason}`)
     })
 
+    this.botAvatars =
+      overrides.avatarResolver ??
+      new BotAvatarStore({
+        ...(overrides.homeDir !== undefined ? { homeDir: overrides.homeDir } : {}),
+        ...(overrides.env ? { env: overrides.env } : {}),
+        ...(overrides.nodePlatform ? { platform: overrides.nodePlatform } : {}),
+        log: (message) => log(message)
+      })
     const cliBridge: BotCli = {
       listBots: () => this.getCli().listBots(),
       listItems: (bot, options) => this.getCli().listItems(bot, options),
@@ -253,6 +295,7 @@ export class AgentIslandRuntime {
     }
     this.botTracker = new BotTracker({
       cli: cliBridge,
+      avatars: this.botAvatars,
       now: this.now,
       log,
       onChange: (reason) => this.pushState(`bot:${reason}`),
@@ -412,6 +455,20 @@ export class AgentIslandRuntime {
     } catch (error) {
       this.log(`读取 islandTheme 失败：${describeError(error)}`)
     }
+    try {
+      const position = await this.orca.storage.get(POSITION_STORAGE_KEY)
+      this.customPosition = sanitizeStoredPosition(position)
+    } catch (error) {
+      this.log(`读取 islandPosition 失败：${describeError(error)}`)
+    }
+  }
+
+  private async persistPosition(position: IslandPosition | null): Promise<void> {
+    try {
+      await this.orca.storage.set(POSITION_STORAGE_KEY, position as unknown as JsonValue)
+    } catch (error) {
+      this.log(`写入 ${POSITION_STORAGE_KEY} 失败：${describeError(error)}`)
+    }
   }
 
   private async persistTheme(mode: ThemeMode): Promise<void> {
@@ -462,6 +519,10 @@ export class AgentIslandRuntime {
     this.botTracker.setEnabled(next.enableBotMonitor)
     this.helper.setCustomPath(next.helperBinaryPath)
     this.updateBotAdaptive()
+    if (!initial && previous.dockEdge !== next.dockEdge) {
+      this.customPosition = null
+      void this.persistPosition(null)
+    }
     if (!initial && previous.helperBinaryPath !== next.helperBinaryPath) {
       void this.handleCustomPathChanged().catch((error) =>
         this.log(`应用 Helper 路径失败：${describeError(error)}`)
@@ -530,9 +591,23 @@ export class AgentIslandRuntime {
         break
       }
       case 'dock_moved': {
-        if (this.settings.dockEdge === message.edge) break
-        this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge })
-        void this.writeSetting('dockEdge', message.edge).catch(() => {})
+        const edgeChanged = this.settings.dockEdge !== message.edge
+        const hasCoords =
+          typeof message.x === 'number' &&
+          Number.isFinite(message.x) &&
+          typeof message.y === 'number' &&
+          Number.isFinite(message.y)
+        const nextPosition = hasCoords
+          ? sanitizeStoredPosition({ x: message.x, y: message.y })
+          : null
+        const positionChanged = !samePosition(this.customPosition, nextPosition)
+        if (!edgeChanged && !positionChanged) break
+        if (edgeChanged) {
+          this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge })
+          void this.writeSetting('dockEdge', message.edge).catch(() => {})
+        }
+        this.customPosition = nextPosition
+        void this.persistPosition(nextPosition)
         this.pushState('dock-moved')
         break
       }
@@ -731,7 +806,9 @@ export class AgentIslandRuntime {
       degradedReason,
       protocolVersion: PROTOCOL_VERSION,
       platform: helper.platform,
-      helperVersion: helper.version
+      helperVersion: helper.version,
+      customPosition: this.customPosition ? { ...this.customPosition } : null,
+      avatars: this.botTracker.getAvatarDataUris()
     }
   }
 
@@ -754,10 +831,13 @@ export class AgentIslandRuntime {
         visible: this.islandVisible,
         visibility: this.settings.visibility,
         dockEdge: this.settings.dockEdge,
-        monitorBot: this.settings.enableBotMonitor
+        monitorBot: this.settings.enableBotMonitor,
+        position: this.customPosition ? { ...this.customPosition } : null,
+        scale: this.settings.islandScale
       })
       this.helper.setTheme(this.theme)
       this.helper.setSnapshot(snapshot)
+      this.helper.setAvatars(state.avatars ?? {})
       void this.updateStatusBar(state).catch((error) =>
         this.log(`statusBar.update 失败：${describeError(error)}`)
       )
@@ -818,7 +898,8 @@ export class AgentIslandRuntime {
       'island.settings.update': (input) => this.handleSettingsUpdateRequest(input),
       'island.theme.sync': (input) => this.handleThemeSyncRequest(input),
       'island.helper.download': () => this.handleHelperDownloadRequest(),
-      'island.helper.restart': () => this.handleHelperRestartRequest()
+      'island.helper.restart': () => this.handleHelperRestartRequest(),
+      'island.position.reset': () => this.handlePositionResetRequest()
     }
     for (const name of PANEL_REQUEST_NAMES) {
       try {
@@ -981,6 +1062,13 @@ export class AgentIslandRuntime {
 
   private async handleHelperRestartRequest(): Promise<IslandActionResult> {
     return this.restartHelper()
+  }
+
+  private async handlePositionResetRequest(): Promise<IslandActionResult> {
+    this.customPosition = null
+    await this.persistPosition(null)
+    this.pushState('position-reset')
+    return { ok: true, state: this.getState() }
   }
 
   // -------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Agent Island Worker ⇄ Helper 协议（v1）
 
-本文档是 **TypeScript Worker**（`src/protocol.ts`）与 **原生 Helper**（Rust，`helper/src/protocol.rs`）之间 NDJSON 协议的字段级契约。Worker 侧实现与校验逻辑以 `src/protocol.ts` 为准，`test/protocol.test.ts` 覆盖了解码容错、编码与边界情况；Rust 侧逐字段镜像同一套校验，`helper/src/protocol.rs` 的 11 个单测与 `scripts/helper-smoke.mjs` 真实进程冒烟覆盖同等边界。
+本文档是 **TypeScript Worker**（`src/protocol.ts`）与 **原生 Helper**（Rust，`helper/src/protocol.rs`）之间 NDJSON 协议的字段级契约。Worker 侧实现与校验逻辑以 `src/protocol.ts` 为准，`test/protocol.test.ts` 覆盖了解码容错、编码与边界情况；Rust 侧逐字段镜像同一套校验，`helper/src/protocol.rs` 协议单测与 `scripts/helper-smoke.mjs` 真实进程冒烟覆盖同等边界。
 
 ## 1. 传输方式
 
@@ -40,12 +40,13 @@
 
 ## 3. 消息类型总览
 
-### Worker → Helper（4 种）
+### Worker → Helper（5 种）
 
 | `type` | 作用 |
 | --- | --- |
 | `snapshot` | 完整状态快照（胶囊与悬停卡片的数据源） |
-| `config` | 显示开关、可见时机、停靠边缘、区域设置 |
+| `config` | 显示开关、可见时机、停靠边缘、自由位置、缩放比例、区域设置 |
+| `avatar` | 按 `avatarKey` 下发经过校验的 PNG/WebP 头像 data URI |
 | `theme` | `light` / `dark` |
 | `shutdown` | 请求 Helper 退出 |
 
@@ -57,7 +58,7 @@
 | `focus_workspace` | 点击了工作区条目 |
 | `open_bot_chat` | 点击了 Bot 事项或 Bot 会话 |
 | `dismiss_done` | 清除一条或全部“完工未读”标记 |
-| `dock_moved` | 用户把悬浮岛拖到了另一条边缘 |
+| `dock_moved` | 用户拖拽结束：上报停靠边缘与（可选）自由位置坐标 |
 | `orca_visibility_changed` | Helper 的 OS 钩子观察到 Orca 最小化/恢复/焦点变化 |
 | `ready` | Helper 启动完成；Worker 收到后才认为“运行中” |
 | `error` | Helper 报告问题；`fatal: true` 表示即将退出 |
@@ -127,8 +128,13 @@
   question?: string          // Bot Needs you 的提问/描述
   botName?: string
   itemNumber?: number
+  avatarKey?: string          // 1..128 字符，^[A-Za-z0-9:._-]+$；仅作本地头像映射键，不含 URL
+  avatarBg?: string           // 严格 #rrggbb；不合法时忽略
+  avatarEmoji?: string        // 最多 16 个 UTF-16 码元，不含控制字符
 }
 ```
+
+Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json`，绝不访问网络、绝不把 SVG 传入 Web UI。`mascot:<ID>` 对应 Orca 安装资源中的透明 WebP，`upload:<version>:<digest>` 对应 Bot 目录内上传的 PNG，旧式 emoji 进入 `avatarEmoji`；`fitSnapshotMessage()` 与 Rust 解码器都会严格校验这些字段，非法值被丢弃而不是原样下发。
 
 ### `config`
 
@@ -140,7 +146,9 @@
   "visibility": "when-minimized",
   "dockEdge": "right",
   "monitorBot": true,
-  "locale": "zh-CN"
+  "locale": "zh-CN",
+  "position": { "x": 120.5, "y": -240 },
+  "scale": 0.8
 }
 ```
 
@@ -149,11 +157,32 @@
 | `revision` | 整数 ≥ 1 | Worker 侧单调递增；Helper 忽略旧 revision |
 | `visible` | boolean | 悬浮岛总开关（面板/命令切换） |
 | `visibility` | `'when-minimized' \| 'when-unfocused' \| 'always'` | 何时显示 |
-| `dockEdge` | `'left' \| 'right' \| 'top'` | 停靠边缘 |
+| `dockEdge` | `'left' \| 'right' \| 'top'` | 停靠边缘（无自由坐标时按边缘居中，并作为卡片展开方向的基准） |
 | `monitorBot` | boolean | 是否启用 Bot 监控（仅展示用提示） |
 | `locale` | `'zh-CN'` | v0.1 固定中文 |
+| `position` | 可选 `{ x, y } \| null` | 自由拖拽后胶囊窗口左上角的屏幕坐标（有限数值，Worker 存储时钳制在 `[-100000, 100000]`）；缺失或 `null` 表示按 `dockEdge` 边缘居中。Rust 侧拒绝非有限/非数值坐标 |
+| `scale` | 可选 number | 悬浮岛缩放比例，`0.6..=1.3`，缺省 `0.8`；非法值在 TS/Rust 两侧均判为无效消息。Helper 用它计算胶囊、槽位、头像、徽标与悬停卡片的像素尺寸并通过 UI payload 的 `scale` + `metrics` 下发 |
 
 > 可见性判定：Worker 把 `visible`、`visibility` 与最新 `orca_visibility_changed` 结合后决定是否真正显示；Helper 也按收到的 `config` 与最近一次采集到的 Orca 窗口状态自行判定当前是否应显示（`when-minimized` 且 Orca 不可见；`when-unfocused` 且 Orca 失焦；`always` 始终显示；`visible: false` 一律隐藏）。在 Helper 尚未获得 Orca 状态前一律隐藏。找不到 Orca 窗口或进程时，Helper 上报 `orcaVisible: false`、`orcaFocused: false`。`config.revision` 与 `snapshot.seq` 分别单调：小于等于已见值的消息被忽略并丢弃，不触发 UI 更新。
+>
+> 自由定位：当 `position` 存在时，Helper 以该坐标为胶囊锚点自由放置（不再强制吸附最近边缘），并随缩放/DPI 钳制到所在显示器工作区内；展开悬停卡片时保持胶囊在屏幕上的位置不变，按胶囊中心相对工作区中心的位置自动选择卡片在左/右/上/下哪一侧并钳制整窗，Worker 随后在 `island.state` / UI payload 的 `cardSide` 中同步该方向。更改 `dockEdge` 设置会清除 Worker 持久化的 `islandPosition` 并回到边缘居中；面板提供“重置居中”（`island.position.reset`）。
+
+### `avatar`
+
+```json
+{
+  "type": "avatar",
+  "key": "mascot:A1",
+  "dataUri": "data:image/webp;base64,UklGR..."
+}
+```
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `key` | string | 与 `IslandItemView.avatarKey` 对应的头像键：1..128 字符，仅允许 `^[A-Za-z0-9:._-]+$` |
+| `dataUri` | string | 仅允许 `^data:image/(png\|webp);base64,[A-Za-z0-9+/=]+$`，总长度不超过 `220 * 1024` 字符；拒绝 SVG、HTTP(S)、javascript:、裸 data 与非 base64 负载 |
+
+Worker 侧 `HelperManager.setAvatars()` 只把通过校验的键值保留在内存映射中；同一 Helper 进程内每个唯一 `key -> dataUri` 仅写一次，进程重启或新进程启动后在 `ready` 时经 `flushState()` 全量补发；uri 变化时重新下发。Rust 侧 `SessionState` 以最多 64 条的表格保存头像（超过时淘汰最旧项），`Engine` 以独立脚本 `window.__agentIsland.setAvatar(key, dataUri)` 增量注入并在页面重建或 `ready` 后重放，避免把 base64 头像塞进每次 `snapshot` 状态脚本。Helper UI 只接受校验通过的键与 PNG/WebP data URI；`<img>` 加载失败时回退到 emoji / 内置 Agent 品牌图标 / 首字母。
 
 ### `theme`
 
@@ -223,7 +252,10 @@ Worker 动作：`orca window focus main --json` → host `terminal.focus`（失�
 { "type": "dock_moved", "edge": "left", "x": 12, "y": 640 }
 ```
 
-`edge` 必填（`left`/`right`/`top`）；`x`、`y` 可选，仅作日志/调试。Worker 会更新本地设置（与 `settings.set('dockEdge', edge)` 同步持久化），并推送新的 `config`。
+`edge` 必填（`left`/`right`/`top`）；`x`、`y` 是可选有限数值，表示拖拽结束后 Helper 钳制到所在（或最近）显示器工作区内的胶囊窗口左上角屏幕坐标（用户拖到任意位置即上报，不强制改换边缘）。Worker 收到后：
+- 若 `edge` 与当前设置不同，更新本地 `dockEdge` 并通过 `settings.set('dockEdge', edge)` 持久化；
+- 若 `x`、`y` 同时存在，校验并钳制到 `[-100000, 100000]` 后保存为自由位置，持久化到 `storage:own` 的 `islandPosition`（`null` 表示无自由位置）；缺失坐标时清除自由位置；
+- 推送新的 `config`（含 `position`），并在 `island.state` 中暴露 `customPosition` 供面板显示与重置。
 
 ### `orca_visibility_changed`
 
@@ -252,7 +284,7 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 }
 ```
 
-必须作为 Helper 启动后的第一条消息发送。`protocol` 必须等于 `1`；`platform` 必须是 `win32-x64` / `darwin-arm64` / `darwin-x64` 之一；`capabilities` 可选（字符串数组，忽略未知值）。Rust Helper v0.1 上报的 `capabilities` 为 `["dock", "focus", "dismiss", "visibility", "webview"]`。Worker 在 `ready` 到达或进程退出/超时之前不会认为 Helper 已运行；`ready` 后 Worker 会立即补发当前 `config`、`theme` 与最近一次 `snapshot`。
+必须作为 Helper 启动后的第一条消息发送。`protocol` 必须等于 `1`；`platform` 必须是 `win32-x64` / `darwin-arm64` / `darwin-x64` 之一；`capabilities` 可选（字符串数组，忽略未知值）。Rust Helper v0.1 上报的 `capabilities` 为 `["dock", "focus", "dismiss", "visibility", "webview"]`。Worker 在 `ready` 到达或进程退出/超时之前不会认为 Helper 已运行；`ready` 后 Worker 会立即补发当前 `config`、`theme`、最近一次 `snapshot` 与全部已缓存头像（`avatar`）。
 
 ### `error`
 
@@ -274,10 +306,12 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 - **单行上限**：两侧都应按 256 KiB 处理；Worker 发送端本身不会生成超限行（编码时若超限会抛 `ProtocolError`，由调用方降级）。
 - **无端口**：协议仅存在于父子进程的管道上；Helper 不得自行打开监听端口，Worker 也不连接任何网络服务（唯一的网络访问是用户显式点击“下载并启用桌面悬浮岛”时从 GitHub Releases 下载 Helper）。
 - **零遥测**：协议消息只包含本机 Agent/Bot 状态，不携带机器标识、账号、路径之外的身份信息，也不向任何远端发送。
-- **Helper 输出字段**：`HelperMessage` 序列化为紧凑单行 JSON + `\n`；可选字段缺失时不输出（不输出 `null`）；Java/JSON 数值仅接受非负整数，`text` 等可选字符串若提供必须非空且满足长度上限（按 UTF-16 码元计数，与 JS `String.length` 一致）。`snapshot` 最多 200 条；`config.locale` v0.1 只接受 `zh-CN`；`config.dockEdge` 只接受 `left` / `right` / `top`。
-- **WebView IPC（Helper 内部，不属于 Worker⇄Helper 协议）**：Helper 页面通过 `window.ipc.postMessage` 发送 JSON 命令 `ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；命令只影响本机窗口与 Helper→Worker 消息，不接受任意脚本或 URL。
+- **Helper 输出字段**：`HelperMessage` 序列化为紧凑单行 JSON + `\n`；可选字段缺失时不输出（不输出 `null`）；Java/JSON 数值仅接受非负整数，`text` 等可选字符串若提供必须非空且满足长度上限（按 UTF-16 码元计数，与 JS `String.length` 一致）。`snapshot` 最多 200 条；`config.locale` v0.1 只接受 `zh-CN`；`config.dockEdge` 只接受 `left` / `right` / `top`；`config.position` 只接受有限 `x`/`y` 或 `null`；`config.scale` 只接受 `0.6..=1.3`；`avatar` 的键与 PNG/WebP data URI 按上表严格校验。
+- **头像本地来源与安全**：Worker 只读扫描 `<home>/.orca/bots/*/bot.json`（最多单层 64 个目录、`lstat` 拒绝符号链接、路径包含检查、`bot.json <= 64 KiB`），mascot 资源只接受匹配 `<ID>-*.webp` 且不含 `-rim-`/`-cut-`、`<= 64 KiB`、WebP magic、非符号链接的普通文件；上传头像只接受同目录 `avatar.png`、`<= 160 KiB`、PNG magic、非符号链接的普通文件；资源目录优先级为 `process.resourcesPath` → CLI/可执行文件推导路径 → 系统安装默认路径。缓存按 `bot.json` 与资源文件的 mtime/size 失效。无效/超大/非法头像静默降级到 emoji/品牌图标/首字母，只记录不含 Bot 名称、ID 或本机路径的简短通用日志；SVG 永不读取或内嵌。
+- **缩放与卡片侧 UI payload（Helper 内部）**：`ui.rs` 生成的状态脚本包含 `scale`、`metrics`（同一份 `ScaledMetrics` 同时用于布局窗口尺寸与 CSS 变量 `--capsule-thickness`、`--capsule-pad`、`--slot-size`、`--avatar-size`、`--badge-size`、`--card-width`、`--card-height`、`--card-gap`、`--shadow-pad` 等）、`position` 与 `cardSide`；0.8 参考比例下 `capsule_thickness=48`、`capsule_pad=8`、`slot=36`、`avatar=28`、`idle_slot=30`、`badge=13`、`shadow_pad=6`、`card_gap=6`、`card_width=card_height=286`。头像 data URI 不进入状态脚本，只通过独立的 `setAvatar` 脚本增量注入。
+- **WebView IPC（Helper 内部，不属于 Worker⇄Helper 协议）**：Helper 页面通过 `window.ipc.postMessage` 发送 JSON 命令 `ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；命令只影响本机窗口与 Helper→Worker 消息，不接受任意脚本或 URL。页面上的胶囊任意位置（含 `.slot`）按下均可成为拖拽起点：移动 `< 4px` 仍作为点击跳转，`>= 4px` 才发送 `hover:false` + `drag_start` 并仅抑制本次拖拽后的第一个 click；拖拽状态在 `pointerup` / `pointercancel` / `blur`，或收到不同 `dockEdge`/`position` 的新状态时清除，同方向的自由拖拽不会泄漏到下一次手势。
 
 ## 7. 测试与参考实现
 
 - Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验、200 条长快照字节预算裁剪与退化）。
-- Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，11 个单测）、`helper/src/state.rs`（revision/seq 单调、可见性状态机）、`helper/src/layout.rs`（布局与边缘吸附）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。
+- Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验）、`helper/src/state.rs`（revision/seq 单调、可见性状态机）、`helper/src/layout.rs`（布局与边缘吸附）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。

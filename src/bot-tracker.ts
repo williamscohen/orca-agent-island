@@ -22,6 +22,11 @@ import {
   type OrcaCliItem
 } from './cli'
 import { clipText } from './protocol'
+import {
+  applyBotAvatarFields,
+  type BotAvatarRecord,
+  type BotAvatarSnapshot
+} from './bot-avatar'
 import { itemSortRank, countItems } from './agent-tracker'
 import {
   type AgentState,
@@ -124,8 +129,14 @@ interface BotEntryInternal {
   fingerprint: string
 }
 
+export interface BotAvatarResolver {
+  refresh(): Promise<BotAvatarSnapshot>
+}
+
 export interface BotTrackerOptions {
   cli: BotCli
+  /** Optional local avatar resolver; refreshed once per Bot poll. */
+  avatars?: BotAvatarResolver
   now?: () => number
   log?: (message: string) => void
   /** Fires after entries or monitor status changed. */
@@ -148,6 +159,8 @@ export interface BotTrackerOptions {
 
 export class BotTracker {
   private readonly cli: BotCli
+  private readonly avatars: BotAvatarResolver | undefined
+  private avatarSnapshot: BotAvatarSnapshot | null = null
   private readonly now: () => number
   private readonly log: (message: string) => void
   private readonly onChange: ((reason: string) => void) | undefined
@@ -179,6 +192,7 @@ export class BotTracker {
 
   constructor(options: BotTrackerOptions) {
     this.cli = options.cli
+    this.avatars = options.avatars
     this.now = options.now ?? (() => Date.now())
     this.log = options.log ?? (() => {})
     this.onChange = options.onChange
@@ -241,6 +255,7 @@ export class BotTracker {
         this.timer = null
       }
       this.entries = []
+      this.avatarSnapshot = null
       this.previousNeedsYou.clear()
       this.hasPolled = false
       this.lastError = null
@@ -341,6 +356,16 @@ export class BotTracker {
       return
     }
 
+    if (this.avatars) {
+      try {
+        this.avatarSnapshot = await this.avatars.refresh()
+      } catch {
+        this.log('Bot 头像刷新失败，已忽略')
+      }
+    } else {
+      this.avatarSnapshot = null
+    }
+
     // Remote paired bots cannot be polled by this local CLI; filter them out
     // before slicing so they never consume a `maxBots` slot.
     const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots)
@@ -438,7 +463,7 @@ export class BotTracker {
     )
     const target = itemTarget(bot.name, item, homeChat?.id ?? null)
     const question = clipText(item.question ?? item.description ?? '', 400)
-    const view: IslandItemView = {
+    const baseView: IslandItemView = {
       id: `bot:item:${bot.name}:${item.number}`,
       kind: 'bot',
       source: 'bot_item',
@@ -455,13 +480,14 @@ export class BotTracker {
       botName: bot.name,
       itemNumber: item.number
     }
+    const view = applyBotAvatarFields(baseView, this.avatarFor(bot))
     const fingerprint = `${state}|${item.updatedAt}|${question}|${item.rawStatus}`
     return { item: view, fingerprint }
   }
 
   private buildChatEntry(bot: BotInfo, chat: BotChat, now: number): BotEntryInternal {
     const title = clipText(chat.title || '未命名 Bot 会话', 200)
-    const view: IslandItemView = {
+    const baseView: IslandItemView = {
       id: `bot:chat:${bot.name}:${chat.id}`,
       kind: 'bot',
       source: 'bot_chat',
@@ -476,7 +502,21 @@ export class BotTracker {
       target: { type: 'bot_chat', bot: bot.name, chatId: chat.id },
       botName: bot.name
     }
+    const view = applyBotAvatarFields(baseView, this.avatarFor(bot))
     return { item: view, fingerprint: `working|${chat.lastActivityAt ?? 0}` }
+  }
+
+  private avatarFor(bot: BotInfo): BotAvatarRecord | undefined {
+    if (!this.avatarSnapshot) return undefined
+    return this.avatarSnapshot.byId.get(bot.id) ?? this.avatarSnapshot.byName.get(bot.name)
+  }
+
+  /** Validated raster avatar data URIs from the latest Bot poll (key -> URI). */
+  getAvatarDataUris(): Record<string, string> {
+    const source = this.avatarSnapshot?.dataUris ?? {}
+    const out: Record<string, string> = {}
+    for (const [key, uri] of Object.entries(source)) out[key] = uri
+    return out
   }
 
   getEntries(): IslandItemView[] {
@@ -515,7 +555,12 @@ export class BotTracker {
 }
 
 function entriesSignature(entries: readonly BotEntryInternal[]): string {
-  return entries.map(({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${item.target?.type ?? ''}|${item.target && 'chatId' in item.target ? item.target.chatId : ''}`).join('\n')
+  return entries
+    .map(
+      ({ item }) =>
+        `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${item.target?.type ?? ''}|${item.target && 'chatId' in item.target ? item.target.chatId : ''}|${item.avatarKey ?? ''}|${item.avatarBg ?? ''}|${item.avatarEmoji ?? ''}`
+    )
+    .join('\n')
 }
 
 function describeError(error: unknown): string {

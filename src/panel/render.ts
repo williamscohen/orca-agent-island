@@ -2,11 +2,18 @@
 // side-effect free (no DOM, no network) so the exact production templates can
 // be rendered and inspected in unit tests; `main.ts` wires events and state.
 
-import type {
-  HelperStatusView,
-  IslandItemView,
-  IslandSettings,
-  IslandStateView
+import {
+  DEFAULT_ISLAND_SCALE,
+  MAX_ISLAND_SCALE,
+  MIN_ISLAND_SCALE,
+  isAvatarBg,
+  isAvatarDataUri,
+  isAvatarEmoji,
+  isAvatarKey,
+  type HelperStatusView,
+  type IslandItemView,
+  type IslandSettings,
+  type IslandStateView
 } from '../types'
 import {
   DOCK_LABELS,
@@ -99,7 +106,40 @@ function visibilityHint(mode: IslandSettings['visibility']): string {
   }
 }
 
-function dockHint(edge: IslandSettings['dockEdge']): string {
+function initialOf(value: string): string {
+  const chars = Array.from(value.trim())
+  return chars.length > 0 ? chars[0].slice(0, 2).toUpperCase() : '?'
+}
+
+/** Only a strictly validated base64 PNG/WebP data URI may become an `<img>` src. */
+export function isSafePanelAvatarUri(value: unknown): value is string {
+  return isAvatarDataUri(value)
+}
+
+function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string {
+  const rawAvatars = state.avatars
+  const avatars =
+    rawAvatars !== null && typeof rawAvatars === 'object' && !Array.isArray(rawAvatars)
+      ? rawAvatars
+      : {}
+  const key = isAvatarKey(item.avatarKey) ? item.avatarKey : ''
+  const uri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : undefined
+  const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : ''
+  const bgStyle = bg ? ` style="background-color:${bg}"` : ''
+  if (isSafePanelAvatarUri(uri)) {
+    return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" loading="lazy"></span>`
+  }
+  if (isAvatarEmoji(item.avatarEmoji)) {
+    return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`
+  }
+  const label = item.botName || item.agent || item.title || '?'
+  return `<span class="item-avatar item-avatar-initial" aria-hidden="true"${bgStyle}>${escapeHtml(initialOf(label))}</span>`
+}
+
+function dockHint(edge: IslandSettings['dockEdge'], custom: { x: number; y: number } | null): string {
+  if (custom) {
+    return `当前为自定义拖拽位置（${Math.round(custom.x)}, ${Math.round(custom.y)}）；选择停靠边缘或将位置重置为居中会恢复吸附。`
+  }
   switch (edge) {
     case 'left':
       return '悬浮岛吸附在屏幕左边缘。'
@@ -205,6 +245,7 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
     Boolean(item.question) && item.question !== item.title && !item.subtitle?.includes(item.question ?? '')
   const jumpIcon = item.target?.type === 'terminal' ? 'terminal' : item.target?.type === 'workspace' ? 'folder' : 'chat'
   return `<div class="item" data-clickable="${clickable}" data-unread="${unread}"${clickable ? ` data-jump-id="${escapeHtml(item.id)}"` : ''}>
+    ${renderPanelAvatar(item, state)}
     <span class="item-dot" data-tone="${tone}" aria-hidden="true"></span>
     <div class="item-main">
       <div class="item-title-row">
@@ -297,6 +338,17 @@ export function renderSettings(
         `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? ' selected' : ''}>${escapeHtml(DOCK_LABELS[edge])}</option>`
     )
     .join('')
+  const customPosition = state.customPosition ?? null
+  const scaleValue =
+    typeof s.islandScale === 'number' &&
+    Number.isFinite(s.islandScale) &&
+    s.islandScale >= MIN_ISLAND_SCALE &&
+    s.islandScale <= MAX_ISLAND_SCALE
+      ? s.islandScale
+      : DEFAULT_ISLAND_SCALE
+  const scalePct = Math.round(scaleValue * 100)
+  const scaleIsDefault = scalePct === Math.round(DEFAULT_ISLAND_SCALE * 100)
+  const positionResetPending = pending.has('position-reset')
   return `<section class="card" id="settings-card">
     <div class="card-header">
       <div class="card-title">${icon('settings', 14)}悬浮岛控制</div>
@@ -323,10 +375,32 @@ export function renderSettings(
     <div class="setting-row">
       <div class="setting-text">
         <div class="setting-label">停靠位置</div>
-        <div class="setting-hint">${escapeHtml(dockHint(s.dockEdge))}</div>
+        <div class="setting-hint">${escapeHtml(dockHint(s.dockEdge, customPosition))}</div>
       </div>
-      <div class="setting-control">
+      <div class="setting-control setting-control-inline">
         <select class="select" id="setting-dockEdge" data-setting="dockEdge" aria-label="停靠位置" ${dockDisabled ? 'disabled' : ''}>${dockOptions}</select>
+        ${
+          customPosition
+            ? `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-position" ${positionResetPending ? 'disabled' : ''}>重置居中</button>`
+            : ''
+        }
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">悬浮岛大小</div>
+        <div class="setting-hint">调整桌面悬浮岛的显示大小（60%–130%，默认 80%）；拖动即时生效。</div>
+      </div>
+      <div class="setting-control setting-control-range">
+        <div class="range-row">
+          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="5" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="悬浮岛大小">
+          <span class="range-value" id="setting-islandScale-value">${escapeHtml(scalePct)}%</span>
+          ${
+            scaleIsDefault
+              ? ''
+              : `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-scale">重置</button>`
+          }
+        </div>
       </div>
     </div>
     <div class="setting-row">

@@ -18,13 +18,13 @@ use wry::{WebView, WebViewBuilder};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, DefWindowProcW, EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow,
@@ -39,10 +39,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::drag::{drag_should_finish, drag_window_rect};
 use crate::engine::{Effects, Engine};
-use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
+use crate::layout::{place_detailed, PixelRect, WorkArea};
 use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
 use crate::platform::{platform_name, UserEvent};
-use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
+use crate::protocol::{
+    decode_worker_line, read_bounded_lines, CustomPosition, HelperMessage, MAX_LINE_BYTES,
+};
 use crate::ui::build_page_html;
 
 static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
@@ -353,7 +355,48 @@ fn build_webview(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Result<We
 }
 
 impl WinApp {
-    fn work_and_scale(&self) -> (WorkArea, f64) {
+    fn work_and_scale_for_point(&self, x: i32, y: i32) -> (WorkArea, f64) {
+        unsafe {
+            // Free placement may sit on a non-primary monitor (including
+            // negative virtual-desktop coordinates). Pick the owning or
+            // nearest monitor by point, and read that monitor's own DPI.
+            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = size_of::<MONITORINFO>() as u32;
+            if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+                let mut dpi_x: u32 = 0;
+                let mut dpi_y: u32 = 0;
+                let dpi = if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+                    >= 0
+                    && dpi_x > 0
+                {
+                    dpi_x
+                } else {
+                    GetDpiForWindow(self.hwnd)
+                };
+                let scale = if dpi > 0 {
+                    dpi as f64 / 96.0
+                } else {
+                    self.window.scale_factor()
+                };
+                let work = WorkArea::new(
+                    info.rcWork.left as f64,
+                    info.rcWork.top as f64,
+                    (info.rcWork.right - info.rcWork.left) as f64,
+                    (info.rcWork.bottom - info.rcWork.top) as f64,
+                );
+                (work, scale)
+            } else {
+                let scale = self.window.scale_factor();
+                (WorkArea::new(0.0, 0.0, 1024.0, 768.0), scale)
+            }
+        }
+    }
+
+    fn work_and_scale(&self, position: Option<CustomPosition>) -> (WorkArea, f64) {
+        if let Some(pos) = position {
+            return self.work_and_scale_for_point(pos.x.round() as i32, pos.y.round() as i32);
+        }
         unsafe {
             let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
             let mut info: MONITORINFO = std::mem::zeroed();
@@ -401,11 +444,15 @@ impl WinApp {
         }
         let should_show = self.engine.state.should_show();
         if should_show {
-            let (work, scale) = self.work_and_scale();
+            let position = self.engine.state.config.position;
+            let (work, scale) = self.work_and_scale(position);
             let edge = self.engine.state.config.dock_edge;
             let expanded = self.engine.state.expanded;
             let items = self.engine.state.item_count();
-            let rect = place(edge, expanded, items, work, scale);
+            let ui_scale = self.engine.state.config.scale;
+            let placement = place_detailed(edge, expanded, items, work, scale, ui_scale, position);
+            self.engine.set_card_side(placement.card_side);
+            let rect = placement.rect;
             let changed = self.last_rect != Some(rect) || !self.shown;
             if changed {
                 unsafe {
@@ -435,8 +482,11 @@ impl WinApp {
             }
             self.shown = true;
             if self.engine.webview_ready {
-                if let Some(script) = self.engine.ui_script(now) {
-                    if let Some(webview) = &self.webview {
+                if let Some(webview) = &self.webview {
+                    if let Some(script) = self.engine.ui_script(now) {
+                        let _ = webview.evaluate_script(&script);
+                    }
+                    for script in self.engine.take_avatar_scripts() {
                         let _ = webview.evaluate_script(&script);
                     }
                 }
@@ -522,19 +572,32 @@ impl WinApp {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let (work, _scale) = self.work_and_scale();
         let rect = drag.current_rect;
-        let edge = nearest_edge_for_rect(rect, work);
+        let (cx, cy) = rect.center();
+        let (work, _scale) = self.work_and_scale_for_point(cx.round() as i32, cy.round() as i32);
+        // Free placement: keep the current dock edge and clamp the released
+        // capsule top-left inside the owning/nearest monitor work area. No
+        // edge snapping or re-centering.
+        let max_x = work.right() - rect.width as f64;
+        let max_y = work.bottom() - rect.height as f64;
+        let x = (rect.x as f64).max(work.x).min(max_x.max(work.x)).round() as i32;
+        let y = (rect.y as f64).max(work.y).min(max_y.max(work.y)).round() as i32;
+        let clamped = PixelRect { x, y, ..rect };
+        let position = CustomPosition {
+            x: x as f64,
+            y: y as f64,
+        };
+        let edge = self.engine.state.config.dock_edge;
         let mut fx = Effects::default();
-        if self.engine.state.set_dock_edge(edge) {
+        if self.engine.state.set_position(Some(position)) {
             fx.ui = true;
             fx.layout = true;
         }
         self.engine.state.expanded = false;
         fx.push(HelperMessage::DockMoved {
             edge,
-            x: Some(rect.x as f64),
-            y: Some(rect.y as f64),
+            x: Some(clamped.x as f64),
+            y: Some(clamped.y as f64),
         });
         emit_all(&fx.emit);
         self.last_rect = None;

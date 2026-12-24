@@ -16,6 +16,7 @@ export interface IslandSettingsUpdateInput {
   enableBotMonitor?: boolean
   enableNotifications?: boolean
   helperBinaryPath?: string
+  islandScale?: number
 }
 
 export interface IslandToggleInput {
@@ -45,7 +46,8 @@ export const PANEL_REQUEST_NAMES = [
   'island.settings.update',
   'island.theme.sync',
   'island.helper.download',
-  'island.helper.restart'
+  'island.helper.restart',
+  'island.position.reset'
 ] as const
 
 export type PanelRequestName = (typeof PANEL_REQUEST_NAMES)[number]
@@ -71,6 +73,10 @@ declare module 'orca' {
       output: IslandActionResult
     }
     'island.helper.restart': {
+      input: Record<string, never> | undefined
+      output: IslandActionResult
+    }
+    'island.position.reset': {
       input: Record<string, never> | undefined
       output: IslandActionResult
     }

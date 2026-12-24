@@ -1148,3 +1148,115 @@ describe('HelperManager spawn hardening', () => {
     await manager.dispose()
   })
 })
+
+
+describe('HelperManager avatar and free-position protocol state', () => {
+  const PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x66]).toString('base64')}`
+  const WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
+
+  function parseLines(child: FakeChild): Array<Record<string, unknown>> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+
+  it('serializes config position and scale changes with monotonic revisions and deduplicates equal state', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const base = { visible: true, visibility: 'always' as const, dockEdge: 'right' as const, monitorBot: true }
+    manager.setConfig(base)
+    manager.setConfig(base)
+    manager.setConfig({ ...base, position: { x: 10, y: 20 }, scale: 0.8 })
+    manager.setConfig({ ...base, position: { x: 10, y: 20 }, scale: 0.8 })
+    manager.setConfig({ ...base, position: { x: 11, y: 20 }, scale: 0.8 })
+    manager.setConfig({ ...base, position: null, scale: 0.8 })
+    manager.setConfig({ ...base, position: null, scale: 1.3 })
+    manager.setConfig({ ...base, position: null, scale: 1.3 })
+    const configs = parseLines(child).filter((msg) => msg.type === 'config')
+    expect(configs).toHaveLength(5)
+    expect(configs.map((msg) => msg.revision)).toEqual([1, 2, 3, 4, 5])
+    expect(configs[0].position).toBeUndefined()
+    expect(configs[0].scale).toBeUndefined()
+    expect(configs[1]).toMatchObject({ position: { x: 10, y: 20 }, scale: 0.8 })
+    expect(configs[2]).toMatchObject({ position: { x: 11, y: 20 }, scale: 0.8 })
+    expect(configs[3].position).toBeNull()
+    expect(configs[4]).toMatchObject({ position: null, scale: 1.3 })
+    for (const msg of configs) {
+      // Every config line decodes under the strict protocol parser.
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+    await manager.dispose()
+  })
+
+  it('sends each validated avatar once per process, ignores invalid entries and resends only changed URIs', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const oversized = `data:image/png;base64,${'A'.repeat(220 * 1024)}`
+    manager.setAvatars({
+      'mascot:A1': WEBP_URI,
+      'upload:v1:abcdef0123456789': PNG_URI,
+      'bad key': PNG_URI,
+      'mascot:A2': 'https://example.invalid/a.webp',
+      'mascot:A3': 'data:image/svg+xml;base64,PHN2Zz4=',
+      'mascot:A4': oversized,
+      'mascot:A5': 'data:image/png;base64,'
+    })
+    let avatars = parseLines(child).filter((msg) => msg.type === 'avatar')
+    expect(avatars).toEqual([
+      { type: 'avatar', key: 'mascot:A1', dataUri: WEBP_URI },
+      { type: 'avatar', key: 'upload:v1:abcdef0123456789', dataUri: PNG_URI }
+    ])
+    // Repeated updates with unchanged URIs write nothing.
+    const before = child.stdinChunks.length
+    manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:abcdef0123456789': PNG_URI })
+    manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:abcdef0123456789': PNG_URI })
+    expect(child.stdinChunks).toHaveLength(before)
+
+    const otherPng = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x67]).toString('base64')}`
+    manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:abcdef0123456789': otherPng, 'mascot:B2': PNG_URI })
+    avatars = parseLines(child).filter((msg) => msg.type === 'avatar').slice(2)
+    expect(avatars).toEqual([
+      { type: 'avatar', key: 'upload:v1:abcdef0123456789', dataUri: otherPng },
+      { type: 'avatar', key: 'mascot:B2', dataUri: PNG_URI }
+    ])
+    for (const msg of parseLines(child).filter((m) => m.type === 'avatar')) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+    // Removing an avatar does not send a message; the map only stops including it.
+    manager.setAvatars({ 'mascot:A1': WEBP_URI })
+    expect(parseLines(child).filter((msg) => msg.type === 'avatar')).toHaveLength(4)
+    await manager.dispose()
+  })
+
+  it('flushes saved config and avatars when the helper becomes ready, then replays all after restart', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    manager.setConfig({ visible: true, visibility: 'always', dockEdge: 'left', monitorBot: false, position: { x: -42, y: 99 }, scale: 1.1 })
+    manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:0123abcdef456789': PNG_URI })
+    await manager.start()
+    const first = parseLines(spawn.records[0].child)
+    expect(first.filter((m) => m.type === 'config')).toHaveLength(1)
+    expect(first.filter((m) => m.type === 'config')[0]).toMatchObject({ position: { x: -42, y: 99 }, scale: 1.1 })
+    expect(first.filter((m) => m.type === 'avatar')).toHaveLength(2)
+
+    const status = await manager.restart()
+    expect(status.phase).toBe('running')
+    expect(spawn.records).toHaveLength(2)
+    const second = parseLines(spawn.records[1].child)
+    expect(second.filter((m) => m.type === 'config')).toHaveLength(1)
+    expect(second.filter((m) => m.type === 'avatar')).toEqual([
+      { type: 'avatar', key: 'mascot:A1', dataUri: WEBP_URI },
+      { type: 'avatar', key: 'upload:v1:0123abcdef456789', dataUri: PNG_URI }
+    ])
+    await manager.dispose()
+  })
+})

@@ -19,18 +19,19 @@
   - 初始快照（`workspace.list({ includeStatus: true })`、`agents.list({ workspaceId })`、`agent.listSessions({ limit: 50 })`）
   - 4 个实时事件：`agent.status.changed`、`workspace.created`、`workspace.removed`、`workspace.changed`
   - 完工/失败的**未读标记**：在面板点击跳转、显式清除（单条/全部）、或切回目标工作区（`workspace.changed`）时清除；Orca 回到前台不会清空未读
-- **Bot 监控**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid`、`lastActivityAt` 有效且距今不超过 5 分钟（默认活跃窗口，容忍 60 秒时钟偏移）的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。
+- **Bot 监控与真实头像**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid`、`lastActivityAt` 有效且距今不超过 5 分钟（默认活跃窗口，容忍 60 秒时钟偏移）的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。Bot 头像完全本地只读解析（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json` 及 Orca 安装资源里的透明吉祥物 WebP（`mascot:<ID>`）或 Bot 目录 `avatar.png`（`upload:<version>:<digest>`），也支持旧式 emoji；只接受经过 magic/大小/符号链接/路径包含校验的 PNG/WebP 与严格 `#rrggbb` 背景，零网络、零 SVG。桌面悬浮岛与面板列表优先显示圆形真实头像，加载失败或缺失时回退到 emoji、内置 Agent 品牌图标或首字母；Bot 显示名优先取 `botName` 而非 `agent`。
 - **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。
 - **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与悬停卡片 UI：
   - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
-  - 胶囊停靠左 / 右 / 上边缘，拖拽（4 px 启动阈值，松手或 30 秒超时自动吸附最近边缘并上报 `dock_moved`）在双端均使用光标跟踪与非阻塞事件循环轮询（16 ms `WaitUntil`，Windows/macOS 均不阻塞主事件循环），不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸
+  - 胶囊初始按 `dockEdge` 停靠左 / 右 / 上边缘居中，也可从胶囊/槽位任意位置自由拖拽到屏幕任意位置（4 px 启动阈值，松手或 30 秒超时后钳制到所在显示器工作区，保留当前停靠边缘并上报 `dock_moved { edge, x, y }`，不再强制吸附最近边缘）；自由位置持久化到 `storage:own` 的 `islandPosition`，重启/显示器移除后钳制到最近或主显示器工作区，面板“重置居中”或更改 `dockEdge` 可恢复边缘居中。悬停展开卡片时保持胶囊屏幕坐标不变，按胶囊中心相对工作区中心自动选择卡片在左/右/上/下哪一侧。双端均使用光标跟踪与非阻塞事件循环轮询（16 ms `WaitUntil`，Windows/macOS 均不阻塞主事件循环），不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按包含光标/目标点的显示器工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸。
+  - 显示缩放：设置项 `islandScale`（0.6–1.3，默认 0.8，面板滑块实时调节）；同一份 `ScaledMetrics` 同时驱动窗口布局尺寸与内嵌 UI 的 CSS 变量/悬停卡片尺寸，0.8 参考比例下胶囊厚度 48、槽 36、头像 28、徽标 13、卡片 286×286，0.6/0.8/1.0/1.3 单调缩放且不裁切
   - 严格逐字段实现 `docs/protocol.md`（256 KiB 行上限、CRLF 剥离、空行忽略、未知字段忽略、非法消息丢弃不退出），首条 stdout 消息为 `ready`
   - WebView 心跳（2 s）、页面就绪超时（10 s）与进程失败看门狗：自动重建并退避，多次失败后上报 `error { fatal: true }`
   - 不监听端口、无外链、无遥测；不打包 Chromium
-- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义。
+- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（24×24 圆形真实头像或 emoji/首字母、耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置（含“悬浮岛大小”滑块 + 重置、自由位置提示 + “重置居中”）、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义，只有严格校验通过的 PNG/WebP base64 data URI 可进入 `<img src>`。
 - **命令**：`Agent Island: 切换悬浮岛显示`、`打开控制台`、`重新检测并重启 Helper`、`刷新状态`。
-- **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableNotifications`（默认 `true`）、`helperBinaryPath`（默认空）。
+- **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableNotifications`（默认 `true`）、`helperBinaryPath`（默认空）、`islandScale`（number，0.6–1.3，默认 0.8）。此外在 `storage:own` 中持久化 `islandVisible`、`helperEnabled`、`islandTheme` 与 `islandPosition`（自由位置 `{x,y} | null`）。
 
 ## 架构
 
@@ -60,8 +61,8 @@
 ```
 
 - **Worker**（`src/main.ts`）是唯一接触 Orca host API、本机 `orca` CLI 与 Helper 进程的地方；所有 host 方法调用前都先 `host.has(...)` 检查，失败统一记录日志并降级，不产生未处理拒绝。
-- **面板**（`src/panel/`）是 Orca 沙箱中的 HTML frame，只通过 `orca.plugin.request` 与 Worker 通信（`island.getState / refresh / toggle / dismiss / jump / settings.update / theme.sync / helper.download / helper.restart`），并通过 `island.state` 事件接收状态推送。
-- **Helper**（`helper/`，Rust 2021）：独立可执行文件，由 Worker 以子进程启动（`shell: false`）。`stdin` 接收 `snapshot / config / theme / shutdown`，`stdout` 输出 `ready / error / orca_visibility_changed / dock_moved / focus_* / open_bot_chat / dismiss_done`，`stderr` 仅作诊断。平台层：Windows `tao` + `wry`（WebView2）+ `windows-sys`；macOS `tao` + `wry`（WKWebView）+ `objc2` 自定义非激活 `NSPanel`；其他平台为无窗口 stub（供 CI/Linux 单测）。
+- **面板**（`src/panel/`）是 Orca 沙箱中的 HTML frame，只通过 `orca.plugin.request` 与 Worker 通信（`island.getState / refresh / toggle / dismiss / jump / settings.update / theme.sync / helper.download / helper.restart / position.reset`），并通过 `island.state` 事件接收状态推送。
+- **Helper**（`helper/`，Rust 2021）：独立可执行文件，由 Worker 以子进程启动（`shell: false`）。`stdin` 接收 `snapshot / config / avatar / theme / shutdown`，`stdout` 输出 `ready / error / orca_visibility_changed / dock_moved / focus_* / open_bot_chat / dismiss_done`，`stderr` 仅作诊断。平台层：Windows `tao` + `wry`（WebView2）+ `windows-sys`；macOS `tao` + `wry`（WKWebView）+ `objc2` 自定义非激活 `NSPanel`；其他平台为无窗口 stub（供 CI/Linux 单测）。
 - **Helper 协议**：严格类型化的单行 JSON（NDJSON）协议 v1，字段级契约与校验以 `src/protocol.ts` / `docs/protocol.md` 为准；Rust 侧 `helper/src/protocol.rs` 逐字段镜像，并由 `scripts/helper-smoke.mjs` 做真实可执行文件互通冒烟。
 - **Helper 分发**：资产名、下载地址、缓存路径与 SHA-256 回填流程详见 [`docs/helper-release.md`](docs/helper-release.md)。
 
@@ -74,6 +75,7 @@ src/
   main.ts                 Worker 入口 activate/deactivate、状态汇总、事件/命令/面板请求
   agent-tracker.ts        终端 Agent 快照、五态状态机、未读标记
   bot-tracker.ts          Orca Bot 只读轮询与自适应节流
+  bot-avatar.ts           Bot 本地头像只读解析（bot.json / mascot WebP / avatar.png / emoji，严格校验与缓存）
   cli.ts                  安全的本地 orca CLI 封装（args 数组、无 shell、超时、输出上限）
   jump.ts                 点击跳转命令编排与错误分类
   protocol.ts             Worker ⇄ Helper NDJSON 协议（校验、编解码、流式容错解码器、快照字节预算裁剪）
@@ -89,7 +91,7 @@ helper/                   Rust Helper crate（orca-agent-island-helper 0.1.0，�
   src/main.rs             入口（platform::run）
   src/protocol.rs         协议字段校验、编解码、有界行读取（与 src/protocol.ts 镜像）
   src/visibility.rs       纯函数可见性判定与原因分类
-  src/layout.rs           胶囊/卡片尺寸、停靠边缘布局、工作区钳制、最近边缘吸附
+  src/layout.rs           胶囊/卡片缩放尺寸、停靠边缘与自由位置布局、卡片侧选择、工作区钳制、最近边缘吸附
   src/state.rs            revision/seq 单调、配置/主题/快照/Orca 可见性状态机
   src/engine.rs           UI 更新、IPC 命令、心跳/重建看门狗（平台无关，可单测）
   src/ipc.rs              WebView → Rust 页内 IPC 命令解析
@@ -137,7 +139,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（249 个用例，13 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（288 个用例，14 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -155,7 +157,7 @@ npm run verify
 ```bash
 cd helper
 
-# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 74 个用例）
+# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 91 个用例）
 cargo test --locked
 
 # 格式检查
@@ -243,9 +245,9 @@ orca plugin dev unload .
 
 1. 在 Windows 本机 `cd helper && cargo build --release --locked`，确认生成 `helper/target/release/orca-agent-island-helper.exe`（不提交）。
 2. `node scripts/helper-smoke.mjs` 通过且无残留 `orca-agent-island-helper.exe` 进程。
-3. `AGENT_ISLAND_PREVIEW=1 helper/target/release/orca-agent-island-helper.exe`：确认悬浮岛以空闲胶囊出现在屏幕右缘、透明无边框、不抢焦点、可拖拽换边。
-4. 在真实 Orca 中加载开发版插件，在设置 `helperBinaryPath` 指向本地 Helper；分别验证 `when-minimized`（最小化 Orca 出现、还原消失）、`when-unfocused`（切到其他应用出现、Orca 获得焦点消失）、`always`，以及拖拽到左 / 右 / 上边缘后重启仍记住。
-5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片、移出收起；`visible` 总开关关闭后立即隐藏。
+3. `AGENT_ISLAND_PREVIEW=1 helper/target/release/orca-agent-island-helper.exe`：确认悬浮岛以空闲胶囊出现在屏幕右缘、透明无边框、不抢焦点，可拖拽到任意位置（松手不回弹居中）、可拖拽换边。
+4. 在真实 Orca 中加载开发版插件，在设置 `helperBinaryPath` 指向本地 Helper；分别验证 `when-minimized`（最小化 Orca 出现、还原消失）、`when-unfocused`（切到其他应用出现、Orca 获得焦点消失）、`always`，以及自由拖拽到任意位置/边缘后重启仍记住、面板“重置居中”与更改停靠边缘清除自由位置。
+5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；Bot 真实头像（mascot/upload/emoji/Agent 品牌图标）与 Bot 名称显示；控制台“悬浮岛大小”滑块实时缩放并重置回 80%；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片保持胶囊不动、移出收起；`visible` 总开关关闭后立即隐藏。
 6. 检查系统通知仅在状态真正变化时出现（初始加载保持安静），悬浮岛内不显示任何真实数据到日志/仓库。
 7. 只读检查 `orca plugin logs local.agent-island` 无错误后执行 `orca plugin dev unload .`，确认 Helper 进程随 Worker 退出。
 8. 发布时：打 `v0.1.0` tag 触发 `release.yml`，等待 draft Release 资产齐全，下载并核对 `SHA256SUMS.txt` 与二进制哈希，再按 `docs/helper-release.md` 回填 SHA-256 并提交 `dist/`，最后手动发布 Release。
@@ -262,8 +264,8 @@ orca plugin dev unload .
 | `workspace:write` | 点击跳转时调用 `workspace.open` / `terminal.focus` |
 | `history:read` | `agent.listSessions` 读取历史会话的 Token 数与消息数 |
 | `notifications:show` | 发送完工 / 待确认 / `Needs you` 系统通知 |
-| `settings:own` | 读写本插件自己的 5 项设置 |
-| `storage:own` | 持久化悬浮岛开关、Helper 启用状态与最近主题 |
+| `settings:own` | 读写本插件自己的 6 项设置 |
+| `storage:own` | 持久化悬浮岛开关、Helper 启用状态、最近主题与自由位置 |
 
 **不申请** `terminal:send`（不向终端输入任何内容）与 `secrets:own`（不接触任何密钥）。CLI 只调用只读子命令与跳转/打开命令，从不发送消息、不修改 Bot 事项。
 
@@ -275,7 +277,8 @@ orca plugin dev unload .
 - **唯一网络访问**：仅当用户明确点击「下载并启用桌面悬浮岛」时，从 `github.com/williamscohen/orca-agent-island` 的 Release 下载 Helper 资产；校验 SHA-256 通过后才执行。Helper 可执行文件本身只在构建/发布时从源码产出，运行时不联网。
 - **CLI 安全**：`orca` CLI 调用使用参数数组、`shell: false`；Windows 的 `.cmd` 启动器经 `cmd.exe /d /s /c` 时会先按规则转义参数；每次调用有超时与输出上限。
 - **最小权限**：不申请 `terminal:send`、`secrets:own`；不读写其它插件的数据或配置。
-- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义。
+- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入，头像 data URI 经严格 PNG/WebP base64 校验后通过 `setAvatar` 独立注入并在 `<img>` 加载失败时回退；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义。
+- **本地头像只读**：`src/bot-avatar.ts` 只读取本机 Bot 配置、上传 PNG 与 Orca 安装资源的吉祥物 WebP，不读取 SVG、不访问网络、不写入 Bot 文件，也不在日志中输出 Bot 名称、ID 或本机路径。
 
 ## 已知限制与占位
 
@@ -286,6 +289,7 @@ orca plugin dev unload .
 - **未签名二进制**：v0.1 阶段 Helper 可能未做 Apple 公证 / Windows 代码签名（CI 仅对 macOS 做 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。
 - **Bot 监控依赖本机 `orca` CLI**：找不到 CLI、未登录或命令失败时，`botMonitor.lastError` 会展示原因，其余功能不受影响。
 - **历史会话字段**：`agent.listSessions` 需要 host API 1.9；旧版 Orca 上 Token / 消息数显示为 `—`。
+- **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响任务与 Bot 条目展示；远程配对 Bot 的本地配置不在本机时不显示真实头像。
 - **仅支持三个平台**：其他平台（Linux、Windows arm64 等）会报 `unsupported_platform`，但状态栏、控制台与通知仍可用；Linux 上 Rust crate 可编译为无窗口 stub 用于单测，不参与发布。
 - **CI 覆盖边界**：CI 不含官方 Orca CLI，因此不做 `orca plugin validate` 与依赖 `.orca/types` 的 `tsc` 类型检查；这两项在本地验证，离线 schema/打包校验由 `scripts/validate-plugin.mjs` 承担。
 

@@ -37,10 +37,12 @@ use wry::{WebView, WebViewBuilder};
 
 use crate::drag::{drag_origin, drag_should_finish};
 use crate::engine::Engine;
-use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
+use crate::layout::{place_detailed, PixelRect, WorkArea};
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
 use crate::platform::{platform_name, UserEvent};
-use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
+use crate::protocol::{
+    decode_worker_line, read_bounded_lines, CustomPosition, HelperMessage, MAX_LINE_BYTES,
+};
 use crate::ui::build_page_html;
 
 fn now_ms() -> f64 {
@@ -263,13 +265,25 @@ impl MacApp {
         let should_show = self.engine.state.should_show();
         if should_show {
             let (screens, primary_height) = collect_screens(self.mtm);
-            let current = self.points_rect(primary_height);
-            let (cx, cy) = current.center();
-            let work = work_area_for_point(&screens, primary_height, cx, cy);
+            let position = self.engine.state.config.position;
+            // Free placement selects the owning monitor by anchor point; a
+            // saved coordinate on a removed display falls back to the primary
+            // (nearest valid) screen and is clamped below by layout.
+            let (px, py) = match position {
+                Some(pos) => (pos.x, pos.y),
+                None => {
+                    let current = self.points_rect(primary_height);
+                    current.center()
+                }
+            };
+            let work = work_area_for_point(&screens, primary_height, px, py);
             let edge = self.engine.state.config.dock_edge;
             let expanded = self.engine.state.expanded;
             let items = self.engine.state.item_count();
-            let rect = place(edge, expanded, items, work, 1.0);
+            let ui_scale = self.engine.state.config.scale;
+            let placement = place_detailed(edge, expanded, items, work, 1.0, ui_scale, position);
+            self.engine.set_card_side(placement.card_side);
+            let rect = placement.rect;
             let changed = self.last_rect != Some(rect) || !self.shown;
             if changed {
                 let cocoa_y = primary_height - (rect.y as f64 + rect.height as f64);
@@ -293,8 +307,11 @@ impl MacApp {
             }
             self.shown = true;
             if self.engine.webview_ready {
-                if let Some(script) = self.engine.ui_script(now) {
-                    if let Some(webview) = &self.webview {
+                if let Some(webview) = &self.webview {
+                    if let Some(script) = self.engine.ui_script(now) {
+                        let _ = webview.evaluate_script(&script);
+                    }
+                    for script in self.engine.take_avatar_scripts() {
                         let _ = webview.evaluate_script(&script);
                     }
                 }
@@ -378,14 +395,22 @@ impl MacApp {
         let rect = self.points_rect(primary_height);
         let (cx, cy) = rect.center();
         let work = work_area_for_point(&screens, primary_height, cx, cy);
-        let edge = nearest_edge_for_rect(rect, work);
-        self.engine.state.set_dock_edge(edge);
+        // Free placement: keep the current dock edge and clamp the released
+        // capsule top-left into the owning/nearest screen work area. No edge
+        // snapping or re-centering.
+        let max_x = work.right() - rect.width as f64;
+        let max_y = work.bottom() - rect.height as f64;
+        let x = (rect.x as f64).max(work.x).min(max_x.max(work.x));
+        let y = (rect.y as f64).max(work.y).min(max_y.max(work.y));
+        let position = CustomPosition { x, y };
+        let edge = self.engine.state.config.dock_edge;
+        self.engine.state.set_position(Some(position));
         self.engine.state.expanded = false;
         self.last_rect = None;
         emit_message(&HelperMessage::DockMoved {
             edge,
-            x: Some(rect.x as f64),
-            y: Some(rect.y as f64),
+            x: Some(x),
+            y: Some(y),
         });
         self.sync_window(now);
     }

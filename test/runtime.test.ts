@@ -8,6 +8,7 @@ import type { BotChat, BotInfo, OrcaCliItem, PluginListEntry } from '../src/cli'
 import {
   HELPER_ENABLED_STORAGE_KEY,
   PANEL_ID,
+  POSITION_STORAGE_KEY,
   STATUS_BAR_ID,
   THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
@@ -17,6 +18,7 @@ import {
   type RuntimeOverrides
 } from '../src/main'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
+import type { BotAvatarRecord, BotAvatarSnapshot } from '../src/bot-avatar'
 import { MAX_LINE_BYTES, decodeWorkerLine } from '../src/protocol'
 import type {
   HelperPlatform,
@@ -315,7 +317,8 @@ describe('activation — snapshot and degraded mode', () => {
       dockEdge: 'right',
       enableBotMonitor: true,
       enableNotifications: true,
-      helperBinaryPath: ''
+      helperBinaryPath: '',
+      islandScale: 0.8
     })
   })
 
@@ -710,7 +713,8 @@ describe('panel requests', () => {
       dockEdge: 'left',
       enableBotMonitor: false,
       enableNotifications: false,
-      helperBinaryPath: ''
+      helperBinaryPath: '',
+      islandScale: 0.8
     })
     expect(mock.settingsStore).toMatchObject({
       visibility: 'always',
@@ -1399,5 +1403,283 @@ describe('storage persistence', () => {
       .filter((message) => message.type === 'theme')
       .map((message) => message.mode)
     expect(themes.at(-1)).toBe('light')
+  })
+})
+
+
+// ---------------------------------------------------------------------------
+// Free position, island scale and Bot avatar runtime integration
+// ---------------------------------------------------------------------------
+
+describe('free drag position, island scale and Bot avatars', () => {
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x61, 0x62])
+  const PNG_URI = `data:image/png;base64,${PNG_BYTES.toString('base64')}`
+  const WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
+
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'position-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function readySpawn() {
+    return createFakeSpawn((child) => {
+      child.sendReady('win32-x64', '0.1.0')
+    })
+  }
+
+  function allLines(child: FakeChildType): Array<Record<string, unknown>> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+
+  function configState(child: FakeChildType): Array<Record<string, unknown>> {
+    return allLines(child).filter((msg) => msg.type === 'config')
+  }
+
+  function installSettingsHost(mock: MockOrca): void {
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+  }
+
+  it('restores islandPosition from storage, clamps out-of-range coordinates and rejects junk', async () => {
+    const custom = await createCustomHelper()
+    const baseMock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [HELPER_ENABLED_STORAGE_KEY]: true,
+        [POSITION_STORAGE_KEY]: { x: 150, y: -240 }
+      }
+    })
+    addSnapshotHost(baseMock)
+    const spawn = readySpawn()
+    const runtime = await boot(baseMock, createFakeCli(), { spawn: spawn.spawn })
+    expect(runtime.getState().customPosition).toEqual({ x: 150, y: -240 })
+    const configs = configState(spawn.records[0].child)
+    expect(configs.length).toBeGreaterThan(0)
+    expect(configs[configs.length - 1]).toMatchObject({ position: { x: 150, y: -240 }, scale: 0.8 })
+
+    const clampMock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [VISIBLE_STORAGE_KEY]: false,
+        [POSITION_STORAGE_KEY]: { x: 9_999_999, y: -9_999_999 }
+      }
+    })
+    addSnapshotHost(clampMock)
+    const clampRuntime = await boot(clampMock, createFakeCli(), { spawn: readySpawn().spawn })
+    expect(clampRuntime.getState().customPosition).toEqual({ x: 100000, y: -100000 })
+
+    const junkMock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [VISIBLE_STORAGE_KEY]: false,
+        [POSITION_STORAGE_KEY]: { x: 'left', y: 20 }
+      }
+    })
+    addSnapshotHost(junkMock)
+    const junkRuntime = await boot(junkMock, createFakeCli(), { spawn: readySpawn().spawn })
+    expect(junkRuntime.getState().customPosition).toBeNull()
+  })
+
+  it('persists free coordinates from dock_moved, keeps edge on same-edge drags and resets via island.position.reset', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [HELPER_ENABLED_STORAGE_KEY]: true,
+        [POSITION_STORAGE_KEY]: { x: 100, y: 200 }
+      }
+    })
+    addSnapshotHost(mock)
+    installSettingsHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const child = spawn.records[0].child
+
+    // Free drag staying on the same edge updates only coordinates and config.
+    child.emitStdout(`${JSON.stringify({ type: 'dock_moved', edge: 'right', x: 320, y: 410 })}\n`)
+    await waitFor(() => runtime.getState().customPosition?.x === 320)
+    expect(runtime.getState().customPosition).toEqual({ x: 320, y: 410 })
+    expect(runtime.getState().settings.dockEdge).toBe('right')
+    expect(mock.storageStore[POSITION_STORAGE_KEY]).toEqual({ x: 320, y: 410 })
+    await waitFor(() =>
+      configState(child).some((cfg) => {
+        const p = cfg.position as { x?: number; y?: number } | null | undefined
+        return p?.x === 320 && p?.y === 410
+      })
+    )
+
+    // Dragging to another edge updates both the setting and the position.
+    child.emitStdout(`${JSON.stringify({ type: 'dock_moved', edge: 'left', x: -300, y: 50 })}\n`)
+    await waitFor(() => runtime.getState().settings.dockEdge === 'left')
+    expect(runtime.getState().customPosition).toEqual({ x: -300, y: 50 })
+    expect(mock.settingsStore.dockEdge).toBe('left')
+    expect(mock.storageStore[POSITION_STORAGE_KEY]).toEqual({ x: -300, y: 50 })
+
+    // Reset clears the persisted position and sends position: null to the helper.
+    const reset = (await mock.request('island.position.reset')) as IslandActionResult
+    expect(reset.ok).toBe(true)
+    expect(reset.state?.customPosition).toBeNull()
+    expect(runtime.getState().customPosition).toBeNull()
+    expect(mock.storageStore[POSITION_STORAGE_KEY]).toBeNull()
+    await waitFor(() => {
+      const last = configState(child).at(-1) as { position?: unknown } | undefined
+      return last?.position === null
+    })
+  })
+
+  it('clears a custom position when the dockEdge setting changes', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [HELPER_ENABLED_STORAGE_KEY]: true,
+        [POSITION_STORAGE_KEY]: { x: 77, y: 88 }
+      }
+    })
+    addSnapshotHost(mock)
+    installSettingsHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const child = spawn.records[0].child
+    expect(runtime.getState().customPosition).toEqual({ x: 77, y: 88 })
+
+    const result = (await mock.request('island.settings.update', { dockEdge: 'top' })) as IslandActionResult
+    expect(result.ok).toBe(true)
+    expect(result.state?.customPosition).toBeNull()
+    expect(mock.settingsStore.dockEdge).toBe('top')
+    await waitFor(() => mock.storageStore[POSITION_STORAGE_KEY] === null)
+    expect(runtime.getState().customPosition).toBeNull()
+    await waitFor(() => {
+      const last = configState(child).at(-1) as { dockEdge?: string; position?: unknown } | undefined
+      return last?.dockEdge === 'top' && last?.position === null
+    })
+  })
+
+  it('persists islandScale through settings.update, rounds it and validates the range', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock)
+    installSettingsHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const child = spawn.records[0].child
+
+    for (const invalid of [1.5, 0.5, '1.0', null, -0.2]) {
+      const bad = (await mock.request('island.settings.update', { islandScale: invalid })) as IslandActionResult
+      expect(bad.ok, String(invalid)).toBe(false)
+      expect(runtime.getState().settings.islandScale).toBe(0.8)
+    }
+
+    const updated = (await mock.request('island.settings.update', { islandScale: 1.137 })) as IslandActionResult
+    expect(updated.ok).toBe(true)
+    expect(updated.state?.settings.islandScale).toBe(1.14)
+    expect(mock.settingsStore.islandScale).toBe(1.14)
+    expect(runtime.getState().settings.islandScale).toBe(1.14)
+    await waitFor(() => {
+      const last = configState(child).at(-1) as { scale?: number } | undefined
+      return last?.scale === 1.14
+    })
+
+    const lower = (await mock.request('island.settings.update', { islandScale: 0.6 })) as IslandActionResult
+    expect(lower.ok).toBe(true)
+    expect(lower.state?.settings.islandScale).toBe(0.6)
+    await waitFor(() => {
+      const last = configState(child).at(-1) as { scale?: number } | undefined
+      return last?.scale === 0.6
+    })
+  })
+
+  it('attaches resolved Bot avatars by id then name, includes data URIs and sends avatar messages to the helper', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    installSettingsHost(mock)
+    const botA: BotInfo = { id: 'bot-alias', name: 'Writer', agent: 'claude', paused: false, remote: false }
+    const botB: BotInfo = { id: 'bot-name-only', name: 'Fallback Friendly', agent: 'codex', paused: false, remote: false }
+    const cli = createFakeCli({
+      bots: [botA, botB],
+      items: (botName) => [
+        makeItem(3, 'in_progress', { owner: { name: botName }, chat: { id: `chat-${botName}`, title: '会话' } })
+      ],
+      chats: () => []
+    })
+    const recordA: BotAvatarRecord = {
+      id: 'bot-alias',
+      name: 'Writer',
+      folder: 'folder-a',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#AABBCC',
+      dataUri: PNG_URI
+    }
+    const recordB: BotAvatarRecord = {
+      id: 'bot-name-only',
+      name: 'Fallback Friendly',
+      folder: 'folder-b',
+      avatarEmoji: '🦄'
+    }
+    const snapshot: BotAvatarSnapshot = {
+      byId: new Map([[recordA.id, recordA]]),
+      byName: new Map([
+        [recordA.name, recordA],
+        [recordB.name, recordB]
+      ]),
+      dataUris: { 'mascot:A1': PNG_URI }
+    }
+    let refreshes = 0
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        refreshes += 1
+        return snapshot
+      }
+    }
+    const spawn = readySpawn()
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn, avatarResolver })
+    await waitFor(() => runtime.getState().items.length === 2)
+    const state = runtime.getState()
+    expect(refreshes).toBeGreaterThanOrEqual(1)
+
+    const itemA = state.items.find((item) => item.botName === 'Writer')!
+    expect(itemA).toMatchObject({ avatarKey: 'mascot:A1', avatarBg: '#AABBCC' })
+    const itemB = state.items.find((item) => item.botName === 'Fallback Friendly')!
+    expect(itemB).toMatchObject({ avatarEmoji: '🦄' })
+    expect(itemB.avatarKey).toBeUndefined()
+    expect(state.avatars).toEqual({ 'mascot:A1': PNG_URI })
+
+    const child = spawn.records[0].child
+    await waitFor(() => allLines(child).some((msg) => msg.type === 'avatar'))
+    const avatarLines = allLines(child).filter((msg) => msg.type === 'avatar')
+    expect(avatarLines).toEqual([{ type: 'avatar', key: 'mascot:A1', dataUri: PNG_URI }])
+    await waitFor(() =>
+      allLines(child)
+        .filter((msg) => msg.type === 'snapshot')
+        .some((msg) => {
+          const items = msg.items as IslandItemView[] | undefined
+          return Array.isArray(items) && items.some((item) => item.avatarKey === 'mascot:A1')
+        })
+    )
+    expect(decodeWorkerLine(JSON.stringify(avatarLines[0])).ok).toBe(true)
+    expect(decodeWorkerLine(JSON.stringify({
+      type: 'avatar',
+      key: 'bad key',
+      dataUri: WEBP_URI
+    })).ok).toBe(false)
+    for (const msg of allLines(child).filter((m) => m.type === 'snapshot')) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
   })
 })

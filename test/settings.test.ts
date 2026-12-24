@@ -4,30 +4,43 @@ import {
   SETTING_KEYS,
   applySettingsPatch,
   isDockEdge,
+  isIslandScale,
   isVisibilityMode,
   normalizeHelperPath,
   parseSettings,
+  roundIslandScale,
   settingsEqual,
   validateSettingsPatch
 } from '../src/settings'
-import { MAX_HELPER_PATH_LENGTH, type IslandSettings } from '../src/types'
+import {
+  DEFAULT_ISLAND_SCALE,
+  MAX_HELPER_PATH_LENGTH,
+  MAX_ISLAND_SCALE,
+  MIN_ISLAND_SCALE,
+  type IslandSettings
+} from '../src/types'
 
 describe('settings defaults and parsing', () => {
-  it('exposes the five declared settings keys and expected defaults', () => {
+  it('exposes the six declared settings keys and expected defaults', () => {
     expect([...SETTING_KEYS]).toEqual([
       'visibility',
       'dockEdge',
       'enableBotMonitor',
       'enableNotifications',
-      'helperBinaryPath'
+      'helperBinaryPath',
+      'islandScale'
     ])
     expect(DEFAULT_SETTINGS).toEqual({
       visibility: 'when-minimized',
       dockEdge: 'right',
       enableBotMonitor: true,
       enableNotifications: true,
-      helperBinaryPath: ''
+      helperBinaryPath: '',
+      islandScale: 0.8
     })
+    expect(DEFAULT_ISLAND_SCALE).toBe(0.8)
+    expect(MIN_ISLAND_SCALE).toBe(0.6)
+    expect(MAX_ISLAND_SCALE).toBe(1.3)
   })
 
   it('validates enums', () => {
@@ -67,11 +80,17 @@ describe('settings defaults and parsing', () => {
       dockEdge: 'top',
       enableBotMonitor: false,
       enableNotifications: true,
-      helperBinaryPath: '/opt/helper'
+      helperBinaryPath: '/opt/helper',
+      islandScale: 0.8
     })
     expect(parseSettings({ visibility: 'bogus', dockEdge: 'diagonal', enableBotMonitor: 1 }).visibility).toBe(
       'when-minimized'
     )
+    expect(parseSettings({ islandScale: 1.14 }).islandScale).toBe(1.14)
+    expect(parseSettings({ islandScale: 1.137 }).islandScale).toBe(1.14)
+    for (const bad of [null, '0.8', Number.NaN, Number.POSITIVE_INFINITY, 0.59, 1.31, -1, 2]) {
+      expect(parseSettings({ islandScale: bad }).islandScale).toBe(0.8)
+    }
   })
 })
 
@@ -91,6 +110,9 @@ describe('validateSettingsPatch', () => {
       ok: true,
       patch: { helperBinaryPath: '/x/y' }
     })
+    expect(validateSettingsPatch({ islandScale: 0.6 })).toEqual({ ok: true, patch: { islandScale: 0.6 } })
+    expect(validateSettingsPatch({ islandScale: 1.3 })).toEqual({ ok: true, patch: { islandScale: 1.3 } })
+    expect(validateSettingsPatch({ islandScale: 1.137 })).toEqual({ ok: true, patch: { islandScale: 1.14 } })
     expect(
       validateSettingsPatch({ visibility: 'when-unfocused', dockEdge: 'top', enableBotMonitor: true })
     ).toEqual({
@@ -124,6 +146,25 @@ describe('validateSettingsPatch', () => {
     const tooLong = validateSettingsPatch({ helperBinaryPath: 'a'.repeat(MAX_HELPER_PATH_LENGTH * 2 + 1) })
     expect(tooLong.ok).toBe(false)
     if (!tooLong.ok) expect(tooLong.error).toContain('过长')
+    for (const badScale of [0.59, 1.31, Number.NaN, Number.POSITIVE_INFINITY, '0.8', null]) {
+      const result = validateSettingsPatch({ islandScale: badScale })
+      expect(result.ok, String(badScale)).toBe(false)
+      if (!result.ok) expect(result.error).toContain('0.6')
+    }
+  })
+
+  it('rounds and range-checks islandScale helpers', () => {
+    expect(roundIslandScale(0.804)).toBe(0.8)
+    expect(roundIslandScale(1.006)).toBe(1.01)
+    expect(roundIslandScale(Number.NaN)).toBe(DEFAULT_ISLAND_SCALE)
+    expect(isIslandScale(0.6)).toBe(true)
+    expect(isIslandScale(0.8)).toBe(true)
+    expect(isIslandScale(1.3)).toBe(true)
+    expect(isIslandScale(0.599)).toBe(false)
+    expect(isIslandScale(1.3001)).toBe(false)
+    expect(isIslandScale(Number.NaN)).toBe(false)
+    expect(isIslandScale(Number.POSITIVE_INFINITY)).toBe(false)
+    expect(isIslandScale('0.8')).toBe(false)
   })
 
   it('allows clearing the helper path', () => {
@@ -163,5 +204,7 @@ describe('applySettingsPatch and settingsEqual', () => {
     expect(settingsEqual(base, { ...base, dockEdge: 'left' })).toBe(false)
     expect(settingsEqual(base, { ...base, enableNotifications: false })).toBe(false)
     expect(settingsEqual(base, { ...base, helperBinaryPath: '/a' })).toBe(false)
+    expect(settingsEqual(base, { ...base, islandScale: 1.0 })).toBe(false)
+    expect(applySettingsPatch(base, { islandScale: 1.137 }).islandScale).toBe(1.14)
   })
 })

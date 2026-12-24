@@ -82,7 +82,9 @@ class FakeElement {
 interface BootedApp {
   sent: Record<string, unknown>[]
   clock: { now: number }
-  window: Record<string, unknown> & { __agentIsland: { applyState(payload: unknown): void } }
+  window: Record<string, unknown> & {
+    __agentIsland: { applyState(payload: unknown): void; setAvatar(key: string, dataUri: string): boolean }
+  }
   document: { documentElement: FakeElement; getElementById(id: string): FakeElement | null }
   shell: FakeElement
   capsule: FakeElement
@@ -91,6 +93,7 @@ interface BootedApp {
   fireInterval(ms: number): void
   pointerDown(target?: FakeElement): void
   pointerMove(x: number, y: number, pointerId?: number): void
+  pointerUp(pointerId?: number): void
   windowEvent(type: string, event: Record<string, unknown>): void
   applyState(payload: Record<string, unknown>): void
 }
@@ -107,6 +110,11 @@ function bootApp(): BootedApp {
   const toast = new FakeElement('div')
   toast.className = 'toast'
   toast.hidden = true
+  // Mirror the real index.html structure so shell-scoped queries find the
+  // capsule/card avatars.
+  shell.appendChild(capsule)
+  shell.appendChild(card)
+  shell.appendChild(toast)
   const documentElement = new FakeElement('html')
   const byId = new Map<string, FakeElement>([
     ['shell', shell],
@@ -182,6 +190,9 @@ function bootApp(): BootedApp {
   const pointerMove = (x: number, y: number, pointerId = 1): void => {
     windowEvent('pointermove', { pointerId, clientX: x, clientY: y })
   }
+  const pointerUp = (pointerId = 1): void => {
+    windowEvent('pointerup', { pointerId })
+  }
   const applyState = (payload: Record<string, unknown>): void => {
     appWindow.__agentIsland.applyState(payload)
   }
@@ -202,6 +213,7 @@ function bootApp(): BootedApp {
     fireInterval,
     pointerDown,
     pointerMove,
+    pointerUp,
     windowEvent,
     applyState
   }
@@ -359,5 +371,443 @@ describe('helper app.js elapsed refresh (production script)', () => {
         expect(time, id).toBe('5s')
       }
     }
+  })
+})
+
+
+const SAFE_PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x33]).toString('base64')}`
+const SAFE_WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
+
+function slotEvent(prevented: { value: boolean }): Record<string, unknown> {
+  return {
+    stopPropagation: () => {},
+    preventDefault: () => {
+      prevented.value = true
+    }
+  }
+}
+
+describe('helper app.js Bot identity, avatars and brand icons', () => {
+  it('prefers botName for Bot items while agents keep the agent label', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('bot-1', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'Writer',
+        agent: 'claude',
+        workspaceName: 'wk'
+      }),
+      makeItem('bot-2', {
+        kind: 'bot',
+        source: 'bot_item',
+        agent: 'claude',
+        workspaceName: 'wk'
+      }),
+      makeItem('bot-3', {
+        kind: 'bot',
+        source: 'bot_item',
+        workspaceName: 'wk'
+      }),
+      makeItem('bot-4', { kind: 'bot', source: 'bot_item' }),
+      makeItem('agent-1', {
+        kind: 'agent',
+        agent: 'codex',
+        botName: 'should-not-win',
+        workspaceName: 'wk'
+      })
+    ]
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
+    }))
+    const rows = app.card.querySelectorAll('.row')
+    const byId = new Map(rows.map((row) => [row.getAttribute('data-id'), row]))
+    expect(byId.get('bot-1')?.querySelector('.row-name')?.textContent).toBe('Writer')
+    expect(byId.get('bot-2')?.querySelector('.row-name')?.textContent).toBe('claude')
+    expect(byId.get('bot-3')?.querySelector('.row-name')?.textContent).toBe('wk')
+    expect(byId.get('bot-4')?.querySelector('.row-name')?.textContent).toBe('Bot')
+    expect(byId.get('agent-1')?.querySelector('.row-name')?.textContent).toBe('codex')
+    const slots = app.capsule.querySelectorAll('.slot')
+    const slot1 = slots.find((slot) => slot.getAttribute('data-id') === 'bot-1')!
+    expect(slot1.getAttribute('aria-label')).toMatch(/^Writer · /)
+    const slotAgent = slots.find((slot) => slot.getAttribute('data-id') === 'agent-1')!
+    expect(slotAgent.getAttribute('aria-label')).toMatch(/^codex · /)
+  })
+
+  it('renders built-in static SVG brand icons for known agents without URLs', () => {
+    const app = bootApp()
+    const agents = ['claude', 'codex', 'antigravity', 'gemini', 'deepseek', 'cursor', 'opencode', 'Claude Code']
+    const items = agents.map((agent, index) => makeItem(`brand-${index}`, { kind: 'agent', agent }))
+    items.push(makeItem('unknown-agent', { kind: 'agent', agent: 'mystery' }))
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
+    }))
+    const brands = app.card.querySelectorAll('.avatar-brand')
+    expect(brands).toHaveLength(agents.length)
+    for (const brand of brands) {
+      const glyph = brand.querySelector('.avatar-glyph')
+      expect(glyph?.innerHTML).toContain('<svg class="brand-icon"')
+      expect(glyph?.innerHTML).not.toContain('http://')
+      expect(glyph?.innerHTML).not.toContain('https://')
+      expect(glyph?.innerHTML).not.toContain('xmlns')
+      expect(glyph?.innerHTML).not.toContain('<script')
+      expect(brand.style.backgroundColor).toBeTruthy()
+    }
+    const slots = app.capsule.querySelectorAll('.avatar-brand')
+    expect(slots).toHaveLength(agents.length)
+    const unknownRow = app.card.querySelectorAll('.row').find((row) => row.getAttribute('data-id') === 'unknown-agent')!
+    expect(unknownRow.querySelectorAll('.avatar-brand')).toHaveLength(0)
+    expect(unknownRow.querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('M')
+  })
+
+  it('uses cached raster avatars first, applies validated backgrounds and falls back on image error', () => {
+    const app = bootApp()
+    expect(app.window.__agentIsland.setAvatar('bad key', SAFE_PNG_URI)).toBe(false)
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', 'https://example.invalid/a.webp')).toBe(false)
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', 'data:image/svg+xml;base64,PHN2Zz4=')).toBe(false)
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', `data:image/png;base64,${'A'.repeat(220 * 1024)}`)).toBe(false)
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', SAFE_WEBP_URI)).toBe(true)
+
+    const items = [
+      makeItem('img-bot', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'Image Bot',
+        avatarKey: 'mascot:A1',
+        avatarBg: '#AaBbCc',
+        avatarEmoji: '🦄'
+      }),
+      makeItem('bad-bg-bot', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'Default Bg',
+        avatarKey: 'mascot:A1',
+        avatarBg: 'red;background:url(javascript:alert(1))'
+      }),
+      makeItem('emoji-bot', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'Emoji Bot',
+        avatarEmoji: '🤖'
+      })
+    ]
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
+    }))
+
+    const slotAvatars = app.capsule.querySelectorAll('.avatar')
+    const imageAvatar = slotAvatars[0]
+    expect(imageAvatar.className).toBe('avatar')
+    expect(imageAvatar.getAttribute('data-avatar-key')).toBe('mascot:A1')
+    expect(imageAvatar.style.backgroundColor).toBe('#AaBbCc')
+    const img = imageAvatar.querySelector('.avatar-img')
+    expect(img?.tagName).toBe('img')
+    expect(img?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+    expect(img?.getAttribute('alt')).toBe('')
+    expect(img?.getAttribute('draggable')).toBe('false')
+    expect(slotAvatars[1].style.backgroundColor).toBe('#b3dbf4')
+
+    // Row avatar has the same raster image and preserves the trailing status dot.
+    const rows = app.card.querySelectorAll('.row')
+    const rowAvatar = rows.find((row) => row.getAttribute('data-id') === 'img-bot')!.querySelector('.row-avatar')!
+    expect(rowAvatar.getAttribute('data-avatar-key')).toBe('mascot:A1')
+    expect(rowAvatar.style.backgroundColor).toBe('#AaBbCc')
+    expect(rowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+    expect(rowAvatar.children[rowAvatar.children.length - 1].className).toBe('row-dot')
+
+    // Emoji fallback applies when no raster URI is cached; unsupported fields degrade.
+    const emojiAvatar = slotAvatars[2]
+    expect(emojiAvatar.className).toBe('avatar avatar-emoji')
+    expect(emojiAvatar.style.backgroundColor).toBe('transparent')
+    expect(emojiAvatar.querySelector('.avatar-glyph')?.textContent).toBe('🤖')
+
+    // Simulate broken images: each container repaints in place with the emoji
+    // fallback, and the row keeps its dot while the slot loses the failed img.
+    img!.dispatch('error', {})
+    expect(imageAvatar.querySelector('.avatar-img')).toBeNull()
+    expect(imageAvatar.className).toBe('avatar avatar-emoji')
+    expect(imageAvatar.querySelector('.avatar-glyph')?.textContent).toBe('🦄')
+    const rowImg = rowAvatar.querySelector('.avatar-img')
+    expect(rowImg).not.toBeNull()
+    rowImg!.dispatch('error', {})
+    expect(rowAvatar.querySelector('.avatar-img')).toBeNull()
+    expect(rowAvatar.querySelector('.avatar-glyph')?.textContent).toBe('🦄')
+    expect(rowAvatar.children[rowAvatar.children.length - 1].className).toBe('row-dot')
+
+    // A new valid avatar clears the failure flag and repaints existing nodes.
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', SAFE_PNG_URI)).toBe(true)
+    expect(imageAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    expect(rowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    expect(imageAvatar.className).toBe('avatar')
+  })
+
+  it('pumps avatars that arrive after state via setAvatar and rejects hostile fields', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('late', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'Late Bot',
+        avatarKey: 'upload:v1:deadbeef',
+        avatarBg: '#112233'
+      }),
+      makeItem('hostile', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'Hostile Bot',
+        avatarKey: '<img src=x onerror=alert(1)>',
+        avatarBg: '"><script>alert(1)</script>',
+        avatarEmoji: 'ok\u0000bad'
+      })
+    ]
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
+    }))
+    const rows = app.card.querySelectorAll('.row')
+    const lateRow = rows.find((row) => row.getAttribute('data-id') === 'late')!
+    expect(lateRow.querySelector('.avatar-img')).toBeNull()
+    expect(lateRow.querySelector('.row-avatar')?.style.backgroundColor).not.toBe('#112233')
+    expect(lateRow.querySelector('.row-avatar')?.getAttribute('data-avatar-key')).toBe('')
+
+    const hostileRow = rows.find((row) => row.getAttribute('data-id') === 'hostile')!
+    const hostileAvatar = hostileRow.querySelector('.row-avatar')!
+    expect(hostileAvatar.getAttribute('data-avatar-key')).toBe('')
+    expect(hostileAvatar.style.backgroundColor).not.toContain('script')
+    expect(hostileRow.querySelector('.avatar-glyph')?.textContent).toBe('H')
+    expect(hostileRow.querySelectorAll('.avatar-img')).toHaveLength(0)
+
+    expect(app.window.__agentIsland.setAvatar('upload:v1:deadbeef', SAFE_PNG_URI)).toBe(true)
+    expect(lateRow.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    expect(lateRow.querySelector('.row-avatar')?.style.backgroundColor).toBe('#112233')
+    const slotLate = app.capsule.querySelectorAll('.slot').find((slot) => slot.getAttribute('data-id') === 'late')!
+    expect(slotLate.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+  })
+})
+
+describe('helper app.js free drag click suppression, layout metrics and card side', () => {
+  it('drags from any slot target, suppresses only the click after a real drag, and keeps short presses as clicks', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items: [makeItem('a')] }
+    }))
+    app.sent.length = 0
+    const slot = app.capsule.querySelector('.slot')!
+
+    // Press inside the slot and move < 4px: no drag messages and the click jumps.
+    app.pointerDown(slot)
+    app.pointerMove(12, 11)
+    app.pointerUp()
+    expect(app.sent).toEqual([])
+    const firstClick = { value: false }
+    slot.dispatch('click', slotEvent(firstClick))
+    expect(firstClick.value).toBe(false)
+    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+
+    // A real drag from the slot starts once, then release ends the drag.
+    app.sent.length = 0
+    app.pointerDown(slot)
+    app.pointerMove(14, 10)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    app.pointerMove(90, 10)
+    app.pointerUp()
+    app.sent.length = 0
+    // The immediately following click is suppressed and prevented.
+    const dragClick = { value: false }
+    slot.dispatch('click', slotEvent(dragClick))
+    expect(dragClick.value).toBe(true)
+    expect(app.sent).toEqual([])
+    // The next distinct click is delivered normally.
+    const nextClick = { value: false }
+    slot.dispatch('click', slotEvent(nextClick))
+    expect(nextClick.value).toBe(false)
+    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+
+    // A new short press resets pending suppression without waiting for a click.
+    app.sent.length = 0
+    app.pointerDown(slot)
+    app.pointerMove(14, 10)
+    app.pointerUp()
+    expect(app.sent).toHaveLength(2)
+    app.sent.length = 0
+    app.pointerDown(slot)
+    app.pointerMove(11, 10)
+    app.pointerUp()
+    const afterPress = { value: false }
+    slot.dispatch('click', slotEvent(afterPress))
+    expect(afterPress.value).toBe(false)
+    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+
+    // A click on the capsule itself (no slot action) after a drag does nothing.
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(15, 10)
+    app.pointerUp()
+    app.sent.length = 0
+    const unhandled = { value: false }
+    slot.dispatch('click', slotEvent(unhandled))
+    expect(unhandled.value).toBe(true)
+    expect(app.sent).toEqual([])
+  })
+
+  it('clears a drag when coordinates settle on the same edge but not on unrelated state pushes', () => {
+    const app = bootApp()
+    const position = { x: 10, y: 20 }
+    app.applyState(makePayload(app, { dockEdge: 'right', position, expanded: true }))
+    app.sent.length = 0
+    expect(app.sent).toEqual([])
+
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    app.sent.length = 0
+
+    // Same edge and same position pushes (hover expansion/snapshot) keep the drag.
+    app.applyState(makePayload(app, { dockEdge: 'right', position, expanded: false }))
+    app.applyState(makePayload(app, { dockEdge: 'right', position, expanded: true }))
+    app.pointerMove(60, 30)
+    expect(app.sent).toEqual([])
+
+    // Same edge, new position: the free drag completed and cleared the gesture.
+    app.applyState(makePayload(app, { dockEdge: 'right', position: { x: 200, y: 240 }, expanded: true }))
+    app.pointerMove(120, 80)
+    expect(app.sent).toEqual([])
+
+    // Starting a fresh drag works and then settles with the same new edge/position.
+    app.pointerDown()
+    app.pointerMove(30, 40)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    app.sent.length = 0
+    app.applyState(makePayload(app, { dockEdge: 'right', position: { x: 50, y: 60 }, expanded: true }))
+    app.pointerMove(140, 90)
+    expect(app.sent).toEqual([])
+  })
+
+  it('applies scaled CSS variables and clamps invalid metric payloads to defaults', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, {
+      expanded: true,
+      scale: 1.3,
+      metrics: {
+        capsule_thickness: 78,
+        capsule_pad: 13,
+        slot: 59,
+        avatar: 46,
+        idle_slot: 49,
+        badge: 21,
+        shadow_pad: 6,
+        card_gap: 6,
+        edge_margin: 13,
+        card_width: 386,
+        card_height: 386,
+        card_scale: 1.15
+      }
+    }))
+    expect(app.shell.style).toMatchObject({
+      '--capsule-thickness': '78px',
+      '--capsule-pad': '13px',
+      '--slot-size': '59px',
+      '--avatar-size': '46px',
+      '--idle-slot': '49px',
+      '--badge-size': '21px',
+      '--shadow-pad': '6px',
+      '--card-gap': '6px',
+      '--edge-margin': '13px',
+      '--card-width': '386px',
+      '--card-height': '386px',
+      '--card-scale': '1.15'
+    })
+
+    // Camel-case aliases are accepted and out-of-range or non-numeric values
+    // fall back per metric to the 0.8 reference defaults.
+    const camel = bootApp()
+    camel.applyState(makePayload(camel, {
+      metrics: {
+        capsuleThickness: 48,
+        capsulePad: -5,
+        slotSize: '36',
+        avatarSize: 28,
+        idleSlot: 30,
+        badgeSize: 13,
+        shadowPad: 6,
+        cardGap: 6,
+        edgeMargin: 8,
+        cardWidth: 286,
+        cardHeight: 0,
+        cardScale: 0.85
+      }
+    }))
+    expect(camel.shell.style).toMatchObject({
+      '--capsule-thickness': '48px',
+      '--capsule-pad': '8px',
+      '--slot-size': '36px',
+      '--avatar-size': '28px',
+      '--idle-slot': '30px',
+      '--badge-size': '13px',
+      '--shadow-pad': '6px',
+      '--card-gap': '6px',
+      '--edge-margin': '8px',
+      '--card-width': '286px',
+      '--card-height': '286px',
+      '--card-scale': '0.85'
+    })
+
+    // No metrics payload still sets the 0.8 reference variables.
+    const defaults = bootApp()
+    defaults.applyState(makePayload(defaults))
+    expect(defaults.shell.style['--capsule-thickness']).toBe('48px')
+    expect(defaults.shell.style['--slot-size']).toBe('36px')
+    expect(defaults.shell.style['--card-width']).toBe('286px')
+    expect(defaults.shell.style['--shadow-pad']).toBe('6px')
+    expect(defaults.shell.style['--card-gap']).toBe('6px')
+  })
+
+  it('sets data-card-side from explicit cardSide or the dock edge without moving the capsule on hover', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { dockEdge: 'right', expanded: false }))
+    expect(app.shell.getAttribute('data-card-side')).toBe('left')
+    app.applyState(makePayload(app, { dockEdge: 'left', expanded: false }))
+    expect(app.shell.getAttribute('data-card-side')).toBe('right')
+    app.applyState(makePayload(app, { dockEdge: 'top', expanded: false }))
+    expect(app.shell.getAttribute('data-card-side')).toBe('bottom')
+    app.applyState(makePayload(app, {
+      dockEdge: 'right',
+      position: { x: -120.5, y: 340.25 },
+      cardSide: 'top',
+      expanded: true
+    }))
+    expect(app.shell.getAttribute('data-card-side')).toBe('top')
+    expect(app.shell.getAttribute('data-expanded')).toBe('true')
+    // Expanding for hover does not emit hover/drag or reposition the capsule.
+    app.sent.length = 0
+    const childrenBefore = app.capsule.children.slice()
+    app.applyState(makePayload(app, {
+      dockEdge: 'right',
+      position: { x: -120.5, y: 340.25 },
+      cardSide: 'top',
+      expanded: false
+    }))
+    app.applyState(makePayload(app, {
+      dockEdge: 'right',
+      position: { x: -120.5, y: 340.25 },
+      cardSide: 'top',
+      expanded: true
+    }))
+    expect(app.sent).toEqual([])
+    expect(app.shell.getAttribute('data-card-side')).toBe('top')
+    expect(app.capsule.children.length).toBe(childrenBefore.length)
+    // Invalid cardSide and position values fall back safely.
+    app.applyState(makePayload(app, {
+      dockEdge: 'left',
+      position: { x: 'bad', y: 0 },
+      cardSide: 'center',
+      expanded: true
+    }))
+    expect(app.shell.getAttribute('data-card-side')).toBe('right')
+    expect(app.sent).toEqual([])
   })
 })

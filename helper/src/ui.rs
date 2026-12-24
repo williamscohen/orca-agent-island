@@ -4,6 +4,7 @@
 
 use serde_json::{json, Value};
 
+use crate::layout::{capsule_rect_logical, default_card_side, CardSide, ScaledMetrics};
 use crate::state::SessionState;
 
 pub const INDEX_HTML: &str = include_str!("ui/index.html");
@@ -33,25 +34,111 @@ pub fn escape_script_json(json: &str) -> String {
     out
 }
 
+pub fn metrics_json(metrics: &ScaledMetrics) -> Value {
+    json!({
+        "capsuleThickness": metrics.capsule_thickness,
+        "capsule_thickness": metrics.capsule_thickness,
+        "capsulePad": metrics.capsule_pad,
+        "capsule_pad": metrics.capsule_pad,
+        "slot": metrics.slot,
+        "slotSize": metrics.slot,
+        "slot_size": metrics.slot,
+        "avatar": metrics.avatar,
+        "avatarSize": metrics.avatar,
+        "avatar_size": metrics.avatar,
+        "idleSlot": metrics.idle_slot,
+        "idle_slot": metrics.idle_slot,
+        "badge": metrics.badge,
+        "badgeSize": metrics.badge,
+        "badge_size": metrics.badge,
+        "shadowPad": metrics.shadow_pad,
+        "shadow_pad": metrics.shadow_pad,
+        "cardGap": metrics.card_gap,
+        "card_gap": metrics.card_gap,
+        "edgeMargin": metrics.edge_margin,
+        "edge_margin": metrics.edge_margin,
+        "cardWidth": metrics.card_width,
+        "card_width": metrics.card_width,
+        "cardHeight": metrics.card_height,
+        "card_height": metrics.card_height,
+        "cardScale": metrics.card_scale,
+        "card_scale": metrics.card_scale,
+    })
+}
+
 pub fn build_state_payload(state: &SessionState, island_visible: bool, now_ms: f64) -> Value {
+    let side = default_card_side(state.config.dock_edge);
+    build_state_payload_with_card_side(state, island_visible, now_ms, side)
+}
+
+pub fn build_state_payload_with_card_side(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+) -> Value {
+    let expanded = state.expanded && island_visible;
+    let metrics = ScaledMetrics::for_scale(state.config.scale);
+    let (cap_x, cap_y, cap_w, cap_h) = capsule_rect_logical(
+        state.config.dock_edge,
+        expanded,
+        state.item_count(),
+        &metrics,
+        card_side,
+    );
+    let position = match state.config.position {
+        Some(pos) => json!({ "x": pos.x, "y": pos.y }),
+        None => Value::Null,
+    };
     json!({
         "theme": state.theme.as_str(),
         "dockEdge": state.config.dock_edge.as_str(),
-        "expanded": state.expanded && island_visible,
+        "expanded": expanded,
+        "cardSide": card_side.as_str(),
         "monitorBot": state.config.monitor_bot,
         "locale": "zh-CN",
         "visible": island_visible,
         "receivedAtLocal": now_ms,
+        "scale": state.config.scale,
+        "metrics": metrics_json(&metrics),
+        "position": position,
+        "capsuleOffsetX": cap_x,
+        "capsuleOffsetY": cap_y,
+        "capsuleWidth": cap_w,
+        "capsuleHeight": cap_h,
         "snapshot": state.snapshot,
     })
 }
 
 pub fn apply_state_script(state: &SessionState, island_visible: bool, now_ms: f64) -> String {
-    let payload = build_state_payload(state, island_visible, now_ms);
+    let side = default_card_side(state.config.dock_edge);
+    apply_state_script_with_card_side(state, island_visible, now_ms, side)
+}
+
+pub fn apply_state_script_with_card_side(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+) -> String {
+    let payload = build_state_payload_with_card_side(state, island_visible, now_ms, card_side);
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     format!(
         "window.__agentIsland&&window.__agentIsland.applyState({});",
         escape_script_json(&json)
+    )
+}
+
+/// Independent incremental avatar injection script (never embedded in the
+/// per-state payload, so large base64 data is not resent on every state push).
+pub fn set_avatar_script(key: &str, data_uri: &str) -> String {
+    let key_json =
+        escape_script_json(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
+    let uri_json =
+        escape_script_json(&serde_json::to_string(data_uri).unwrap_or_else(|_| "\"\"".to_string()));
+    format!(
+        "window.__agentIsland&&window.__agentIsland.setAvatar({}, {});",
+        key_json, uri_json
     )
 }
 
@@ -85,6 +172,9 @@ mod tests {
             question: None,
             bot_name: None,
             item_number: None,
+            avatar_key: None,
+            avatar_bg: None,
+            avatar_emoji: None,
         };
         state.apply(crate::protocol::WorkerMessage::Snapshot(Snapshot {
             seq: 1,
@@ -197,5 +287,76 @@ mod tests {
         assert_eq!(payload["expanded"], false);
         let payload = build_state_payload(&state, true, 0.0);
         assert_eq!(payload["expanded"], true);
+    }
+
+    #[test]
+    fn state_payload_includes_scale_metrics_card_side_and_position() {
+        let mut state = state_with_item();
+        state.config.scale = 1.3;
+        state.config.position = Some(crate::protocol::CustomPosition {
+            x: -1200.0,
+            y: 400.0,
+        });
+        state.expanded = true;
+        let payload = build_state_payload_with_card_side(&state, true, 7.0, CardSide::Top);
+        assert_eq!(payload["scale"], 1.3);
+        assert_eq!(payload["cardSide"], "top");
+        assert_eq!(payload["position"]["x"], -1200.0);
+        assert_eq!(payload["position"]["y"], 400.0);
+        assert_eq!(payload["metrics"]["capsuleThickness"], 78);
+        assert_eq!(payload["metrics"]["capsulePad"], 13);
+        assert_eq!(payload["metrics"]["slot"], 59);
+        assert_eq!(payload["metrics"]["avatar"], 46);
+        assert_eq!(payload["metrics"]["idleSlot"], 49);
+        assert_eq!(payload["metrics"]["badge"], 21);
+        assert_eq!(payload["metrics"]["shadowPad"], 6);
+        assert_eq!(payload["metrics"]["cardGap"], 6);
+        assert_eq!(payload["metrics"]["cardWidth"], 386);
+        assert_eq!(payload["metrics"]["cardHeight"], 386);
+        // snake_case aliases mirror the same values for CSS plumbing.
+        assert_eq!(payload["metrics"]["slot_size"], 59);
+        assert_eq!(payload["metrics"]["card_scale"], 1.15);
+        assert!(payload["capsuleOffsetX"].is_number());
+        assert!(payload["capsuleOffsetY"].is_number());
+        // Raster avatar data never enters the per-state payload.
+        state.apply(crate::protocol::WorkerMessage::Avatar {
+            key: "mascot:A1".into(),
+            data_uri: "data:image/png;base64,AAAA".into(),
+        });
+        let script = apply_state_script_with_card_side(&state, true, 7.0, CardSide::Top);
+        assert!(!script.contains("data:image/"));
+        assert!(!script.contains("mascot:A1"));
+        // Default position is serialized as JSON null.
+        state.config.position = None;
+        let payload = build_state_payload(&state, true, 7.0);
+        assert!(payload["position"].is_null());
+        assert_eq!(payload["cardSide"], "left");
+    }
+
+    #[test]
+    fn avatar_script_is_independent_and_safely_escaped() {
+        let script = set_avatar_script("mascot:A1", "data:image/png;base64,AAAA");
+        assert_eq!(
+            script,
+            "window.__agentIsland&&window.__agentIsland.setAvatar(\"mascot:A1\", \"data:image/png;base64,AAAA\");"
+        );
+        let hostile = set_avatar_script("</script>", "a</script>\u{2028}");
+        assert!(!hostile.contains("</script>"));
+        assert!(!hostile.contains('\u{2028}'));
+    }
+
+    #[test]
+    fn app_js_has_avatar_brand_and_free_drag_contracts() {
+        assert!(APP_JS.contains("setAvatar: setAvatar"));
+        assert!(APP_JS.contains("function setAvatar(key, dataUri)"));
+        assert!(APP_JS.contains("item.kind === 'bot'"));
+        assert!(APP_JS.contains("BRAND_ICONS"));
+        assert!(APP_JS.contains("avatar-img"));
+        assert!(APP_JS.contains("data-card-side"));
+        assert!(APP_JS.contains("--slot-size"));
+        assert!(APP_JS.contains("--card-width"));
+        assert!(APP_JS.contains("capsule.addEventListener('pointerdown', beginDrag)"));
+        assert!(APP_JS.contains("suppressNextClick"));
+        assert!(APP_JS.contains("payload.position"));
     }
 }

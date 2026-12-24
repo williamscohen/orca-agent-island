@@ -3,8 +3,11 @@
 // both defend against stale or hand-edited values with the same rules.
 
 import {
+  DEFAULT_ISLAND_SCALE,
   DOCK_EDGES,
   MAX_HELPER_PATH_LENGTH,
+  MAX_ISLAND_SCALE,
+  MIN_ISLAND_SCALE,
   VISIBILITY_MODES,
   type DockEdge,
   type IslandSettings,
@@ -16,7 +19,8 @@ export const SETTING_KEYS = [
   'dockEdge',
   'enableBotMonitor',
   'enableNotifications',
-  'helperBinaryPath'
+  'helperBinaryPath',
+  'islandScale'
 ] as const
 
 export type SettingKey = (typeof SETTING_KEYS)[number]
@@ -26,7 +30,8 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   dockEdge: 'right',
   enableBotMonitor: true,
   enableNotifications: true,
-  helperBinaryPath: ''
+  helperBinaryPath: '',
+  islandScale: DEFAULT_ISLAND_SCALE
 }
 
 export function isVisibilityMode(value: unknown): value is VisibilityMode {
@@ -35,6 +40,21 @@ export function isVisibilityMode(value: unknown): value is VisibilityMode {
 
 export function isDockEdge(value: unknown): value is DockEdge {
   return typeof value === 'string' && (DOCK_EDGES as readonly string[]).includes(value)
+}
+
+/** Rounds a floating-island scale to two decimals. */
+export function roundIslandScale(value: number): number {
+  return Number.isFinite(value) ? Math.round(value * 100) / 100 : DEFAULT_ISLAND_SCALE
+}
+
+/** True for a finite number in the supported 0.6..1.3 display-scale range. */
+export function isIslandScale(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= MIN_ISLAND_SCALE &&
+    value <= MAX_ISLAND_SCALE
+  )
 }
 
 /** Normalizes a stored path/string: trimmed, no control characters, capped. */
@@ -67,7 +87,10 @@ export function parseSettings(raw: unknown): IslandSettings {
       typeof record.enableNotifications === 'boolean'
         ? record.enableNotifications
         : DEFAULT_SETTINGS.enableNotifications,
-    helperBinaryPath: normalizeHelperPath(record.helperBinaryPath)
+    helperBinaryPath: normalizeHelperPath(record.helperBinaryPath),
+    islandScale: isIslandScale(record.islandScale)
+      ? roundIslandScale(record.islandScale)
+      : DEFAULT_SETTINGS.islandScale
   }
 }
 
@@ -125,6 +148,13 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
         count++
         break
       }
+      case 'islandScale':
+        if (!isIslandScale(value)) {
+          return { ok: false, error: '悬浮岛大小必须在 0.6 到 1.3 之间。' }
+        }
+        patch.islandScale = roundIslandScale(value)
+        count++
+        break
     }
   }
   if (count === 0) return { ok: false, error: '没有需要更新的设置项。' }
@@ -143,7 +173,11 @@ export function applySettingsPatch(
     helperBinaryPath:
       patch.helperBinaryPath !== undefined
         ? normalizeHelperPath(patch.helperBinaryPath)
-        : current.helperBinaryPath
+        : current.helperBinaryPath,
+    islandScale:
+      patch.islandScale !== undefined && isIslandScale(patch.islandScale)
+        ? roundIslandScale(patch.islandScale)
+        : current.islandScale
   }
 }
 
@@ -153,6 +187,7 @@ export function settingsEqual(a: IslandSettings, b: IslandSettings): boolean {
     a.dockEdge === b.dockEdge &&
     a.enableBotMonitor === b.enableBotMonitor &&
     a.enableNotifications === b.enableNotifications &&
-    a.helperBinaryPath === b.helperBinaryPath
+    a.helperBinaryPath === b.helperBinaryPath &&
+    a.islandScale === b.islandScale
   )
 }

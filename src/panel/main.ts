@@ -5,13 +5,14 @@
 import type { OrcaFrameApi } from 'orca/frame'
 import '../panel-contract'
 import type { IslandDismissInput } from '../panel-contract'
-import type {
-  HelperStatusView,
-  IslandActionResult,
-  IslandItemView,
-  IslandSettings,
-  IslandStateView,
-  JumpResponse
+import {
+  DEFAULT_ISLAND_SCALE,
+  type HelperStatusView,
+  type IslandActionResult,
+  type IslandItemView,
+  type IslandSettings,
+  type IslandStateView,
+  type JumpResponse
 } from '../types'
 import {
   DOCK_LABELS,
@@ -37,6 +38,12 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null
 let pathDraft: string | null = null
 let pathDirty = false
 const pending = new Set<string>()
+const SCALE_LIVE_SEND_MS = 70
+let sliderDragging = false
+let scaleDraft: number | null = null
+let scaleLiveTimer: ReturnType<typeof setTimeout> | null = null
+let scaleLiveValue: number | null = null
+let scaleRequestSeq = 0
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -235,6 +242,7 @@ type SettingsPatch = {
   enableBotMonitor?: boolean
   enableNotifications?: boolean
   helperBinaryPath?: string
+  islandScale?: number
 }
 
 async function updateSettings(
@@ -245,6 +253,117 @@ async function updateSettings(
   await runAction(key, async () => {
     const result = await frame!.plugin.request('island.settings.update', patch)
     handleActionResult(result, okText, '保存设置失败。')
+  })
+}
+
+function parseScaleInputValue(raw: string): number {
+  const numeric = Number(raw)
+  if (!Number.isFinite(numeric)) {
+    return current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE
+  }
+  const pct = Math.max(60, Math.min(130, Math.round(numeric)))
+  return Math.round(pct) / 100
+}
+
+function clearScaleLiveTimer(): void {
+  if (scaleLiveTimer !== null) {
+    clearTimeout(scaleLiveTimer)
+    scaleLiveTimer = null
+  }
+  scaleLiveValue = null
+}
+
+function updateScaleReadout(scale: number): void {
+  const readout = document.getElementById('setting-islandScale-value')
+  if (readout) readout.textContent = `${Math.round(scale * 100)}%`
+}
+
+function setScaleOptimistic(scale: number): void {
+  if (!current) return
+  current = { ...current, settings: { ...current.settings, islandScale: scale } }
+}
+
+function scheduleScaleLiveUpdate(scale: number): void {
+  scaleLiveValue = scale
+  if (scaleLiveTimer !== null) return
+  scaleLiveTimer = setTimeout(() => {
+    scaleLiveTimer = null
+    const value = scaleLiveValue
+    scaleLiveValue = null
+    if (value !== null) void sendScaleLive(value)
+  }, SCALE_LIVE_SEND_MS)
+}
+
+async function sendScaleLive(scale: number): Promise<void> {
+  if (!frame) return
+  const seq = ++scaleRequestSeq
+  try {
+    const result = await frame.plugin.request('island.settings.update', { islandScale: scale })
+    if (seq !== scaleRequestSeq) return
+    adoptActionResult(result)
+    if (!result.ok) {
+      showNotice('danger', result.error || '调整悬浮岛大小失败。')
+      return
+    }
+    if (sliderDragging) {
+      if (scaleDraft !== null && current) {
+        current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+      }
+      return
+    }
+    render()
+  } catch (error) {
+    if (seq === scaleRequestSeq) showNotice('danger', `请求失败：${describeError(error)}`)
+  }
+}
+
+function commitScale(scale: number, resetNotice = false): void {
+  clearScaleLiveTimer()
+  sliderDragging = false
+  scaleDraft = null
+  setScaleOptimistic(scale)
+  updateScaleReadout(scale)
+  render()
+  if (!frame) return
+  const seq = ++scaleRequestSeq
+  void (async () => {
+    try {
+      const result = await frame.plugin.request('island.settings.update', { islandScale: scale })
+      if (seq !== scaleRequestSeq) return
+      adoptActionResult(result)
+      if (result.ok) {
+        if (resetNotice) {
+          showNotice('success', `悬浮岛大小已重置为 ${Math.round(scale * 100)}%。`)
+        } else {
+          render()
+        }
+      } else {
+        showNotice('danger', result.error || '保存悬浮岛大小失败。')
+      }
+    } catch (error) {
+      if (seq === scaleRequestSeq) showNotice('danger', `请求失败：${describeError(error)}`)
+    }
+  })()
+}
+
+function commitSliderFromDom(): void {
+  const input = document.getElementById('setting-islandScale') as HTMLInputElement | null
+  if (!input) {
+    sliderDragging = false
+    scaleDraft = null
+    return
+  }
+  commitScale(parseScaleInputValue(input.value))
+}
+
+async function resetScale(): Promise<void> {
+  commitScale(DEFAULT_ISLAND_SCALE, true)
+}
+
+async function resetPosition(): Promise<void> {
+  await runAction('position-reset', async () => {
+    const result = await frame!.plugin.request('island.position.reset')
+    handleActionResult(result, '已重置为停靠边缘居中。', '重置悬浮岛位置失败。')
   })
 }
 
@@ -372,6 +491,12 @@ function onClick(event: MouseEvent): void {
       case 'clear-path':
         void clearPath()
         break
+      case 'reset-scale':
+        void resetScale()
+        break
+      case 'reset-position':
+        void resetPosition()
+        break
       case 'jump':
         void jumpTo(actionEl.dataset.id || '')
         break
@@ -420,6 +545,12 @@ function onChange(event: Event): void {
       )
       return
     }
+    if (target.id === 'setting-islandScale' || target.dataset.setting === 'islandScale') {
+      if (sliderDragging || scaleDraft !== null) {
+        commitScale(parseScaleInputValue(target.value))
+      }
+      return
+    }
   }
   if (target instanceof HTMLSelectElement) {
     const setting = target.dataset.setting
@@ -439,8 +570,29 @@ function onChange(event: Event): void {
   }
 }
 
+function onPointerDown(event: Event): void {
+  const target = event.target as HTMLElement | null
+  if (target instanceof HTMLInputElement && target.id === 'setting-islandScale') {
+    sliderDragging = true
+    scaleDraft = parseScaleInputValue(target.value)
+  }
+}
+
+function onPointerUp(): void {
+  if (!sliderDragging) return
+  commitSliderFromDom()
+}
+
 function onInput(event: Event): void {
   const target = event.target as HTMLElement | null
+  if (target instanceof HTMLInputElement && target.id === 'setting-islandScale') {
+    sliderDragging = true
+    const scale = parseScaleInputValue(target.value)
+    scaleDraft = scale
+    updateScaleReadout(scale)
+    scheduleScaleLiveUpdate(scale)
+    return
+  }
   if (target instanceof HTMLInputElement && target.id === 'helper-path-input') {
     pathDraft = target.value
     const dirty = target.value !== (current?.settings.helperBinaryPath ?? '')
@@ -496,7 +648,16 @@ function boot(): void {
   reportTheme(initial)
   try {
     frame.plugin.on('island.state', (state) => {
-      if (adoptState(state)) render()
+      if (!adoptState(state)) return
+      if (sliderDragging) {
+        // Keep the locally dragged value and avoid rebuilding the range input
+        // under the pointer; the final `change`/`pointerup` commits it.
+        if (scaleDraft !== null && current) {
+          current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+        }
+        return
+      }
+      render()
     })
   } catch {
     // The initial request below still loads the state.
@@ -504,6 +665,9 @@ function boot(): void {
   root.addEventListener('click', onClick)
   root.addEventListener('change', onChange)
   root.addEventListener('input', onInput)
+  root.addEventListener('pointerdown', onPointerDown)
+  window.addEventListener('pointerup', onPointerUp)
+  window.addEventListener('pointercancel', onPointerUp)
   render()
   void connect()
   setInterval(tick, 1000)

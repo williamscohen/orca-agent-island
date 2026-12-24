@@ -126,8 +126,10 @@ function evilState(): IslandStateView {
       dockEdge: 'right',
       enableBotMonitor: true,
       enableNotifications: true,
-      helperBinaryPath: xss('helperPath')
+      helperBinaryPath: xss('helperPath'),
+      islandScale: 1.15
     },
+    customPosition: null,
     botMonitor: {
       enabled: true,
       ok: false,
@@ -346,5 +348,267 @@ describe('panel render XSS regression (production templates)', () => {
     expect(buttons.some((b) => b.attrs['data-action'] === 'refresh' && !('disabled' in b.attrs))).toBe(true)
     expect(buttons.some((b) => b.attrs['data-action'] === 'helper-download')).toBe(true)
     expect(buttons.some((b) => b.attrs['data-action'] === 'helper-restart')).toBe(true)
+  })
+})
+
+
+// ---------------------------------------------------------------------------
+// Bot avatars, free-position reset and island-size slider
+// ---------------------------------------------------------------------------
+
+const SAFE_PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x24]).toString('base64')}`
+const SAFE_WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
+
+function assertSafeAvatarDom(root: DomNode, html: string): void {
+  const allowedImgAttrs = new Set(['class', 'src', 'alt', 'width', 'height', 'loading'])
+  for (const el of allElements(root)) {
+    if (el.tag === 'img') {
+      expect(el.attrs.class).toBe('item-avatar-img')
+      for (const name of Object.keys(el.attrs)) {
+        expect(allowedImgAttrs.has(name), `unexpected img attr ${name}`).toBe(true)
+      }
+      expect(el.attrs.src).toMatch(/^data:image\/(?:png|webp);base64,[A-Za-z0-9+/=]+$/)
+      expect((el.attrs.src ?? '').length).toBeLessThanOrEqual(220 * 1024)
+      expect(el.attrs.alt).toBe('')
+      continue
+    }
+    expect(FORBIDDEN_TAGS.has(el.tag ?? ''), `forbidden tag <${el.tag}>`).toBe(false)
+    for (const [name, value] of Object.entries(el.attrs)) {
+      expect(name.startsWith('on'), `event-handler attr ${name} on <${el.tag}>`).toBe(false)
+      expect(FORBIDDEN_ATTRS.has(name), `forbidden attr ${name} on <${el.tag}>`).toBe(false)
+      expect(value.toLowerCase().includes('javascript:'), `javascript: URL in ${name}`).toBe(false)
+    }
+  }
+  expect(html).not.toContain('http://')
+  expect(html).not.toContain('https://')
+}
+
+function stateWithItems(items: IslandItemView[], patch: Partial<IslandStateView> = {}): IslandStateView {
+  const base = evilState()
+  return {
+    ...base,
+    degraded: false,
+    degradedReason: null,
+    settings: { ...base.settings, islandScale: 0.8 },
+    items,
+    counts: { working: items.length, blocked: 0, waiting: 0, done: 0, failed: 0, unreadDone: 0, needsYou: 0, total: items.length },
+    ...patch
+  }
+}
+
+function botRow(overrides: Partial<IslandItemView>): IslandItemView {
+  return {
+    id: 'bot:item:writer:1',
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'working',
+    unread: false,
+    title: 'Fictional task',
+    botName: 'Writer',
+    agent: 'claude',
+    startedAt: NOW - 1000,
+    updatedAt: NOW - 1000,
+    elapsedMs: 1000,
+    target: { type: 'bot_chat', bot: 'Writer', chatId: 'chat-1' },
+    ...overrides
+  }
+}
+
+describe('panel Bot avatars, custom position and island scale', () => {
+  it('renders strict raster avatars as 24px circular images with validated background and safe fallbacks', () => {
+    const items: IslandItemView[] = [
+      botRow({ id: 'bot:item:writer:1', avatarKey: 'mascot:A1', avatarBg: '#AaBbCc', avatarEmoji: '🦄' }),
+      botRow({ id: 'bot:item:writer:2', botName: 'Emoji Bot', avatarEmoji: '🤖' }),
+      botRow({ id: 'bot:item:writer:3', botName: 'Initial Bot' })
+    ]
+    const html = renderView(
+      stateWithItems(items, { avatars: { 'mascot:A1': SAFE_PNG_URI, 'mascot:B2': SAFE_WEBP_URI } }),
+      { now: NOW }
+    )
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+
+    const avatars = byClass(doc, 'item-avatar')
+    expect(avatars).toHaveLength(3)
+    expect(avatars[0].attrs.style).toBe('background-color:#AaBbCc')
+    expect(textOf(avatars[0])).toBe('')
+    const img = allElements(avatars[0]).find((el) => el.tag === 'img')!
+    expect(img.attrs).toMatchObject({
+      class: 'item-avatar-img',
+      src: SAFE_PNG_URI,
+      alt: '',
+      width: '24',
+      height: '24',
+      loading: 'lazy'
+    })
+    expect(byClass(doc, 'item-avatar-emoji')).toHaveLength(1)
+    expect(textOf(avatars[1])).toBe('🤖')
+    expect(byClass(doc, 'item-avatar-initial')).toHaveLength(1)
+    expect(textOf(avatars[2])).toBe('I')
+    expect(byClass(doc, 'item-avatar-img')).toHaveLength(1)
+
+    // A WebP mapping also renders, and the image takes priority over emoji.
+    const webpHtml = renderView(
+      stateWithItems([botRow({ avatarKey: 'mascot:B2', avatarEmoji: '🦄' })], {
+        avatars: { 'mascot:B2': SAFE_WEBP_URI }
+      }),
+      { now: NOW }
+    )
+    const webpDoc = parseHtml(webpHtml)
+    assertSafeAvatarDom(webpDoc, webpHtml)
+    expect(allElements(webpDoc).find((el) => el.tag === 'img')?.attrs.src).toBe(SAFE_WEBP_URI)
+    expect(byClass(webpDoc, 'item-avatar-emoji')).toHaveLength(0)
+  })
+
+  it('rejects malicious avatar keys, backgrounds, emoji and data URIs', () => {
+    const badItems: IslandItemView[] = [
+      botRow({
+        id: 'bot:item:x:1',
+        avatarKey: xss('avatarKey'),
+        avatarBg: 'red;background:url(javascript:alert(1))',
+        avatarEmoji: xss('avatarEmoji').slice(0, 16)
+      }),
+      botRow({
+        id: 'bot:item:x:2',
+        avatarKey: 'mascot:A1',
+        avatarBg: '#112233" onmouseover="alert(1)',
+        avatarEmoji: '<b>💥</b>'
+      }),
+      botRow({
+        id: 'bot:item:x:3',
+        avatarKey: 'upload:v1:deadbeef',
+        avatarBg: '#12345g',
+        avatarEmoji: 'a\u0007b'
+      }),
+      botRow({
+        id: 'bot:item:x:4',
+        avatarKey: 'mascot:C3',
+        avatarEmoji: 'x'.repeat(17)
+      })
+    ]
+    const badAvatars = {
+      'mascot:A1': 'javascript:alert(1)',
+      'upload:v1:deadbeef': 'data:image/svg+xml;base64,PHN2Zz4=',
+      'mascot:C3': `data:image/png;base64,AAAA" onerror="alert(1)`,
+      'mascot:D4': 'https://example.invalid/a.webp',
+      'mascot:E5': 'data:image/png,rawbytes',
+      'mascot:F6': `data:image/png;base64,${'A'.repeat(220 * 1024)}`,
+      __proto__: null
+    } as unknown as Record<string, string>
+    Object.assign(badAvatars, { [xss('avatarKey')]: SAFE_PNG_URI })
+
+    const html = renderView(stateWithItems(badItems, { avatars: badAvatars }), { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('data:image/svg+xml')
+    expect(html).not.toContain('data:image/png;base64,AAAA')
+    expect(html).not.toContain('onmouseover')
+    expect(byClass(doc, 'item-avatar-img')).toHaveLength(0)
+    const avatars = byClass(doc, 'item-avatar')
+    expect(avatars).toHaveLength(4)
+    for (const el of avatars) {
+      expect(el.attrs.style).toBeUndefined()
+    }
+    // Short markup-like emoji strings stay literal text (escaped in HTML), while
+    // invalid emoji fields fall back to the Bot initial.
+    expect(textOf(avatars[0])).toBe(xss('avatarEmoji').slice(0, 16))
+    expect(textOf(avatars[1])).toBe('<b>💥</b>')
+    expect(textOf(avatars[2])).toBe('W')
+    expect(textOf(avatars[3])).toBe('W')
+    // Non-object avatar maps degrade instead of throwing.
+    for (const avatars of [null, [], 'x', 3] as unknown as IslandStateView['avatars'][]) {
+      const fallbackHtml = renderView(stateWithItems(
+        [botRow({ avatarKey: 'mascot:A1', avatarEmoji: '🤖' })],
+        { avatars }
+      ), { now: NOW })
+      const fallbackDoc = parseHtml(fallbackHtml)
+      assertSafeAvatarDom(fallbackDoc, fallbackHtml)
+      expect(byClass(fallbackDoc, 'item-avatar-img')).toHaveLength(0)
+      expect(textOf(byClass(fallbackDoc, 'item-avatar')[0])).toBe('🤖')
+    }
+  })
+
+  it('shows the custom drag position hint and reset-centred control only when positioned', () => {
+    const positioned = renderView(
+      stateWithItems([botRow({})], { customPosition: { x: 123.4, y: -50.6 } }),
+      { now: NOW }
+    )
+    const doc = parseHtml(positioned)
+    assertSafeDom(doc, positioned)
+    expect(byClass(doc, 'setting-hint').map(textOf).join('\n')).toContain('当前为自定义拖拽位置（123, -51）')
+    const reset = allElements(doc).find((el) => el.attrs['data-action'] === 'reset-position')
+    expect(reset).toBeDefined()
+    expect(reset?.tag).toBe('button')
+    expect(textOf(reset!)).toBe('重置居中')
+    expect('disabled' in reset!.attrs).toBe(false)
+
+    const pendingDoc = parseHtml(
+      renderView(stateWithItems([botRow({})], { customPosition: { x: 123, y: -50 } }), {
+        now: NOW,
+        pending: new Set(['position-reset'])
+      })
+    )
+    const pendingReset = allElements(pendingDoc).find((el) => el.attrs['data-action'] === 'reset-position')
+    expect(pendingReset && 'disabled' in pendingReset.attrs).toBe(true)
+
+    const docked = renderView(stateWithItems([botRow({})], { customPosition: null }), { now: NOW })
+    const dockedDoc = parseHtml(docked)
+    expect(byClass(dockedDoc, 'setting-hint').map(textOf).join('\n')).not.toContain('自定义拖拽位置')
+    expect(allElements(dockedDoc).some((el) => el.attrs['data-action'] === 'reset-position')).toBe(false)
+  })
+
+  it('renders the island size slider with exact bounds, live readout and reset control', () => {
+    const defaultHtml = renderView(
+      stateWithItems([botRow({})], {
+        settings: { ...evilState().settings, islandScale: 0.8 }
+      }),
+      { now: NOW }
+    )
+    const defaultDoc = parseHtml(defaultHtml)
+    assertSafeDom(defaultDoc, defaultHtml)
+    const input = byId(defaultDoc, 'setting-islandScale')
+    expect(input).not.toBeNull()
+    expect(input!.tag).toBe('input')
+    expect(input!.attrs).toMatchObject({
+      class: 'range',
+      type: 'range',
+      min: '60',
+      max: '130',
+      step: '5',
+      value: '80',
+      'data-setting': 'islandScale',
+      'aria-label': '悬浮岛大小'
+    })
+    expect(textOf(byId(defaultDoc, 'setting-islandScale-value')!)).toBe('80%')
+    expect(allElements(defaultDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
+    expect(byClass(defaultDoc, 'setting-label').map(textOf)).toContain('悬浮岛大小')
+    expect(byClass(defaultDoc, 'setting-hint').map(textOf).join('\n')).toContain('60%–130%')
+
+    const customState = stateWithItems([botRow({})], {
+      settings: { ...evilState().settings, islandScale: 1.15 }
+    })
+    const customHtml = renderView(customState, { now: NOW })
+    const customDoc = parseHtml(customHtml)
+    assertSafeDom(customDoc, customHtml)
+    const customInput = byId(customDoc, 'setting-islandScale')!
+    expect(customInput.attrs.value).toBe('115')
+    expect(textOf(byId(customDoc, 'setting-islandScale-value')!)).toBe('115%')
+    const resetScale = allElements(customDoc).find((el) => el.attrs['data-action'] === 'reset-scale')
+    expect(resetScale).toBeDefined()
+    expect(resetScale?.tag).toBe('button')
+    expect(textOf(resetScale!)).toBe('重置')
+
+    for (const invalid of [0.2, 2.1, Number.NaN, '1.0' as unknown as number]) {
+      const invalidHtml = renderView(
+        stateWithItems([botRow({})], { settings: { ...evilState().settings, islandScale: invalid } }),
+        { now: NOW }
+      )
+      const invalidDoc = parseHtml(invalidHtml)
+      assertSafeDom(invalidDoc, invalidHtml)
+      expect(byId(invalidDoc, 'setting-islandScale')?.attrs.value, String(invalid)).toBe('80')
+      expect(textOf(byId(invalidDoc, 'setting-islandScale-value')!)).toBe('80%')
+      expect(allElements(invalidDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
+    }
   })
 })

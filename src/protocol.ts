@@ -33,12 +33,20 @@ import {
   DOCK_EDGES,
   HELPER_PLATFORMS,
   ISLAND_STATES,
+  MAX_ISLAND_SCALE,
+  MIN_ISLAND_SCALE,
   VISIBILITY_MODES,
+  isAvatarBg,
+  isAvatarDataUri,
+  isAvatarEmoji,
+  isAvatarKey,
+  isIslandPosition,
   type AgentState,
   type DockEdge,
   type HelperPlatform,
   type IslandCounts,
   type IslandItemView,
+  type IslandPosition,
   type JumpTarget,
   type VisibilityMode
 } from './types'
@@ -73,6 +81,17 @@ export interface ConfigMessage {
   dockEdge: DockEdge
   monitorBot: boolean
   locale: 'zh-CN'
+  /** Free-drag capsule anchor; null/absent means dock-edge centered. */
+  position?: IslandPosition | null
+  /** Floating-island display scale, 0.6..1.3 (default 0.8). */
+  scale?: number
+}
+
+/** Raster avatar payload keyed by `avatarKey` (PNG/WebP data URI only). */
+export interface AvatarMessage {
+  type: 'avatar'
+  key: string
+  dataUri: string
 }
 
 /** Theme hint so the helper can match Orca light/dark accents. */
@@ -90,6 +109,7 @@ export interface ShutdownMessage {
 export type WorkerToHelperMessage =
   | SnapshotMessage
   | ConfigMessage
+  | AvatarMessage
   | ThemeMessage
   | ShutdownMessage
 
@@ -181,6 +201,7 @@ export type HelperToWorkerType = HelperToWorkerMessage['type']
 export const WORKER_TO_HELPER_TYPES: readonly WorkerToHelperType[] = [
   'snapshot',
   'config',
+  'avatar',
   'theme',
   'shutdown'
 ]
@@ -282,6 +303,9 @@ function isIslandItem(value: unknown): value is IslandItemView {
   if (!isOptionalText(value.question, 4000)) return false
   if (!isOptionalText(value.botName, 256)) return false
   if (value.itemNumber !== undefined && !isFiniteNumber(value.itemNumber)) return false
+  if (value.avatarKey !== undefined && !isAvatarKey(value.avatarKey)) return false
+  if (value.avatarBg !== undefined && !isAvatarBg(value.avatarBg)) return false
+  if (value.avatarEmoji !== undefined && !isAvatarEmoji(value.avatarEmoji)) return false
   return true
 }
 
@@ -312,7 +336,25 @@ function parseWorkerToHelper(value: Rec): WorkerToHelperMessage | null {
       if (!isNonNegativeInt(value.revision) || !isBoolean(value.visible)) return null
       if (!isVisibilityMode(value.visibility) || !isDockEdge(value.dockEdge)) return null
       if (!isBoolean(value.monitorBot) || value.locale !== 'zh-CN') return null
-      return {
+      if (
+        value.position !== undefined &&
+        value.position !== null &&
+        !isIslandPosition(value.position)
+      ) {
+        return null
+      }
+      if (
+        value.scale !== undefined &&
+        !(
+          typeof value.scale === 'number' &&
+          Number.isFinite(value.scale) &&
+          value.scale >= MIN_ISLAND_SCALE &&
+          value.scale <= MAX_ISLAND_SCALE
+        )
+      ) {
+        return null
+      }
+      const message: ConfigMessage = {
         type: 'config',
         revision: value.revision,
         visible: value.visible,
@@ -321,6 +363,18 @@ function parseWorkerToHelper(value: Rec): WorkerToHelperMessage | null {
         monitorBot: value.monitorBot,
         locale: 'zh-CN'
       }
+      if (value.position !== undefined) {
+        message.position =
+          value.position === null
+            ? null
+            : { x: (value.position as IslandPosition).x, y: (value.position as IslandPosition).y }
+      }
+      if (value.scale !== undefined) message.scale = value.scale
+      return message
+    }
+    case 'avatar': {
+      if (!isAvatarKey(value.key) || !isAvatarDataUri(value.dataUri)) return null
+      return { type: 'avatar', key: value.key, dataUri: value.dataUri }
     }
     case 'theme': {
       if (value.mode !== 'light' && value.mode !== 'dark') return null
@@ -785,6 +839,9 @@ function sanitizeSnapshotItem(item: IslandItemView): IslandItemView | null {
   optionalText('sessionId', 512)
   optionalText('question', 4000)
   optionalText('botName', 256)
+  if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey
+  if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg
+  if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji
   for (const key of ['tokens', 'messageCount', 'finishedAt', 'itemNumber'] as const) {
     const value = item[key]
     if (value !== undefined && typeof value === 'number' && Number.isFinite(value)) out[key] = value

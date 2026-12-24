@@ -6,7 +6,8 @@ import type {
   IslandActionResult,
   IslandSettings,
   IslandStateView,
-  JumpResponse
+  JumpResponse,
+  ThemeMode
 } from './types'
 
 export interface IslandSettingsUpdateInput {
@@ -30,6 +31,10 @@ export interface IslandJumpInput {
   id: string
 }
 
+export interface IslandThemeSyncInput {
+  mode: ThemeMode
+}
+
 /** Every request name the worker registers with `orca.panels.handle`. */
 export const PANEL_REQUEST_NAMES = [
   'island.getState',
@@ -38,6 +43,7 @@ export const PANEL_REQUEST_NAMES = [
   'island.dismiss',
   'island.jump',
   'island.settings.update',
+  'island.theme.sync',
   'island.helper.download',
   'island.helper.restart'
 ] as const
@@ -59,6 +65,7 @@ declare module 'orca' {
     'island.dismiss': { input: IslandDismissInput | undefined; output: IslandActionResult }
     'island.jump': { input: IslandJumpInput; output: JumpResponse }
     'island.settings.update': { input: IslandSettingsUpdateInput; output: IslandActionResult }
+    'island.theme.sync': { input: IslandThemeSyncInput; output: IslandActionResult }
     'island.helper.download': {
       input: Record<string, never> | undefined
       output: IslandActionResult

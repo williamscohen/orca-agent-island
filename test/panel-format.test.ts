@@ -4,6 +4,7 @@ import {
   PHASE_LABELS,
   STATE_LABELS,
   VISIBILITY_LABELS,
+  botHint,
   currentElapsed,
   escapeHtml,
   formatElapsed,
@@ -18,7 +19,22 @@ import {
   stateTone,
   targetLabel
 } from '../src/panel/format'
-import { HELPER_PHASES, ISLAND_STATES, type AgentState, type HelperPhase } from '../src/types'
+import { HELPER_PHASES, ISLAND_STATES, type AgentState, type BotMonitorView, type HelperPhase } from '../src/types'
+
+function botMonitor(partial: Partial<BotMonitorView> = {}): BotMonitorView {
+  return {
+    enabled: true,
+    ok: true,
+    bots: 2,
+    needsYou: 0,
+    items: 3,
+    lastPolledAt: null,
+    lastError: null,
+    pollIntervalMs: 15_000,
+    throttled: false,
+    ...partial
+  }
+}
 
 describe('escapeHtml', () => {
   it('escapes all HTML-significant characters', () => {
@@ -166,6 +182,44 @@ describe('labels and tones', () => {
     expect(targetLabel({ target: { type: 'workspace', workspaceId: 'w' } })).toBe('打开工作区')
     expect(targetLabel({ target: { type: 'bot_chat', bot: 'b', chatId: 'c' } })).toBe('打开 Bot 会话')
     expect(targetLabel({ target: undefined })).toBe('')
+  })
+})
+
+describe('botHint', () => {
+  const now = 1_700_000_000_000
+  it('escapes dynamic error text and relative time markup', () => {
+    const hint = botHint(
+      botMonitor({
+        ok: false,
+        lastError: '<img src=x onerror=alert(1)> & "quoted"',
+        lastPolledAt: now - 30_000
+      }),
+      now
+    )
+    expect(hint).not.toContain('<img')
+    expect(hint).toContain('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;quoted&quot;')
+    expect(hint).toContain('30 秒前')
+    expect(hint).toContain('（上次成功 30 秒前）')
+    expect(hint).toContain('轮询异常：')
+  })
+
+  it('escapes error text even without a previous successful poll', () => {
+    const hint = botHint(botMonitor({ ok: false, lastError: '<script>alert(1)</script>', lastPolledAt: null }), now)
+    expect(hint).toBe('轮询异常：&lt;script&gt;alert(1)&lt;/script&gt;')
+  })
+
+  it('summarizes disabled, throttled and normal polling states', () => {
+    expect(botHint(botMonitor({ enabled: false, lastError: 'ignored' }), now)).toBe(
+      '已关闭：不会轮询 orca bot 列表。'
+    )
+    expect(botHint(botMonitor({ lastPolledAt: null }), now)).toBe('已监控 2 个 Bot · 3 条可见事项 · 尚未轮询')
+    const throttled = botHint(
+      botMonitor({ throttled: true, pollIntervalMs: 60_000, lastPolledAt: now - 3 * 60_000 }),
+      now
+    )
+    expect(throttled).toContain('已自适应降频至 60 秒')
+    expect(throttled).toContain(`<span data-relative-ts="${now - 3 * 60_000}">3 分钟前</span>`)
+    expect(throttled).not.toContain('<script')
   })
 })
 

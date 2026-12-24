@@ -72,14 +72,15 @@ export function computeBotPollDelay(
   return { delayMs: base, throttled: false, reason: 'normal' }
 }
 
-/** A chat counts as active when it is open, not the owner's Home chat, and
- *  had activity inside the window (or has a pending lastAsked). */
-export function isActiveBotChat(chat: BotChat, now: number, windowMs: number): boolean {
-  if (chat.closed || chat.home) return false
+/** A chat is actively working when it is unclosed (Home chats included), has a
+ *  pending request (`lastAsked` non-empty), and the bot has not replied yet
+ *  (`lastSaid` null/empty). Completed chats and closed chats are never active,
+ *  regardless of how recent their activity was. */
+export function isActiveBotChat(chat: BotChat, _now?: number, _windowMs?: number): boolean {
+  if (chat.closed) return false
   if (typeof chat.lastAsked !== 'string' || chat.lastAsked.trim() === '') return false
-  if (chat.lastActivityAt === null) return false
-  const age = now - chat.lastActivityAt
-  return age >= -60_000 && age <= windowMs
+  if (typeof chat.lastSaid === 'string' && chat.lastSaid.trim() !== '') return false
+  return true
 }
 
 function botItemState(item: OrcaCliItem): AgentState | null {
@@ -322,7 +323,9 @@ export class BotTracker {
       return
     }
 
-    const activeBots = bots.filter((bot) => !bot.paused).slice(0, this.maxBots)
+    // Remote paired bots cannot be polled by this local CLI; filter them out
+    // before slicing so they never consume a `maxBots` slot.
+    const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots)
     const next: BotEntryInternal[] = []
     const errors: string[] = []
     const itemChatIds = new Set<string>()

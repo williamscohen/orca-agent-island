@@ -10,6 +10,9 @@ export type DockEdge = 'left' | 'right' | 'top'
 /** When the floating island is shown while the helper is running. */
 export type VisibilityMode = 'when-minimized' | 'when-unfocused' | 'always'
 
+/** Color scheme shared by the Orca panel and the floating-island helper. */
+export type ThemeMode = 'light' | 'dark'
+
 /** Release platforms the helper is built for (Phase 2/3). */
 export type HelperPlatform = 'win32-x64' | 'darwin-arm64' | 'darwin-x64'
 

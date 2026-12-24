@@ -25,6 +25,8 @@ export interface BotInfo {
   name: string
   agent: string
   paused: boolean
+  /** True when the bot is paired to a remote Orca server (`server` object). */
+  remote: boolean
 }
 
 export type BotItemStatus = 'planned' | 'in_progress' | 'waiting' | 'needs_you' | 'done' | 'canceled'
@@ -492,7 +494,8 @@ export class OrcaCli {
           id: asString(raw.id),
           name,
           agent: asString(raw.agent),
-          paused: raw.paused === true
+          paused: raw.paused === true,
+          remote: isRecord(raw.server)
         }
       ]
     })

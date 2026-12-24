@@ -36,6 +36,7 @@ import {
   PANEL_STATE_EVENT,
   type IslandDismissInput,
   type IslandJumpInput,
+  type IslandThemeSyncInput,
   type IslandToggleInput
 } from './panel-contract'
 import {
@@ -61,13 +62,15 @@ import type {
   IslandSettings,
   IslandStateView,
   JumpResponse,
-  JumpTarget
+  JumpTarget,
+  ThemeMode
 } from './types'
 
 export const STATUS_BAR_ID = 'island'
 export const PANEL_ID = 'console'
 export const VISIBLE_STORAGE_KEY = 'islandVisible'
 export const HELPER_ENABLED_STORAGE_KEY = 'helperEnabled'
+export const THEME_STORAGE_KEY = 'islandTheme'
 const NOTIFY_COOLDOWN_MS = 1200
 
 export interface RuntimeOverrides {
@@ -174,7 +177,7 @@ export class AgentIslandRuntime {
   private settings: IslandSettings = { ...DEFAULT_SETTINGS }
   private islandVisible = true
   private helperEnabled = false
-  private theme: 'light' | 'dark' = 'dark'
+  private theme: ThemeMode = 'dark'
   private orcaVisible = true
   private orcaFocused = true
   private snapshotSeq = 0
@@ -402,6 +405,20 @@ export class AgentIslandRuntime {
     } catch (error) {
       this.log(`读取 helperEnabled 失败：${describeError(error)}`)
     }
+    try {
+      const theme = await this.orca.storage.get(THEME_STORAGE_KEY)
+      if (theme === 'light' || theme === 'dark') this.theme = theme
+    } catch (error) {
+      this.log(`读取 islandTheme 失败：${describeError(error)}`)
+    }
+  }
+
+  private async persistTheme(mode: ThemeMode): Promise<void> {
+    try {
+      await this.orca.storage.set(THEME_STORAGE_KEY, mode)
+    } catch (error) {
+      this.log(`写入 ${THEME_STORAGE_KEY} 失败：${describeError(error)}`)
+    }
   }
 
   private async persistFlag(key: string, value: boolean): Promise<void> {
@@ -519,11 +536,10 @@ export class AgentIslandRuntime {
         break
       }
       case 'orca_visibility_changed': {
-        const wasWatching = this.orcaVisible && this.orcaFocused
+        // Returning to Orca must not clear unread items; only explicit
+        // dismiss / jump or leaving a workspace clears them.
         this.orcaVisible = message.orcaVisible
         this.orcaFocused = message.orcaFocused
-        const isWatching = this.orcaVisible && this.orcaFocused
-        if (!wasWatching && isWatching) this.tracker.markAllRead()
         this.updateBotAdaptive()
         this.pushState('orca-visibility')
         break
@@ -798,6 +814,7 @@ export class AgentIslandRuntime {
       'island.dismiss': (input) => this.handleDismissRequest(input),
       'island.jump': (input) => this.handleJumpRequest(input),
       'island.settings.update': (input) => this.handleSettingsUpdateRequest(input),
+      'island.theme.sync': (input) => this.handleThemeSyncRequest(input),
       'island.helper.download': () => this.handleHelperDownloadRequest(),
       'island.helper.restart': () => this.handleHelperRestartRequest()
     }
@@ -937,6 +954,22 @@ export class AgentIslandRuntime {
     this.settings = applySettingsPatch(this.settings, patch)
     this.applySettingsSideEffects(previous, this.settings, false)
     this.pushState('settings-update')
+    return { ok: true, state: this.getState() }
+  }
+
+  private async handleThemeSyncRequest(input: unknown): Promise<IslandActionResult> {
+    if (!isRecord(input)) {
+      return { ok: false, error: 'invalid_input: 参数格式无效。', state: this.getState() }
+    }
+    const mode = (input as Partial<IslandThemeSyncInput>).mode
+    if (mode !== 'light' && mode !== 'dark') {
+      return { ok: false, error: 'invalid_input: mode 必须是 light 或 dark。', state: this.getState() }
+    }
+    await this.persistTheme(mode)
+    if (this.theme !== mode) {
+      this.theme = mode
+      this.pushState('theme-sync')
+    }
     return { ok: true, state: this.getState() }
   }
 

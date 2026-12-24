@@ -1,6 +1,6 @@
 // Pure presentation helpers for the control panel (also covered by tests).
 
-import type { AgentState, DockEdge, HelperPhase, HelperPlatform, IslandItemView, VisibilityMode } from '../types'
+import type { AgentState, BotMonitorView, DockEdge, HelperPhase, HelperPlatform, IslandItemView, VisibilityMode } from '../types'
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -169,6 +169,33 @@ export function targetLabel(item: Pick<IslandItemView, 'target'>): string {
 /** Whether an item is a finished (done/failed) entry whose unread badge can be cleared. */
 export function isUnreadFinished(item: Pick<IslandItemView, 'state' | 'unread'>): boolean {
   return item.unread && (item.state === 'done' || item.state === 'failed')
+}
+
+/** Bot monitor hint text. Every dynamic field (including `lastError` and
+ *  relative timestamps) is HTML-escaped because the panel injects it into
+ *  innerHTML. */
+export function botHint(bot: BotMonitorView, now: number): string {
+  if (!bot.enabled) return '已关闭：不会轮询 orca bot 列表。'
+  if (bot.lastError) {
+    const relative = bot.lastPolledAt
+      ? `（上次成功 ${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}）`
+      : ''
+    return `轮询异常：${escapeHtml(bot.lastError)}${relative}`
+  }
+  const parts: string[] = []
+  parts.push(`已监控 ${escapeHtml(bot.bots)} 个 Bot · ${escapeHtml(bot.items)} 条可见事项`)
+  if (bot.throttled) {
+    const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1000))
+    parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${escapeHtml(seconds)} 秒`)
+  }
+  if (bot.lastPolledAt !== null) {
+    parts.push(
+      `上次轮询 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>`
+    )
+  } else {
+    parts.push('尚未轮询')
+  }
+  return parts.join(' · ')
 }
 
 /** Elapsed time right now: finished entries are fixed, other rows keep

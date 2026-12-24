@@ -9,6 +9,7 @@ import {
   HELPER_ENABLED_STORAGE_KEY,
   PANEL_ID,
   STATUS_BAR_ID,
+  THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
   activateWith,
   deactivate,
@@ -760,7 +761,7 @@ describe('panel requests', () => {
 // ---------------------------------------------------------------------------
 
 describe('bot monitor integration', () => {
-  const bot: BotInfo = { id: 'bot-1', name: 'reviewer', agent: 'claude', paused: false }
+  const bot: BotInfo = { id: 'bot-1', name: 'reviewer', agent: 'claude', paused: false, remote: false }
 
   it('surfaces Needs you, working and active-chat rows and opens Bot chats on jump', async () => {
     const mock = createMockOrca()
@@ -779,7 +780,7 @@ describe('bot monitor integration', () => {
       chats: () => [
         { id: 'chat-home', title: 'Home', lastActivityAt: clock.t, lastAsked: null, lastSaid: null, home: true, closed: false },
         { id: 'chat-22', title: '活跃会话', lastActivityAt: clock.t - 1000, lastAsked: '请检查', lastSaid: null, home: false, closed: false },
-        { id: 'chat-old', title: '旧会话', lastActivityAt: clock.t - 10 * 60_000, lastAsked: '你好', lastSaid: null, home: false, closed: false }
+        { id: 'chat-old', title: '旧会话', lastActivityAt: clock.t - 1000, lastAsked: '你好', lastSaid: '已经回复', home: false, closed: false }
       ]
     })
     const runtime = await boot(mock, cli)
@@ -1008,6 +1009,45 @@ describe('helper integration (custom binary path)', () => {
     expect(spawn.records[0].command).toBe(custom)
   })
 
+  it('syncs panel theme through island.theme.sync, persists it, and rejects invalid input', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = readySpawn()
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    await mock.request('island.helper.download')
+    const child: FakeChildType = spawn.records[0].child
+    const themeModes = (): (string | undefined)[] =>
+      child.stdinChunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; mode?: string })
+        .filter((message) => message.type === 'theme')
+        .map((message) => message.mode)
+
+    expect(themeModes().at(-1)).toBe('dark')
+    const synced = (await mock.request('island.theme.sync', { mode: 'light' })) as IslandActionResult
+    expect(synced.ok).toBe(true)
+    expect(mock.storageStore[THEME_STORAGE_KEY]).toBe('light')
+    expect(themeModes().at(-1)).toBe('light')
+
+    // Repeating the same mode is idempotent.
+    const again = (await mock.request('island.theme.sync', { mode: 'light' })) as IslandActionResult
+    expect(again.ok).toBe(true)
+    expect(themeModes().at(-1)).toBe('light')
+
+    const invalidMode = (await mock.request('island.theme.sync', { mode: 'solarized' })) as IslandActionResult
+    expect(invalidMode.ok).toBe(false)
+    expect(invalidMode.error).toContain('invalid_input')
+    const invalidShape = (await mock.request('island.theme.sync', 'light')) as IslandActionResult
+    expect(invalidShape.ok).toBe(false)
+    expect(invalidShape.error).toContain('invalid_input')
+    expect(mock.storageStore[THEME_STORAGE_KEY]).toBe('light')
+    expect(themeModes().at(-1)).toBe('light')
+    expect(runtime.getState().helper.running).toBe(true)
+  })
+
   it('routes helper messages to jump, dismiss, dock and visibility handlers', async () => {
     const custom = await createCustomHelper()
     const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
@@ -1059,13 +1099,17 @@ describe('helper integration (custom binary path)', () => {
     await waitFor(() => runtime.getState().settings.dockEdge === 'left')
     expect(mock.host.callsOf('settings.set')).toContainEqual({ key: 'dockEdge', value: 'left' })
 
-    // orca_visibility_changed back to foreground marks all finished entries read.
+    // orca_visibility_changed back to foreground must NOT clear unread marks.
     await mock.emit('agent.status.changed', agentEvent({ state: 'working', receivedAt: clock.t + 400 }))
     await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 500 }))
     await waitFor(() => runtime.getState().items[0].unread === true)
     child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: false, orcaFocused: false })}\n`)
-    await waitFor(() => runtime.getState().degraded === false)
+    await waitFor(() => runtime.getState().botMonitor.throttled === false)
     child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: true, orcaFocused: true })}\n`)
+    await waitFor(() => runtime.getState().botMonitor.throttled === true)
+    expect(runtime.getState().items[0].unread).toBe(true)
+    // Explicit dismiss-all still clears the unread marks.
+    child.emitStdout(`${JSON.stringify({ type: 'dismiss_done', all: true })}\n`)
     await waitFor(() => runtime.getState().items[0].unread === false)
 
     // ready / error messages are logged and forwarded without breaking anything.
@@ -1082,7 +1126,7 @@ describe('helper integration (custom binary path)', () => {
     expect(runtime.getState().helper.lastError?.code).toBe('helper_fatal_x')
   })
 
-  it('marks entries read when the helper reports Orca came back to the foreground while island was hidden', async () => {
+  it('keeps unread entries when the helper reports Orca came back to the foreground while island was hidden', async () => {
     const custom = await createCustomHelper()
     const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
     addSnapshotHost(mock)
@@ -1093,11 +1137,13 @@ describe('helper integration (custom binary path)', () => {
 
     await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t + 100 }))
     expect(runtime.getState().items[0].unread).toBe(true)
-    // Going to the background does not clear unread; returning does.
+    // Going to the background and returning neither clears unread; only an
+    // explicit dismiss does.
     child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: false, orcaFocused: false })}\n`)
-    await waitFor(() =>
-      runtime.getState().botMonitor.throttled === false
-    )
+    await waitFor(() => runtime.getState().botMonitor.throttled === false)
+    child.emitStdout(`${JSON.stringify({ type: 'orca_visibility_changed', orcaVisible: true, orcaFocused: true })}\n`)
+    await waitFor(() => runtime.getState().botMonitor.throttled === true)
+    expect(runtime.getState().items[0].unread).toBe(true)
     child.emitStdout(`${JSON.stringify({ type: 'dismiss_done', all: true })}\n`)
     await waitFor(() => runtime.getState().items[0].unread === false)
   })
@@ -1244,5 +1290,31 @@ describe('storage persistence', () => {
     expect(shown.ok).toBe(true)
     expect(shown.state.helper.running).toBe(true)
     expect(spawn.records).toHaveLength(1)
+  })
+
+  it('restores the persisted theme from storage and sends it to the helper on start', async () => {
+    const custom = path.join(tempRoot, 'persisted-theme-helper.exe')
+    await writeFile(custom, Buffer.from('helper bytes'))
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom },
+      storage: {
+        [VISIBLE_STORAGE_KEY]: true,
+        [HELPER_ENABLED_STORAGE_KEY]: true,
+        [THEME_STORAGE_KEY]: 'light'
+      }
+    })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    expect(runtime.getState().helper.running).toBe(true)
+    expect(spawn.records).toHaveLength(1)
+    const themes = spawn.records[0].child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { type?: string; mode?: string })
+      .filter((message) => message.type === 'theme')
+      .map((message) => message.mode)
+    expect(themes.at(-1)).toBe('light')
   })
 })

@@ -6,7 +6,6 @@ import type { OrcaFrameApi } from 'orca/frame'
 import '../panel-contract'
 import type { IslandDismissInput } from '../panel-contract'
 import type {
-  BotMonitorView,
   HelperStatusView,
   IslandActionResult,
   IslandItemView,
@@ -17,6 +16,7 @@ import type {
 import {
   DOCK_LABELS,
   VISIBILITY_LABELS,
+  botHint,
   currentElapsed,
   escapeHtml,
   formatElapsed,
@@ -173,6 +173,21 @@ function applyTheme(scheme: 'light' | 'dark'): void {
   rootEl.classList.toggle('dark', scheme === 'dark')
 }
 
+/** Best-effort sync of the panel's color scheme to the worker (which persists
+ *  it and forwards `theme` to the helper). Failures never break the panel. */
+function reportTheme(scheme: 'light' | 'dark'): void {
+  if (!frame) return
+  try {
+    void frame.plugin
+      .request('island.theme.sync', { mode: scheme })
+      .catch(() => {
+        // Older workers without the request simply ignore the sync.
+      })
+  } catch {
+    // Theme sync is best-effort.
+  }
+}
+
 function visibilityHint(mode: IslandSettings['visibility']): string {
   switch (mode) {
     case 'when-minimized':
@@ -193,25 +208,6 @@ function dockHint(edge: IslandSettings['dockEdge']): string {
     case 'top':
       return '悬浮岛吸附在屏幕顶部居中位置。'
   }
-}
-
-function botHint(bot: BotMonitorView, now: number): string {
-  if (!bot.enabled) return '已关闭：不会轮询 orca bot 列表。'
-  if (bot.lastError) {
-    return `轮询异常：${bot.lastError}${bot.lastPolledAt ? `（上次成功 ${formatRelativeTime(bot.lastPolledAt, now)}）` : ''}`
-  }
-  const parts: string[] = []
-  parts.push(`已监控 ${bot.bots} 个 Bot · ${bot.items} 条可见事项`)
-  if (bot.throttled) {
-    const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1000))
-    parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${seconds} 秒`)
-  }
-  if (bot.lastPolledAt !== null) {
-    parts.push(`上次轮询 <span data-relative-ts="${bot.lastPolledAt}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>`)
-  } else {
-    parts.push('尚未轮询')
-  }
-  return parts.join(' · ')
 }
 
 function renderTopbar(state: IslandStateView): string {
@@ -288,7 +284,7 @@ function renderKpis(state: IslandStateView): string {
     .map(
       (kpi) => `<div class="kpi" data-tone="${kpi.tone}">
         <div class="kpi-head"><span class="kpi-dot"></span>${kpi.label}</div>
-        <div class="kpi-value">${kpi.value}</div>
+        <div class="kpi-value">${escapeHtml(kpi.value)}</div>
         <div class="kpi-sub">${escapeHtml(kpi.sub)}</div>
       </div>`
     )
@@ -322,8 +318,8 @@ function renderItem(item: IslandItemView, state: IslandStateView): string {
       <div class="item-meta">
         <span>${icon('clock', 12)} <span data-elapsed-id="${escapeHtml(item.id)}">${escapeHtml(formatElapsed(item.elapsedMs))}</span></span>
         ${item.tokens !== undefined ? `<span>${escapeHtml(formatTokens(item.tokens))} tokens</span>` : ''}
-        ${item.messageCount !== undefined ? `<span>${item.messageCount} 条消息</span>` : ''}
-        ${item.itemNumber !== undefined ? `<span>#${item.itemNumber}</span>` : ''}
+        ${item.messageCount !== undefined ? `<span>${escapeHtml(item.messageCount)} 条消息</span>` : ''}
+        ${item.itemNumber !== undefined ? `<span>#${escapeHtml(item.itemNumber)}</span>` : ''}
       </div>
     </div>
     <div class="item-actions">
@@ -349,7 +345,7 @@ function renderGroup(
 ): string {
   if (items.length === 0) return ''
   return `<div class="group">
-    <div class="group-head"><span class="item-dot" data-tone="${tone}"></span>${escapeHtml(title)}<span class="group-count">${items.length}</span></div>
+    <div class="group-head"><span class="item-dot" data-tone="${tone}"></span>${escapeHtml(title)}<span class="group-count">${escapeHtml(items.length)}</span></div>
     ${items.map((item) => renderItem(item, state)).join('')}
   </div>`
 }
@@ -369,8 +365,8 @@ function renderItems(state: IslandStateView): string {
         ].join('')
   return `<section class="card" id="items-card">
     <div class="card-header">
-      <div class="card-title">${icon('list', 14)}实时概览 <span class="card-subtitle">${state.counts.total} 个条目${state.botMonitor.enabled ? ' · 含 Orca Bot' : ''}</span></div>
-      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending.has('dismiss-all') ? 'disabled' : ''}>全部标为已读（${unreadTotal}）</button>` : ''}
+      <div class="card-title">${icon('list', 14)}实时概览 <span class="card-subtitle">${escapeHtml(state.counts.total)} 个条目${state.botMonitor.enabled ? ' · 含 Orca Bot' : ''}</span></div>
+      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending.has('dismiss-all') ? 'disabled' : ''}>全部标为已读（${escapeHtml(unreadTotal)}）</button>` : ''}
     </div>
     ${body}
   </section>`
@@ -387,13 +383,13 @@ function renderSettings(state: IslandStateView): string {
   const visibilityOptions = (Object.keys(VISIBILITY_LABELS) as IslandSettings['visibility'][])
     .map(
       (mode) =>
-        `<option value="${mode}"${s.visibility === mode ? ' selected' : ''}>${escapeHtml(VISIBILITY_LABELS[mode])}</option>`
+        `<option value="${escapeHtml(mode)}"${s.visibility === mode ? ' selected' : ''}>${escapeHtml(VISIBILITY_LABELS[mode])}</option>`
     )
     .join('')
   const dockOptions = (Object.keys(DOCK_LABELS) as IslandSettings['dockEdge'][])
     .map(
       (edge) =>
-        `<option value="${edge}"${s.dockEdge === edge ? ' selected' : ''}>${escapeHtml(DOCK_LABELS[edge])}</option>`
+        `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? ' selected' : ''}>${escapeHtml(DOCK_LABELS[edge])}</option>`
     )
     .join('')
   return `<section class="card" id="settings-card">
@@ -495,7 +491,7 @@ function renderHelper(state: IslandStateView): string {
     </div>
     <div class="helper-status-line">
       <span class="helper-summary">${escapeHtml(h.summary)}</span>
-      ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${h.pid}</span>` : ''}
+      ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${escapeHtml(h.pid)}</span>` : ''}
       ${h.helperVersion ? `<span class="pill" data-tone="neutral">Helper v${escapeHtml(h.helperVersion)}</span>` : ''}
     </div>
     <dl class="kv-grid">
@@ -902,7 +898,11 @@ function boot(): void {
     return
   }
   try {
-    frame.on('theme', (payload) => applyTheme(payload.colorScheme))
+    frame.on('theme', (payload) => {
+      const scheme: 'light' | 'dark' = payload.colorScheme === 'light' ? 'light' : 'dark'
+      applyTheme(scheme)
+      reportTheme(scheme)
+    })
   } catch {
     // Theme events are optional when the frame has not wired them.
   }
@@ -915,6 +915,7 @@ function boot(): void {
         ? 'light'
         : 'dark'
   applyTheme(initial)
+  reportTheme(initial)
   try {
     frame.plugin.on('island.state', (state) => {
       if (adoptState(state)) render()

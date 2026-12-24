@@ -18,7 +18,7 @@ async function tick(): Promise<void> {
 }
 
 function bot(name: string, partial: Partial<CliBotInfo> = {}): CliBotInfo {
-  return { id: `id-${name}`, name, agent: 'claude', paused: false, ...partial }
+  return { id: `id-${name}`, name, agent: 'claude', paused: false, remote: false, ...partial }
 }
 
 function item(botName: string, number: number, partial: Partial<CliItem> = {}): CliItem {
@@ -158,21 +158,27 @@ describe('computeBotPollDelay', () => {
 
 describe('isActiveBotChat', () => {
   const windowMs = 5 * 60_000
-  it('accepts recent open non-home chats with a pending lastAsked', () => {
-    expect(isActiveBotChat(chat('c1'), T0, windowMs)).toBe(true)
-    expect(isActiveBotChat(chat('c1', { lastActivityAt: T0 - windowMs }), T0, windowMs)).toBe(true)
-    // Small clock skew into the future is tolerated; large skew is not.
-    expect(isActiveBotChat(chat('c1', { lastActivityAt: T0 + 30_000 }), T0, windowMs)).toBe(true)
-    expect(isActiveBotChat(chat('c1', { lastActivityAt: T0 + 120_000 }), T0, windowMs)).toBe(false)
+  it('accepts unclosed chats with pending lastAsked and no reply yet', () => {
+    expect(isActiveBotChat(chat('c1', { lastSaid: null }), T0, windowMs)).toBe(true)
+    expect(isActiveBotChat(chat('c1', { lastSaid: '' }), T0, windowMs)).toBe(true)
+    expect(isActiveBotChat(chat('c1', { lastSaid: '   ' }), T0, windowMs)).toBe(true)
+    // Activity age no longer decides: a pending request stays working.
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: T0 - 3_600_000 }), T0, windowMs)).toBe(true)
+    expect(isActiveBotChat(chat('c1', { lastSaid: null, lastActivityAt: null }), T0, windowMs)).toBe(true)
   })
 
-  it('rejects home, closed, stale or unasked chats', () => {
-    expect(isActiveBotChat(chat('c1', { home: true }), T0, windowMs)).toBe(false)
-    expect(isActiveBotChat(chat('c1', { closed: true }), T0, windowMs)).toBe(false)
-    expect(isActiveBotChat(chat('c1', { lastActivityAt: null }), T0, windowMs)).toBe(false)
-    expect(isActiveBotChat(chat('c1', { lastActivityAt: T0 - windowMs - 1 }), T0, windowMs)).toBe(false)
-    expect(isActiveBotChat(chat('c1', { lastAsked: null }), T0, windowMs)).toBe(false)
-    expect(isActiveBotChat(chat('c1', { lastAsked: '   ' }), T0, windowMs)).toBe(false)
+  it('includes Home chats when they are genuinely running', () => {
+    expect(isActiveBotChat(chat('home', { home: true, lastAsked: '继续处理', lastSaid: null }), T0, windowMs)).toBe(true)
+  })
+
+  it('rejects completed, closed or unasked chats', () => {
+    // A completed chat (string lastSaid) must not keep spinning green.
+    expect(isActiveBotChat(chat('c1', { lastSaid: '已完成' }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { home: true, lastSaid: '完成了' }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { closed: true, lastSaid: null }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastAsked: null, lastSaid: null }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastAsked: '', lastSaid: null }), T0, windowMs)).toBe(false)
+    expect(isActiveBotChat(chat('c1', { lastAsked: '   ', lastSaid: null }), T0, windowMs)).toBe(false)
   })
 })
 
@@ -184,7 +190,7 @@ describe('BotTracker polling', () => {
       reviewer: [
         chat('home', { home: true }),
         chat('chat-1', { lastActivityAt: T0 - 600_000 }), // referenced by item 1 → not duplicated
-        chat('chat-active', { title: '活跃会话', lastAsked: '帮我看看', lastActivityAt: T0 - 20_000 }),
+        chat('chat-active', { title: '活跃会话', lastAsked: '帮我看看', lastSaid: null, lastActivityAt: T0 - 20_000 }),
         chat('chat-old', { lastActivityAt: T0 - 3_600_000 }),
         chat('chat-closed', { closed: true })
       ]
@@ -415,5 +421,36 @@ describe('BotTracker polling', () => {
     const { tracker } = makeTracker(cli, { maxBots: 2 })
     await tracker.pollNow()
     expect(cli.calls.listItems.map((c) => c.bot)).toEqual(['p', 'b'])
+  })
+
+  it('filters remote paired bots before slicing maxBots and never polls them', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('remote-1', { remote: true }),
+      bot('remote-2', { remote: true }),
+      bot('local-a'),
+      bot('local-b')
+    ]
+    cli.chats = { 'local-a': [], 'local-b': [] }
+    const { tracker } = makeTracker(cli, { maxBots: 2 })
+    await tracker.pollNow()
+    expect(cli.calls.listItems.map((c) => c.bot)).toEqual(['local-a', 'local-b'])
+    expect(cli.calls.listChats.map((c) => c.bot)).toEqual(['local-a', 'local-b'])
+    expect(tracker.getStatus()).toMatchObject({ ok: true, bots: 2, lastError: null })
+  })
+
+  it('shows a running Home chat as working but not completed chats', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('reviewer')]
+    cli.chats = {
+      reviewer: [
+        chat('home', { home: true, lastAsked: '执行发布', lastSaid: null }),
+        chat('done-chat', { lastAsked: '帮我看看', lastSaid: '已完成' })
+      ]
+    }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries().map((i) => i.id)).toEqual(['bot:chat:reviewer:home'])
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
   })
 })

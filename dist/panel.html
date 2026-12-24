@@ -1273,6 +1273,27 @@ select {
   function isUnreadFinished(item) {
     return item.unread && (item.state === "done" || item.state === "failed");
   }
+  function botHint(bot, now) {
+    if (!bot.enabled) return "已关闭：不会轮询 orca bot 列表。";
+    if (bot.lastError) {
+      const relative = bot.lastPolledAt ? `（上次成功 ${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}）` : "";
+      return `轮询异常：${escapeHtml(bot.lastError)}${relative}`;
+    }
+    const parts = [];
+    parts.push(`已监控 ${escapeHtml(bot.bots)} 个 Bot · ${escapeHtml(bot.items)} 条可见事项`);
+    if (bot.throttled) {
+      const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1e3));
+      parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${escapeHtml(seconds)} 秒`);
+    }
+    if (bot.lastPolledAt !== null) {
+      parts.push(
+        `上次轮询 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>`
+      );
+    } else {
+      parts.push("尚未轮询");
+    }
+    return parts.join(" · ");
+  }
   function currentElapsed(item, generatedAt, now) {
     if (item.state === "done" || item.state === "failed") return Math.max(0, item.elapsedMs);
     const drift = Number.isFinite(generatedAt) ? Math.max(0, now - generatedAt) : 0;
@@ -1375,6 +1396,14 @@ select {
     rootEl.classList.toggle("light", scheme === "light");
     rootEl.classList.toggle("dark", scheme === "dark");
   }
+  function reportTheme(scheme) {
+    if (!frame) return;
+    try {
+      void frame.plugin.request("island.theme.sync", { mode: scheme }).catch(() => {
+      });
+    } catch {
+    }
+  }
   function visibilityHint(mode) {
     switch (mode) {
       case "when-minimized":
@@ -1394,24 +1423,6 @@ select {
       case "top":
         return "悬浮岛吸附在屏幕顶部居中位置。";
     }
-  }
-  function botHint(bot, now) {
-    if (!bot.enabled) return "已关闭：不会轮询 orca bot 列表。";
-    if (bot.lastError) {
-      return `轮询异常：${bot.lastError}${bot.lastPolledAt ? `（上次成功 ${formatRelativeTime(bot.lastPolledAt, now)}）` : ""}`;
-    }
-    const parts = [];
-    parts.push(`已监控 ${bot.bots} 个 Bot · ${bot.items} 条可见事项`);
-    if (bot.throttled) {
-      const seconds = Math.max(1, Math.round(bot.pollIntervalMs / 1e3));
-      parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${seconds} 秒`);
-    }
-    if (bot.lastPolledAt !== null) {
-      parts.push(`上次轮询 <span data-relative-ts="${bot.lastPolledAt}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>`);
-    } else {
-      parts.push("尚未轮询");
-    }
-    return parts.join(" · ");
   }
   function renderTopbar(state) {
     const h = state.helper;
@@ -1483,7 +1494,7 @@ select {
     return `<div class="kpi-grid">${kpis.map(
       (kpi) => `<div class="kpi" data-tone="${kpi.tone}">
         <div class="kpi-head"><span class="kpi-dot"></span>${kpi.label}</div>
-        <div class="kpi-value">${kpi.value}</div>
+        <div class="kpi-value">${escapeHtml(kpi.value)}</div>
         <div class="kpi-sub">${escapeHtml(kpi.sub)}</div>
       </div>`
     ).join("")}</div>`;
@@ -1514,8 +1525,8 @@ select {
       <div class="item-meta">
         <span>${icon("clock", 12)} <span data-elapsed-id="${escapeHtml(item.id)}">${escapeHtml(formatElapsed(item.elapsedMs))}</span></span>
         ${item.tokens !== void 0 ? `<span>${escapeHtml(formatTokens(item.tokens))} tokens</span>` : ""}
-        ${item.messageCount !== void 0 ? `<span>${item.messageCount} 条消息</span>` : ""}
-        ${item.itemNumber !== void 0 ? `<span>#${item.itemNumber}</span>` : ""}
+        ${item.messageCount !== void 0 ? `<span>${escapeHtml(item.messageCount)} 条消息</span>` : ""}
+        ${item.itemNumber !== void 0 ? `<span>#${escapeHtml(item.itemNumber)}</span>` : ""}
       </div>
     </div>
     <div class="item-actions">
@@ -1527,7 +1538,7 @@ select {
   function renderGroup(title, tone, items, state) {
     if (items.length === 0) return "";
     return `<div class="group">
-    <div class="group-head"><span class="item-dot" data-tone="${tone}"></span>${escapeHtml(title)}<span class="group-count">${items.length}</span></div>
+    <div class="group-head"><span class="item-dot" data-tone="${tone}"></span>${escapeHtml(title)}<span class="group-count">${escapeHtml(items.length)}</span></div>
     ${items.map((item) => renderItem(item, state)).join("")}
   </div>`;
   }
@@ -1543,8 +1554,8 @@ select {
     ].join("");
     return `<section class="card" id="items-card">
     <div class="card-header">
-      <div class="card-title">${icon("list", 14)}实时概览 <span class="card-subtitle">${state.counts.total} 个条目${state.botMonitor.enabled ? " · 含 Orca Bot" : ""}</span></div>
-      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending.has("dismiss-all") ? "disabled" : ""}>全部标为已读（${unreadTotal}）</button>` : ""}
+      <div class="card-title">${icon("list", 14)}实时概览 <span class="card-subtitle">${escapeHtml(state.counts.total)} 个条目${state.botMonitor.enabled ? " · 含 Orca Bot" : ""}</span></div>
+      ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending.has("dismiss-all") ? "disabled" : ""}>全部标为已读（${escapeHtml(unreadTotal)}）</button>` : ""}
     </div>
     ${body}
   </section>`;
@@ -1558,10 +1569,10 @@ select {
     const botDisabled = pending.has("botMonitor");
     const notifyDisabled = pending.has("notifications");
     const visibilityOptions = Object.keys(VISIBILITY_LABELS).map(
-      (mode) => `<option value="${mode}"${s.visibility === mode ? " selected" : ""}>${escapeHtml(VISIBILITY_LABELS[mode])}</option>`
+      (mode) => `<option value="${escapeHtml(mode)}"${s.visibility === mode ? " selected" : ""}>${escapeHtml(VISIBILITY_LABELS[mode])}</option>`
     ).join("");
     const dockOptions = Object.keys(DOCK_LABELS).map(
-      (edge) => `<option value="${edge}"${s.dockEdge === edge ? " selected" : ""}>${escapeHtml(DOCK_LABELS[edge])}</option>`
+      (edge) => `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? " selected" : ""}>${escapeHtml(DOCK_LABELS[edge])}</option>`
     ).join("");
     return `<section class="card" id="settings-card">
     <div class="card-header">
@@ -1650,7 +1661,7 @@ select {
     </div>
     <div class="helper-status-line">
       <span class="helper-summary">${escapeHtml(h.summary)}</span>
-      ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${h.pid}</span>` : ""}
+      ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${escapeHtml(h.pid)}</span>` : ""}
       ${h.helperVersion ? `<span class="pill" data-tone="neutral">Helper v${escapeHtml(h.helperVersion)}</span>` : ""}
     </div>
     <dl class="kv-grid">
@@ -1995,12 +2006,17 @@ select {
       return;
     }
     try {
-      frame.on("theme", (payload) => applyTheme(payload.colorScheme));
+      frame.on("theme", (payload) => {
+        const scheme = payload.colorScheme === "light" ? "light" : "dark";
+        applyTheme(scheme);
+        reportTheme(scheme);
+      });
     } catch {
     }
     const rootEl = document.documentElement;
     const initial = rootEl.classList.contains("light") ? "light" : rootEl.classList.contains("dark") ? "dark" : typeof window.matchMedia === "function" && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
     applyTheme(initial);
+    reportTheme(initial);
     try {
       frame.plugin.on("island.state", (state) => {
         if (adoptState(state)) render();

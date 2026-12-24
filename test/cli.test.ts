@@ -237,6 +237,8 @@ describe('OrcaCli parsing', () => {
       result: {
         bots: [
           { id: 'b1', name: 'reviewer', agent: 'claude', paused: false, linked: true, specialty: 'review', chats: { count: 2, home: 'h1' } },
+          { id: 'b4', name: 'remote-bot', agent: 'claude', paused: false, server: { name: 'prod', on: 'https://orca.example.com' } },
+          { id: 'b5', name: 'null-server', agent: 'codex', paused: false, server: null },
           { id: 'b2', name: 'paused-bot', agent: 'codex', paused: true },
           { id: 'b3', name: '  spaced  ', agent: 42 },
           { id: 'bad' }
@@ -245,9 +247,11 @@ describe('OrcaCli parsing', () => {
     })
     const bots = await makeCli(exec).listBots()
     expect(bots).toEqual([
-      { id: 'b1', name: 'reviewer', agent: 'claude', paused: false },
-      { id: 'b2', name: 'paused-bot', agent: 'codex', paused: true },
-      { id: 'b3', name: 'spaced', agent: '', paused: false }
+      { id: 'b1', name: 'reviewer', agent: 'claude', paused: false, remote: false },
+      { id: 'b4', name: 'remote-bot', agent: 'claude', paused: false, remote: true },
+      { id: 'b5', name: 'null-server', agent: 'codex', paused: false, remote: false },
+      { id: 'b2', name: 'paused-bot', agent: 'codex', paused: true, remote: false },
+      { id: 'b3', name: 'spaced', agent: '', paused: false, remote: false }
     ])
   })
 

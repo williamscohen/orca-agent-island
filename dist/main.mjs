@@ -1306,7 +1306,8 @@ var OrcaCli = class {
           id: asString(raw.id),
           name,
           agent: asString(raw.agent),
-          paused: raw.paused === true
+          paused: raw.paused === true,
+          remote: isRecord3(raw.server)
         }
       ];
     });
@@ -1450,12 +1451,11 @@ function computeBotPollDelay(state, baseIntervalMs = DEFAULT_BOT_POLL_INTERVAL_M
   }
   return { delayMs: base, throttled: false, reason: "normal" };
 }
-function isActiveBotChat(chat, now, windowMs) {
-  if (chat.closed || chat.home) return false;
+function isActiveBotChat(chat, _now, _windowMs) {
+  if (chat.closed) return false;
   if (typeof chat.lastAsked !== "string" || chat.lastAsked.trim() === "") return false;
-  if (chat.lastActivityAt === null) return false;
-  const age = now - chat.lastActivityAt;
-  return age >= -6e4 && age <= windowMs;
+  if (typeof chat.lastSaid === "string" && chat.lastSaid.trim() !== "") return false;
+  return true;
 }
 function botItemState(item) {
   if (isNeedsYou(item)) return "blocked";
@@ -1645,7 +1645,7 @@ var BotTracker = class {
       this.emitChange("poll-error");
       return;
     }
-    const activeBots = bots.filter((bot) => !bot.paused).slice(0, this.maxBots);
+    const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots);
     const next = [];
     const errors = [];
     const itemChatIds = /* @__PURE__ */ new Set();
@@ -3228,6 +3228,7 @@ var PANEL_REQUEST_NAMES = [
   "island.dismiss",
   "island.jump",
   "island.settings.update",
+  "island.theme.sync",
   "island.helper.download",
   "island.helper.restart"
 ];
@@ -3337,6 +3338,7 @@ var STATUS_BAR_ID = "island";
 var PANEL_ID = "console";
 var VISIBLE_STORAGE_KEY = "islandVisible";
 var HELPER_ENABLED_STORAGE_KEY = "helperEnabled";
+var THEME_STORAGE_KEY = "islandTheme";
 var NOTIFY_COOLDOWN_MS = 1200;
 function describeError4(error) {
   if (error instanceof Error) return error.message;
@@ -3594,6 +3596,19 @@ var AgentIslandRuntime = class {
     } catch (error) {
       this.log(`读取 helperEnabled 失败：${describeError4(error)}`);
     }
+    try {
+      const theme = await this.orca.storage.get(THEME_STORAGE_KEY);
+      if (theme === "light" || theme === "dark") this.theme = theme;
+    } catch (error) {
+      this.log(`读取 islandTheme 失败：${describeError4(error)}`);
+    }
+  }
+  async persistTheme(mode) {
+    try {
+      await this.orca.storage.set(THEME_STORAGE_KEY, mode);
+    } catch (error) {
+      this.log(`写入 ${THEME_STORAGE_KEY} 失败：${describeError4(error)}`);
+    }
   }
   async persistFlag(key, value) {
     try {
@@ -3696,11 +3711,8 @@ var AgentIslandRuntime = class {
         break;
       }
       case "orca_visibility_changed": {
-        const wasWatching = this.orcaVisible && this.orcaFocused;
         this.orcaVisible = message.orcaVisible;
         this.orcaFocused = message.orcaFocused;
-        const isWatching = this.orcaVisible && this.orcaFocused;
-        if (!wasWatching && isWatching) this.tracker.markAllRead();
         this.updateBotAdaptive();
         this.pushState("orca-visibility");
         break;
@@ -3940,6 +3952,7 @@ var AgentIslandRuntime = class {
       "island.dismiss": (input) => this.handleDismissRequest(input),
       "island.jump": (input) => this.handleJumpRequest(input),
       "island.settings.update": (input) => this.handleSettingsUpdateRequest(input),
+      "island.theme.sync": (input) => this.handleThemeSyncRequest(input),
       "island.helper.download": () => this.handleHelperDownloadRequest(),
       "island.helper.restart": () => this.handleHelperRestartRequest()
     };
@@ -4068,6 +4081,21 @@ var AgentIslandRuntime = class {
     this.settings = applySettingsPatch(this.settings, patch);
     this.applySettingsSideEffects(previous, this.settings, false);
     this.pushState("settings-update");
+    return { ok: true, state: this.getState() };
+  }
+  async handleThemeSyncRequest(input) {
+    if (!isRecord4(input)) {
+      return { ok: false, error: "invalid_input: 参数格式无效。", state: this.getState() };
+    }
+    const mode = input.mode;
+    if (mode !== "light" && mode !== "dark") {
+      return { ok: false, error: "invalid_input: mode 必须是 light 或 dark。", state: this.getState() };
+    }
+    await this.persistTheme(mode);
+    if (this.theme !== mode) {
+      this.theme = mode;
+      this.pushState("theme-sync");
+    }
     return { ok: true, state: this.getState() };
   }
   async handleHelperDownloadRequest() {
@@ -4281,6 +4309,7 @@ export {
   HELPER_ENABLED_STORAGE_KEY,
   PANEL_ID,
   STATUS_BAR_ID,
+  THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
   activateWith,
   deactivate,

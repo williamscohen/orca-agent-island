@@ -18,17 +18,17 @@
 - **Agent 状态机**：把 Orca 的 `working / blocked / waiting / done`（+ `outcome=failure`）统一为五态 `working / blocked / waiting / done / failed`，并追踪：
   - 初始快照（`workspace.list({ includeStatus: true })`、`agents.list({ workspaceId })`、`agent.listSessions({ limit: 50 })`）
   - 4 个实时事件：`agent.status.changed`、`workspace.created`、`workspace.removed`、`workspace.changed`
-  - 完工/失败的**未读标记**：在面板点击跳转、清除、或 Orca 回到前台 / 切回目标工作区时清除
-- **Bot 监控**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。
+  - 完工/失败的**未读标记**：在面板点击跳转、显式清除（单条/全部）、或切回目标工作区（`workspace.changed`）时清除；Orca 回到前台不会清空未读
+- **Bot 监控**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid` 的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。
 - **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。
 - **桌面 Helper 管理**：按平台从 GitHub Releases 下载 → 校验 SHA-256（磁盘临时文件）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；校验不通过绝不执行。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与悬停卡片 UI：
-  - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示
-  - 胶囊停靠左 / 右 / 上边缘，拖拽后自动吸附最近边缘并上报 `dock_moved`；多显示器与混合 DPI 下按工作区（不含任务栏/Dock）定位
+  - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
+  - 胶囊停靠左 / 右 / 上边缘，拖拽（4 px 启动阈值，松手或 30 秒超时自动吸附最近边缘并上报 `dock_moved`）在双端均使用光标跟踪，不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸
   - 严格逐字段实现 `docs/protocol.md`（256 KiB 行上限、CRLF 剥离、空行忽略、未知字段忽略、非法消息丢弃不退出），首条 stdout 消息为 `ready`
   - WebView 心跳（2 s）、页面就绪超时（10 s）与进程失败看门狗：自动重建并退避，多次失败后上报 `error { fatal: true }`
   - 不监听端口、无外链、无遥测；不打包 Chromium
-- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色，520px–1440px 宽度无横向溢出。
+- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义。
 - **命令**：`Agent Island: 切换悬浮岛显示`、`打开控制台`、`重新检测并重启 Helper`、`刷新状态`。
 - **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableNotifications`（默认 `true`）、`helperBinaryPath`（默认空）。
 
@@ -60,7 +60,7 @@
 ```
 
 - **Worker**（`src/main.ts`）是唯一接触 Orca host API、本机 `orca` CLI 与 Helper 进程的地方；所有 host 方法调用前都先 `host.has(...)` 检查，失败统一记录日志并降级，不产生未处理拒绝。
-- **面板**（`src/panel/`）是 Orca 沙箱中的 HTML frame，只通过 `orca.plugin.request` 与 Worker 通信（`island.getState / refresh / toggle / dismiss / jump / settings.update / helper.download / helper.restart`），并通过 `island.state` 事件接收状态推送。
+- **面板**（`src/panel/`）是 Orca 沙箱中的 HTML frame，只通过 `orca.plugin.request` 与 Worker 通信（`island.getState / refresh / toggle / dismiss / jump / settings.update / theme.sync / helper.download / helper.restart`），并通过 `island.state` 事件接收状态推送。
 - **Helper**（`helper/`，Rust 2021）：独立可执行文件，由 Worker 以子进程启动（`shell: false`）。`stdin` 接收 `snapshot / config / theme / shutdown`，`stdout` 输出 `ready / error / orca_visibility_changed / dock_moved / focus_* / open_bot_chat / dismiss_done`，`stderr` 仅作诊断。平台层：Windows `tao` + `wry`（WebView2）+ `windows-sys`；macOS `tao` + `wry`（WKWebView）+ `objc2` 自定义非激活 `NSPanel`；其他平台为无窗口 stub（供 CI/Linux 单测）。
 - **Helper 协议**：严格类型化的单行 JSON（NDJSON）协议 v1，字段级契约与校验以 `src/protocol.ts` / `docs/protocol.md` 为准；Rust 侧 `helper/src/protocol.rs` 逐字段镜像，并由 `scripts/helper-smoke.mjs` 做真实可执行文件互通冒烟。
 - **Helper 分发**：资产名、下载地址、缓存路径与 SHA-256 回填流程详见 [`docs/helper-release.md`](docs/helper-release.md)。
@@ -137,7 +137,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（211 个用例，11 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（219 个用例，11 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -155,7 +155,7 @@ npm run verify
 ```bash
 cd helper
 
-# 平台无关单测（协议/状态/布局/引擎/UI 资源扫描等；Windows 本地 61 个用例）
+# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 71 个用例）
 cargo test --locked
 
 # 格式检查
@@ -261,7 +261,7 @@ orca plugin dev unload .
 | `history:read` | `agent.listSessions` 读取历史会话的 Token 数与消息数 |
 | `notifications:show` | 发送完工 / 待确认 / `Needs you` 系统通知 |
 | `settings:own` | 读写本插件自己的 5 项设置 |
-| `storage:own` | 持久化悬浮岛开关与 Helper 启用状态 |
+| `storage:own` | 持久化悬浮岛开关、Helper 启用状态与最近主题 |
 
 **不申请** `terminal:send`（不向终端输入任何内容）与 `secrets:own`（不接触任何密钥）。CLI 只调用只读子命令与跳转/打开命令，从不发送消息、不修改 Bot 事项。
 
@@ -273,7 +273,7 @@ orca plugin dev unload .
 - **唯一网络访问**：仅当用户明确点击「下载并启用桌面悬浮岛」时，从 `github.com/williamscohen/orca-agent-island` 的 Release 下载 Helper 资产；校验 SHA-256 通过后才执行。Helper 可执行文件本身只在构建/发布时从源码产出，运行时不联网。
 - **CLI 安全**：`orca` CLI 调用使用参数数组、`shell: false`；Windows 的 `.cmd` 启动器经 `cmd.exe /d /s /c` 时会先按规则转义参数；每次调用有超时与输出上限。
 - **最小权限**：不申请 `terminal:send`、`secrets:own`；不读写其它插件的数据或配置。
-- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入。
+- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义。
 
 ## 已知限制与占位
 

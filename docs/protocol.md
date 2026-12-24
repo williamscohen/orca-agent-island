@@ -160,7 +160,7 @@
 { "type": "theme", "mode": "dark" }
 ```
 
-`mode` 为 `'light'` 或 `'dark'`。
+`mode` 为 `'light'` 或 `'dark'`。面板的当前浅色/深色方案通过面板请求 `island.theme.sync` 报给 Worker；Worker 将最近主题持久化到 `storage:own`（键 `islandTheme`），在激活时恢复，并在变化或 Helper 启动时下发 `theme` 消息。
 
 ### `shutdown`
 
@@ -232,12 +232,12 @@ Worker 动作：`orca window focus main --json` → host `terminal.focus`（失�
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `orcaVisible` | 是 | Orca 主窗口当前是否可见（未最小化） |
-| `orcaFocused` | 是 | Orca 主窗口当前是否有焦点 |
+| `orcaVisible` | 是 | 是否存在屏幕可见的 Orca 窗口：Windows 为任一匹配的无 owner 顶层窗口 `IsWindowVisible && !IsIconic`；macOS 为 CoreGraphics 屏幕窗口列表中匹配 PID 存在 `layer == 0` 的常规窗口（`Cmd+H` 与 `Cmd+M` 均为 `false`） |
+| `orcaFocused` | 是 | 最前台/当前焦点应用是否为 Orca（Windows 按前台窗口、进程或其根祖先 PID 属于匹配窗口/进程；macOS 要求 `frontmostApplication` 是 Orca 且不是 Helper 自身） |
 | `islandVisible` | 否 | Helper 当前是否实际显示（仅供日志/诊断） |
 | `reason` | 否 | 触发原因：`minimize`、`restore`、`focus`、`blur` 或 `poll`（无法区分事件时的兜底轮询/首次采集） |
 
-Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频），以及从“非前台”回到“可见且有焦点”时清除全部完工未读。Helper 只在 `(orcaVisible, orcaFocused)` 相对上一次发生变化（或首次获得状态）时上报；隐藏/恢复导致悬浮岛收起时发送对应原因。
+Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频）。Orca 回到前台不会清除任何未读标记；未读只在面板点击跳转、显式 dismiss（单条/全部）或 `workspace.changed` 离开目标工作区时清除。Helper 只在 `(orcaVisible, orcaFocused)` 相对上一次发生变化（或首次获得状态）时上报；隐藏/恢复导致悬浮岛收起时发送对应原因。
 
 ### `ready`
 

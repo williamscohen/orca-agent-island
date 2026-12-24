@@ -15,7 +15,7 @@ src/main.rs          入口：platform::run()
 src/lib.rs           模块导出（便于集成测试与跨平台单测）
 src/protocol.rs      Worker⇄Helper 协议：字段级校验、编解码、有界行读取
 src/visibility.rs    纯函数：should_show / transition_reason
-src/layout.rs        胶囊/卡片尺寸、边缘停靠与工作区钳制、最近边缘吸附
+src/layout.rs        胶囊/卡片尺寸、边缘停靠与工作区钳制、自由拖拽落点智能定边（settle_free_drag）
 src/state.rs         SessionState：config revision / snapshot seq 单调、主题、展开态、Orca 可见性
 src/engine.rs        平台无关引擎：UI payload、IPC 命令、WebView 心跳/重建看门狗
 src/ipc.rs           WebView → Rust 页内 IPC 命令解析
@@ -34,12 +34,12 @@ src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测
 ```bash
 cd helper
 
-cargo test --locked                # 91 个平台无关单测（当前 Windows 本地）
+cargo test --locked                # 102 个平台无关单测（当前 Windows 本地）
 cargo fmt --all -- --check
 cargo build --release --locked     # 当前平台 Release 构建
 ```
 
-Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **614,400 字节（0.586 MiB）**（较上一轮 +47,104 字节，来自 Bot 头像、自由拖拽布局与缩放）。
+Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **620,544 字节（0.592 MiB）**（较上一轮 +6,144 字节，来自 `bottom` 水平停靠、自由拖拽智能定边、溢出按钮点击/滚轮滚动、静态 Agent 品牌图标与延迟头像名称更新）。
 
 跨目标类型检查（本地无 Apple 工具链时）：
 
@@ -73,8 +73,8 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 
 ## 平台行为摘要
 
-- **Windows**（`win.rs`）：`tao` 无边框/透明/始终置顶/跳过任务栏窗口，扩展样式 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`，子类化窗口过程拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`；以 `ShowWindow(SW_SHOWNOACTIVATE)` + `SetWindowPos(... SWP_NOACTIVATE | SWP_SHOWWINDOW)` 显示，`SW_HIDE` 隐藏；布局变化时以物理像素显式调用 `webview.set_bounds`。通过 `SetWinEventHook`（前台/最小化/移动尺寸结束）加 700 ms 兜底轮询检测 Orca：仅匹配 `Orca.exe`（开发版 `electron.exe` 仅严格标题 `Orca` / `— Orca` / `- Orca` / `Orca DEV...`），排除 Helper 自身 PID 与工具窗口，聚合全部无 owner 顶层窗口；`orcaVisible = 任一匹配窗口可见且未最小化`，`orcaFocused = 前台窗口属于任一匹配窗口/进程或其根祖先 PID`（`orca.rs` 纯函数）。位置按 `MonitorFromWindow` + `GetMonitorInfoW.rcWork` + `GetDpiForWindow` 计算。拖拽为非阻塞光标跟踪（16 ms 定时器、`GetCursorPos` + `GetAsyncKeyState(VK_LBUTTON)`、30 秒超时、`SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`），拖拽期间跳过 `sync_window` 防回弹，松手后吸附最近边缘并上报 `dock_moved`。WebView2 `ProcessFailed` 事件接入看门狗。
-- **macOS**（`mac.rs`）：不创建 tao 窗口，使用自定义 `NSPanel`（`Borderless | NonactivatingPanel`，`setFloatingPanel`、`setBecomesKeyOnlyIfNeeded`、`setHidesOnDeactivate(false)`、`setReleasedWhenClosed(false)`、透明背景、无阴影、`NSFloatingWindowLevel`、`CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle`），应用策略 `Accessory`；`wry::WebViewBuilder::build_as_child` 挂在内容 `NSView` 上。显示 `orderFrontRegardless`，隐藏 `orderOut`。Orca 检测通过 `NSWorkspace.runningApplications` / `frontmostApplication` 与 CoreGraphics `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements)`：严格匹配 bundle id `com.stablyai.orca` / `.dev` / `.local` 或精确本地化名称 `Orca` / `Orca DEV...`，排除 Helper 自身 PID 与 `orca-agent-island-helper` 身份；`orcaVisible` 要求匹配 PID 存在屏幕可见的 `layer == 0` 常规窗口（同时覆盖 `Cmd+H` 与 `Cmd+M`），`orcaFocused` 要求最前台应用为 Orca 且非 Helper（`orca.rs` 纯函数）。监听 `NSWorkspace` 激活/隐藏等通知。拖拽通过轮询 `NSEvent` 全局鼠标按键与位置实现，松手后吸附最近边缘并上报 `dock_moved`。屏幕工作区取 `NSScreen.visibleFrame` 并转换坐标。
+- **Windows**（`win.rs`）：`tao` 无边框/透明/始终置顶/跳过任务栏窗口，扩展样式 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`，子类化窗口过程拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`；以 `ShowWindow(SW_SHOWNOACTIVATE)` + `SetWindowPos(... SWP_NOACTIVATE | SWP_SHOWWINDOW)` 显示，`SW_HIDE` 隐藏；布局变化时以物理像素显式调用 `webview.set_bounds`。通过 `SetWinEventHook`（前台/最小化/移动尺寸结束）加 700 ms 兜底轮询检测 Orca：仅匹配 `Orca.exe`（开发版 `electron.exe` 仅严格标题 `Orca` / `— Orca` / `- Orca` / `Orca DEV...`），排除 Helper 自身 PID 与工具窗口，聚合全部无 owner 顶层窗口；`orcaVisible = 任一匹配窗口可见且未最小化`，`orcaFocused = 前台窗口属于任一匹配窗口/进程或其根祖先 PID`（`orca.rs` 纯函数）。位置按 `MonitorFromWindow` + `GetMonitorInfoW.rcWork` + `GetDpiForWindow` 计算。拖拽为非阻塞光标跟踪（16 ms 定时器、`GetCursorPos` + `GetAsyncKeyState(VK_LBUTTON)`、30 秒超时、`SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`），拖拽期间跳过 `sync_window` 防回弹，松手后调用 `settle_free_drag` 智能定边、更新引擎停靠边缘与自由位置并上报 `dock_moved { edge, x, y }`。WebView2 `ProcessFailed` 事件接入看门狗。
+- **macOS**（`mac.rs`）：不创建 tao 窗口，使用自定义 `NSPanel`（`Borderless | NonactivatingPanel`，`setFloatingPanel`、`setBecomesKeyOnlyIfNeeded`、`setHidesOnDeactivate(false)`、`setReleasedWhenClosed(false)`、透明背景、无阴影、`NSFloatingWindowLevel`、`CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle`），应用策略 `Accessory`；`wry::WebViewBuilder::build_as_child` 挂在内容 `NSView` 上。显示 `orderFrontRegardless`，隐藏 `orderOut`。Orca 检测通过 `NSWorkspace.runningApplications` / `frontmostApplication` 与 CoreGraphics `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements)`：严格匹配 bundle id `com.stablyai.orca` / `.dev` / `.local` 或精确本地化名称 `Orca` / `Orca DEV...`，排除 Helper 自身 PID 与 `orca-agent-island-helper` 身份；`orcaVisible` 要求匹配 PID 存在屏幕可见的 `layer == 0` 常规窗口（同时覆盖 `Cmd+H` 与 `Cmd+M`），`orcaFocused` 要求最前台应用为 Orca 且非 Helper（`orca.rs` 纯函数）。监听 `NSWorkspace` 激活/隐藏等通知。拖拽通过轮询 `NSEvent` 全局鼠标按键与位置实现，松手后调用 `settle_free_drag` 智能定边、更新引擎停靠边缘与自由位置并上报 `dock_moved { edge, x, y }`。屏幕工作区取 `NSScreen.visibleFrame` 并转换坐标。
 - **其他平台**（`stub.rs`）：无窗口，仅做 stdin/stdout 协议循环与立即退出，使 Linux CI 能运行 `cargo test`。
 
 ## 布局常量（`layout.rs`）
@@ -89,7 +89,7 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 | `EDGE_MARGIN` | 10 | 距工作区边缘的边距 |
 | `SHADOW_PAD` | 6 | 窗口四周留给阴影/抗锯齿的透明边距 |
 
-停靠左/右时胶囊垂直居中贴边，顶部停靠时水平居中贴顶；拖拽松手后按窗口中心与各工作区边缘的距离吸附（平局优先 `left`，其次 `right`，最后 `top`）；窗口大于工作区时贴工作区起点而非居中偏移；多显示器混合 DPI 通过平台传入的缩放因子换算。
+停靠左/右时胶囊垂直居中贴边，顶部/底部停靠时水平居中贴顶/贴底（`bottom` 为默认居底，卡片向上展开）；自由拖拽松手由 `settle_free_drag` 智能定边：落点距顶/底 ≤ 96 px（乘 DPI 缩放）且比左右更近时切为水平 `top`/`bottom`，否则保持垂直 `left`/`right`（按屏幕左右半区）；换向时保留落点水平/垂直中心（贴边时保留侧边位置、切到底部时对齐原底边），绝不回弹居中；窗口大于工作区时钳制到工作区起点；多显示器混合 DPI 通过平台传入的缩放因子换算。
 
 ## 安全边界
 

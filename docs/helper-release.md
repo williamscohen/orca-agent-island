@@ -84,7 +84,7 @@ Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: [
 Release 产物（预期形态）：
 
 ```text
-orca-agent-island-helper-win32-x64.exe    Windows x64 可执行文件（本地 v0.1.0 release 构建实测 614,400 字节 ≈ 0.586 MiB）
+orca-agent-island-helper-win32-x64.exe    Windows x64 可执行文件（本地 v0.1.0 release 构建实测 620,544 字节 ≈ 0.592 MiB）
 orca-agent-island-helper-darwin-arm64     macOS Apple Silicon（CI 构建 + ad-hoc 签名）
 orca-agent-island-helper-darwin-x64       macOS Intel（CI 交叉构建 + ad-hoc 签名）
 SHA256SUMS.txt                             上述三个文件的 SHA-256（三行，固定顺序）

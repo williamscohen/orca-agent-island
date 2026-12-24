@@ -26,6 +26,7 @@
   var HOVER_LEAVE_DELAY_MS = 150;
   var HEARTBEAT_INTERVAL_MS = 2000;
   var TOAST_DURATION_MS = 2600;
+  var DRAG_START_THRESHOLD_PX = 4;
 
   var shell = document.getElementById('shell');
   var capsule = document.getElementById('capsule');
@@ -48,6 +49,10 @@
   var hoverLeaveTimer = null;
   var elapsedTimer = null;
   var dragging = false;
+  var dragStarted = false;
+  var dragPointerId = null;
+  var dragStartX = 0;
+  var dragStartY = 0;
 
   function send(message) {
     try {
@@ -511,6 +516,7 @@
     if (!isObject(payload)) {
       return;
     }
+    clearDragState();
     var snapshot = isObject(payload.snapshot) ? payload.snapshot : null;
     if (snapshot && !Array.isArray(snapshot.items)) {
       snapshot = null;
@@ -591,6 +597,12 @@
     }, HOVER_LEAVE_DELAY_MS);
   }
 
+  function clearDragState() {
+    dragging = false;
+    dragStarted = false;
+    dragPointerId = null;
+  }
+
   function beginDrag(event) {
     if (event.button !== 0) {
       return;
@@ -598,13 +610,43 @@
     event.preventDefault();
     event.stopPropagation();
     dragging = true;
+    dragStarted = false;
+    dragPointerId = event.pointerId !== undefined ? event.pointerId : null;
+    dragStartX = event.clientX || 0;
+    dragStartY = event.clientY || 0;
     cancelHoverEnter();
     cancelHoverLeave();
     send({ type: 'hover', hovered: false });
-    send({ type: 'drag_start' });
-    setTimeout(function () {
-      dragging = false;
-    }, 1200);
+  }
+
+  function continueDrag(event) {
+    if (!dragging || dragStarted) {
+      return;
+    }
+    if (dragPointerId !== null && event.pointerId !== dragPointerId) {
+      return;
+    }
+    var dx = (event.clientX || 0) - dragStartX;
+    var dy = (event.clientY || 0) - dragStartY;
+    if (dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX) {
+      dragStarted = true;
+      send({ type: 'drag_start' });
+    }
+  }
+
+  function endDrag(event) {
+    if (!dragging) {
+      return;
+    }
+    if (
+      event &&
+      dragPointerId !== null &&
+      event.pointerId !== undefined &&
+      event.pointerId !== dragPointerId
+    ) {
+      return;
+    }
+    clearDragState();
   }
 
   function bindEvents() {
@@ -618,9 +660,12 @@
       }
     });
 
+    window.addEventListener('pointermove', continueDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
     window.addEventListener('blur', function () {
       /* Drag can end outside the window; make sure hover state is clean. */
-      dragging = false;
+      clearDragState();
     });
   }
 

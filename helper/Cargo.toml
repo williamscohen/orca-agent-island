@@ -43,6 +43,8 @@ objc2-foundation = { version = "0.3.2", features = ["std", "block2", "NSGeometry
 objc2-app-kit = { version = "0.3.2", features = ["std", "NSApplication", "NSWindow", "NSPanel", "NSRunningApplication", "NSWorkspace", "NSScreen", "NSResponder", "NSView", "NSColor", "NSGraphics", "NSEvent"] }
 block2 = "0.6"
 raw-window-handle = "0.6"
+core-graphics = "0.25"
+core-foundation = "0.10"
 
 [profile.release]
 opt-level = "z"

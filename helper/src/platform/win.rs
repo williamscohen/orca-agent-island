@@ -7,16 +7,16 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tao::dpi::LogicalSize;
-use tao::event::Event;
+use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder};
 use wry::{WebView, WebViewBuilder};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
@@ -25,18 +25,22 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, DefWindowProcW, EnumWindows, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, GWLP_WNDPROC,
-    GWL_EXSTYLE, GW_OWNER, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    CallWindowProcW, DefWindowProcW, EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    IsIconic, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, GA_ROOT, GA_ROOTOWNER, GWLP_WNDPROC, GWL_EXSTYLE, GW_OWNER,
+    HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_MOUSEACTIVATE, WNDPROC,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
-use crate::engine::Engine;
+use crate::drag::{drag_window_rect, DRAG_TIMEOUT_MS};
+use crate::engine::{Effects, Engine};
 use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
+use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
 use crate::platform::{platform_name, UserEvent};
 use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
 use crate::ui::build_page_html;
@@ -112,14 +116,14 @@ unsafe extern "system" fn win_event_proc(
     }
 }
 
-fn is_orca_process(pid: u32) -> bool {
+fn process_image_path(pid: u32) -> Option<String> {
     if pid == 0 {
-        return false;
+        return None;
     }
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return false;
+            return None;
         }
         let mut buf = [0u16; 1024];
         let mut size = buf.len() as u32;
@@ -127,90 +131,132 @@ fn is_orca_process(pid: u32) -> bool {
             QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut size);
         CloseHandle(handle);
         if ok == 0 || size == 0 {
-            return false;
+            return None;
         }
-        let path = String::from_utf16_lossy(&buf[..size as usize]);
-        let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
-        name.eq_ignore_ascii_case("Orca.exe")
+        Some(String::from_utf16_lossy(&buf[..size as usize]))
     }
 }
 
-unsafe extern "system" fn enum_orca_proc(hwnd: HWND, lparam: LPARAM) -> i32 {
-    let candidates = &mut *(lparam as *mut Vec<HWND>);
-    if IsWindowVisible(hwnd) == 0 {
+fn process_image_name(pid: u32) -> String {
+    process_image_path(pid)
+        .map(|path| {
+            path.rsplit(['\\', '/'])
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn window_title(hwnd: HWND) -> String {
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd).max(0) as usize;
+        if len == 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len + 1];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+        String::from_utf16_lossy(&buf[..n.min(buf.len())])
+    }
+}
+
+/// Collects every top-level ownerless window (excluding this helper's own
+/// process and tool windows) so the pure aggregator can evaluate all Orca
+/// instances together instead of picking a single "best" window.
+unsafe extern "system" fn enum_top_level_windows(hwnd: HWND, lparam: LPARAM) -> i32 {
+    let list = &mut *(lparam as *mut Vec<WinWindow>);
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 || pid == std::process::id() {
         return 1;
     }
     if !GetWindow(hwnd, GW_OWNER).is_null() {
         return 1;
     }
-    let title_len = GetWindowTextLengthW(hwnd);
-    if title_len <= 0 {
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    if ex_style & WS_EX_TOOLWINDOW != 0 {
         return 1;
     }
-    let mut pid: u32 = 0;
-    GetWindowThreadProcessId(hwnd, &mut pid);
-    let mut title_buf = [0u16; 256];
-    let n = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32).max(0) as usize;
-    let title = String::from_utf16_lossy(&title_buf[..n.min(title_buf.len())]);
-    let exe_match = is_orca_process(pid);
-    let title_match = title.to_ascii_lowercase().contains("orca");
-    if exe_match || title_match {
-        candidates.push(hwnd);
+    let process_name = process_image_name(pid);
+    if !win_is_orca_process_name(&process_name) {
+        // Only Orca.exe (and dev electron.exe windows below) can match.
+        let title = window_title(hwnd);
+        if !crate::orca::win_is_electron_process_name(&process_name) || title.is_empty() {
+            return 1;
+        }
+        list.push(WinWindow {
+            hwnd: hwnd as usize,
+            pid,
+            process_name,
+            title,
+            visible: IsWindowVisible(hwnd) != 0,
+            iconic: IsIconic(hwnd) != 0,
+            ownerless: true,
+        });
+        return 1;
     }
+    list.push(WinWindow {
+        hwnd: hwnd as usize,
+        pid,
+        process_name,
+        title: window_title(hwnd),
+        visible: IsWindowVisible(hwnd) != 0,
+        iconic: IsIconic(hwnd) != 0,
+        ownerless: true,
+    });
     1
 }
 
-fn find_orca_window() -> Option<HWND> {
-    let mut candidates: Vec<HWND> = Vec::new();
+fn foreground_observation() -> Option<WinForeground> {
     unsafe {
-        EnumWindows(
-            Some(enum_orca_proc),
-            &mut candidates as *mut Vec<HWND> as LPARAM,
-        );
-    }
-    let mut best: Option<(i32, HWND)> = None;
-    for hwnd in candidates {
+        let fg = GetForegroundWindow();
+        if fg.is_null() {
+            return None;
+        }
         let mut pid: u32 = 0;
-        let mut title_buf = [0u16; 256];
-        let n = unsafe {
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32).max(0) as usize
+        GetWindowThreadProcessId(fg, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let root = {
+            let owner = GetAncestor(fg, GA_ROOTOWNER);
+            if owner.is_null() {
+                GetAncestor(fg, GA_ROOT)
+            } else {
+                owner
+            }
         };
-        let title = String::from_utf16_lossy(&title_buf[..n.min(title_buf.len())]);
-        let mut score = 0;
-        if is_orca_process(pid) {
-            score += 4;
-        }
-        if unsafe { IsWindowVisible(hwnd) } != 0 {
-            score += 2;
-        }
-        if title.to_ascii_lowercase().contains("orca") {
-            score += 1;
-        }
-        if best.map(|(s, _)| score > s).unwrap_or(true) {
-            best = Some((score, hwnd));
-        }
+        let root_pid = if root.is_null() {
+            None
+        } else {
+            let mut root_process: u32 = 0;
+            GetWindowThreadProcessId(root, &mut root_process);
+            if root_process == 0 {
+                None
+            } else {
+                Some(root_process)
+            }
+        };
+        Some(WinForeground {
+            hwnd: fg as usize,
+            pid,
+            process_name: process_image_name(pid),
+            title: window_title(fg),
+            root_pid,
+        })
     }
-    best.map(|(_, hwnd)| hwnd)
 }
 
 fn query_orca() -> (bool, bool) {
-    let Some(orca_hwnd) = find_orca_window() else {
-        return (false, false);
-    };
+    let mut windows: Vec<WinWindow> = Vec::new();
     unsafe {
-        let orca_visible = IsIconic(orca_hwnd) == 0 && IsWindowVisible(orca_hwnd) != 0;
-        let foreground = GetForegroundWindow();
-        let mut focused = !foreground.is_null() && foreground == orca_hwnd;
-        if !focused && !foreground.is_null() {
-            let mut pid: u32 = 0;
-            GetWindowThreadProcessId(foreground, &mut pid);
-            if pid != 0 && is_orca_process(pid) {
-                focused = true;
-            }
-        }
-        (orca_visible, focused)
+        EnumWindows(
+            Some(enum_top_level_windows),
+            &mut windows as *mut Vec<WinWindow> as LPARAM,
+        );
     }
+    let foreground = foreground_observation();
+    aggregate_windows_orca(&windows, foreground.as_ref(), std::process::id())
 }
 
 fn cleanup_hooks() {
@@ -231,6 +277,28 @@ fn exit_now() -> ! {
     std::process::exit(0);
 }
 
+#[derive(Clone, Copy)]
+struct DragState {
+    start_cursor: (i32, i32),
+    start_rect: PixelRect,
+    current_rect: PixelRect,
+    started_at: Instant,
+}
+
+fn cursor_position() -> Option<(i32, i32)> {
+    let mut point = POINT { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut point) } != 0 {
+        Some((point.x, point.y))
+    } else {
+        None
+    }
+}
+
+fn left_button_down() -> bool {
+    let state = unsafe { GetAsyncKeyState(VK_LBUTTON as i32) };
+    (state as u16 & 0x8000) != 0
+}
+
 struct WinApp {
     engine: Engine,
     window: Window,
@@ -239,6 +307,7 @@ struct WinApp {
     proxy: EventLoopProxy<UserEvent>,
     shown: bool,
     last_rect: Option<PixelRect>,
+    drag: Option<DragState>,
 }
 
 fn build_webview(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Result<WebView, String> {
@@ -325,6 +394,11 @@ impl WinApp {
     }
 
     fn sync_window(&mut self, now: f64) {
+        if self.drag.is_some() {
+            // Cursor-tracked drag owns the window position and size until it
+            // finishes; syncing layout here would snap the island back.
+            return;
+        }
         let should_show = self.engine.state.should_show();
         if should_show {
             let (work, scale) = self.work_and_scale();
@@ -347,6 +421,15 @@ impl WinApp {
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                     ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                }
+                if let Some(webview) = &self.webview {
+                    // `rect` is already in physical pixels, so tell WebView2
+                    // explicitly in physical units; logical bounds would be
+                    // double-scaled on >100% DPI displays.
+                    let _ = webview.set_bounds(wry::Rect {
+                        position: wry::dpi::PhysicalPosition::new(0i32, 0i32).into(),
+                        size: wry::dpi::PhysicalSize::new(rect.width, rect.height).into(),
+                    });
                 }
                 self.last_rect = Some(rect);
             }
@@ -375,6 +458,7 @@ impl WinApp {
             Ok(webview) => {
                 self.webview = Some(webview);
                 self.engine.note_webview_created(now);
+                self.last_rect = None;
             }
             Err(err) => {
                 log(&err);
@@ -382,6 +466,79 @@ impl WinApp {
                 emit_all(&fx.emit);
             }
         }
+    }
+
+    /// Begins a cursor-tracked drag without blocking the event loop (unlike
+    /// the macOS backend's blocking poll). `drag_tick` advances it on a ~16ms
+    /// timer until the left button is released or the 30s safety timeout ends.
+    fn start_drag(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
+        let Some(start_cursor) = cursor_position() else {
+            return;
+        };
+        let start_rect = self.outer_rect();
+        self.drag = Some(DragState {
+            start_cursor,
+            start_rect,
+            current_rect: start_rect,
+            started_at: Instant::now(),
+        });
+    }
+
+    fn drag_tick(&mut self, now: f64) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let timed_out = drag.started_at.elapsed() > Duration::from_millis(DRAG_TIMEOUT_MS);
+        if timed_out || !left_button_down() {
+            self.finish_drag(now);
+            return;
+        }
+        let Some(current_cursor) = cursor_position() else {
+            return;
+        };
+        let rect = drag_window_rect(drag.start_rect, drag.start_cursor, current_cursor);
+        if rect != drag.current_rect {
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    std::ptr::null_mut(),
+                    rect.x,
+                    rect.y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if let Some(state) = self.drag.as_mut() {
+                state.current_rect = rect;
+            }
+        }
+    }
+
+    fn finish_drag(&mut self, now: f64) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let (work, _scale) = self.work_and_scale();
+        let rect = drag.current_rect;
+        let edge = nearest_edge_for_rect(rect, work);
+        let mut fx = Effects::default();
+        if self.engine.state.set_dock_edge(edge) {
+            fx.ui = true;
+            fx.layout = true;
+        }
+        self.engine.state.expanded = false;
+        fx.push(HelperMessage::DockMoved {
+            edge,
+            x: Some(rect.x as f64),
+            y: Some(rect.y as f64),
+        });
+        emit_all(&fx.emit);
+        self.last_rect = None;
+        self.sync_window(now);
     }
 
     fn handle_event(&mut self, event: UserEvent, now: f64) {
@@ -402,23 +559,7 @@ impl WinApp {
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
                 if fx.drag_start {
-                    let mut drag_fx = crate::engine::Effects::default();
-                    let _ = self.window.drag_window();
-                    let (work, _scale) = self.work_and_scale();
-                    let rect = self.outer_rect();
-                    let edge = nearest_edge_for_rect(rect, work);
-                    if self.engine.state.set_dock_edge(edge) {
-                        drag_fx.ui = true;
-                        drag_fx.layout = true;
-                    }
-                    self.engine.state.expanded = false;
-                    drag_fx.push(HelperMessage::DockMoved {
-                        edge,
-                        x: Some(rect.x as f64),
-                        y: Some(rect.y as f64),
-                    });
-                    emit_all(&drag_fx.emit);
-                    self.last_rect = None;
+                    self.start_drag();
                 }
                 self.sync_window(now);
             }
@@ -588,6 +729,7 @@ pub fn run() -> ! {
         proxy,
         shown: false,
         last_rect: None,
+        drag: None,
     };
 
     // Optional local preview: show an idle island without waiting for a worker.
@@ -606,10 +748,21 @@ pub fn run() -> ! {
     }
 
     event_loop.run(move |event, _elwt, control_flow| {
-        *control_flow = ControlFlow::Wait;
-        if let Event::UserEvent(user_event) = event {
-            let now = now_ms();
-            app.handle_event(user_event, now);
+        match event {
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                let now = now_ms();
+                app.drag_tick(now);
+            }
+            Event::UserEvent(user_event) => {
+                let now = now_ms();
+                app.handle_event(user_event, now);
+            }
+            _ => {}
         }
+        *control_flow = if app.drag.is_some() {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
+        } else {
+            ControlFlow::Wait
+        };
     });
 }

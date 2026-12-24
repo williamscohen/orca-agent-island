@@ -126,6 +126,22 @@ mod tests {
     }
 
     #[test]
+    fn drag_ui_uses_threshold_and_pointer_lifecycle_without_race_timer() {
+        assert!(APP_JS.contains("var DRAG_START_THRESHOLD_PX = 4;"));
+        assert!(APP_JS.contains("addEventListener('pointermove', continueDrag)"));
+        assert!(APP_JS.contains("addEventListener('pointerup', endDrag)"));
+        assert!(APP_JS.contains("addEventListener('pointercancel', endDrag)"));
+        assert!(APP_JS.contains("clearDragState();"));
+        // The old 1200 ms auto-clear raced with the native drag; it is gone.
+        assert!(!APP_JS.contains("1200"));
+        assert!(!APP_JS.contains("send({ type: 'drag_start' });\n    setTimeout"));
+        // drag_start is emitted once, only after the pointer crosses 4px.
+        assert_eq!(APP_JS.matches("send({ type: 'drag_start' })").count(), 1);
+        assert!(APP_JS
+            .contains("dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX"));
+    }
+
+    #[test]
     fn script_json_escaping_neutralizes_breakout_and_separators() {
         let raw = r#"{"title":"a</script><b>&\u2028\u2029"}"#;
         let escaped = escape_script_json(raw);

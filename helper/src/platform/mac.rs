@@ -10,6 +10,13 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use block2::RcBlock;
+use core_foundation::base::TCFType;
+use core_foundation::dictionary::{CFDictionaryGetValueIfPresent, CFDictionaryRef};
+use core_foundation::number::{CFNumber, CFNumberRef};
+use core_graphics::window::{
+    copy_window_info, kCGNullWindowID, kCGWindowLayer, kCGWindowListExcludeDesktopElements,
+    kCGWindowListOptionOnScreenOnly, kCGWindowOwnerPID,
+};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -30,6 +37,7 @@ use wry::{WebView, WebViewBuilder};
 
 use crate::engine::Engine;
 use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
+use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
 use crate::platform::{platform_name, UserEvent};
 use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
 use crate::ui::build_page_html;
@@ -123,39 +131,77 @@ fn work_area_for_point(screens: &[ScreenInfo], primary_height: f64, x: f64, y: f
         .unwrap_or_else(|| WorkArea::new(0.0, 0.0, 1024.0, 768.0))
 }
 
-fn app_is_orca(app: &NSRunningApplication) -> bool {
-    if let Some(bundle_id) = app.bundleIdentifier() {
-        let lower = bundle_id.to_string().to_ascii_lowercase();
-        if lower.contains("orca") || lower.contains("stably") {
-            return true;
-        }
+fn app_snapshot(app: &NSRunningApplication) -> MacRunningApp {
+    MacRunningApp {
+        pid: app.processIdentifier(),
+        bundle_id: app.bundleIdentifier().map(|value| value.to_string()),
+        localized_name: app.localizedName().map(|value| value.to_string()),
     }
-    if let Some(name) = app.localizedName() {
-        if name.to_string().to_ascii_lowercase().contains("orca") {
-            return true;
+}
+
+/// Reads the on-screen window list via CoreGraphics. Hidden apps (`Cmd+H`)
+/// and minimized windows (`Cmd+M`) are absent from this list, so a matched
+/// Orca PID with an onscreen regular (`layer == 0`) window is the single
+/// definition of `orca_visible`.
+fn collect_onscreen_windows() -> Vec<MacWindow> {
+    let Some(info) = copy_window_info(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID,
+    ) else {
+        return Vec::new();
+    };
+    let mut windows = Vec::new();
+    for item in info.get_all_values() {
+        if item.is_null() {
+            continue;
         }
+        let dict = item as CFDictionaryRef;
+        let mut pid_value: *const c_void = std::ptr::null();
+        let has_pid = unsafe {
+            CFDictionaryGetValueIfPresent(dict, kCGWindowOwnerPID as *const c_void, &mut pid_value)
+                != 0
+        };
+        if !has_pid || pid_value.is_null() {
+            continue;
+        }
+        let owner_pid = unsafe { CFNumber::wrap_under_get_rule(pid_value as CFNumberRef).to_i32() };
+        let Some(owner_pid) = owner_pid else {
+            continue;
+        };
+        let mut layer_value: *const c_void = std::ptr::null();
+        let has_layer = unsafe {
+            CFDictionaryGetValueIfPresent(dict, kCGWindowLayer as *const c_void, &mut layer_value)
+                != 0
+        };
+        let layer = if has_layer && !layer_value.is_null() {
+            unsafe { CFNumber::wrap_under_get_rule(layer_value as CFNumberRef).to_i32() }
+                .unwrap_or(-1)
+        } else {
+            -1
+        };
+        windows.push(MacWindow {
+            owner_pid,
+            layer,
+            // The list was requested with `OnScreenOnly`.
+            onscreen: true,
+        });
     }
-    false
+    windows
 }
 
 fn query_orca() -> (bool, bool) {
     let workspace = NSWorkspace::sharedWorkspace();
-    let apps = workspace.runningApplications();
-    let mut any = false;
-    let mut any_visible = false;
-    for app in apps.iter() {
-        if app_is_orca(&app) {
-            any = true;
-            if !app.isHidden() {
-                any_visible = true;
-            }
-        }
-    }
-    let focused = workspace
+    let apps: Vec<MacRunningApp> = workspace
+        .runningApplications()
+        .iter()
+        .map(|app| app_snapshot(&app))
+        .collect();
+    let frontmost = workspace
         .frontmostApplication()
-        .map(|app| app_is_orca(&app))
-        .unwrap_or(false);
-    (any && any_visible, focused)
+        .map(|app| app_snapshot(&app));
+    let windows = collect_onscreen_windows();
+    let self_pid = std::process::id() as i32;
+    aggregate_macos_orca(&apps, &windows, frontmost.as_ref(), self_pid)
 }
 
 struct MacApp {

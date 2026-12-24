@@ -13,3 +13,4 @@
 *.md text eol=lf
 *.css text eol=lf
 *.html text eol=lf
+*.lock text eol=lf

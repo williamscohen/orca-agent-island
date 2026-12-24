@@ -1,0 +1,530 @@
+//! macOS backend: a non-activating floating `NSPanel` hosting a transparent
+//! WKWebView child. Orca state is tracked from NSWorkspace notifications plus
+//! a fallback poller. The panel is shown with `orderFrontRegardless` and never
+//! activates the helper application.
+
+use std::ffi::c_void;
+use std::io::{self, Write};
+use std::ptr::NonNull;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackingStoreType,
+    NSColor, NSEvent, NSFloatingWindowLevel, NSPanel, NSRunningApplication, NSScreen, NSView,
+    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
+    NSWorkspaceDidUnhideApplicationNotification,
+};
+use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize};
+use raw_window_handle::{
+    AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
+};
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use wry::{WebView, WebViewBuilder};
+
+use crate::engine::Engine;
+use crate::layout::{nearest_edge_for_rect, place, PixelRect, WorkArea};
+use crate::platform::{platform_name, UserEvent};
+use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
+use crate::ui::build_page_html;
+
+fn now_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0)
+}
+
+fn log(message: &str) {
+    let clipped: String = message.chars().take(300).collect();
+    eprintln!("[agent-island-helper] {clipped}");
+}
+
+fn emit_message(message: &HelperMessage) {
+    let mut out = io::stdout().lock();
+    let _ = out.write_all(message.to_line().as_bytes());
+    let _ = out.flush();
+}
+
+fn emit_all(messages: &[HelperMessage]) {
+    if messages.is_empty() {
+        return;
+    }
+    let mut out = io::stdout().lock();
+    for message in messages {
+        let _ = out.write_all(message.to_line().as_bytes());
+    }
+    let _ = out.flush();
+}
+
+fn exit_now() -> ! {
+    let _ = io::stdout().flush();
+    std::process::exit(0);
+}
+
+/// Minimal `HasWindowHandle` adapter around our NSPanel's content view so wry
+/// can mount a child WKWebView without creating its own tao window.
+struct PanelHost {
+    view: NonNull<c_void>,
+}
+
+impl HasWindowHandle for PanelHost {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let handle = AppKitWindowHandle::new(self.view);
+        Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::AppKit(handle)) })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScreenInfo {
+    frame: NSRect,
+    visible_frame: NSRect,
+}
+
+fn collect_screens(mtm: MainThreadMarker) -> (Vec<ScreenInfo>, f64) {
+    let screens = NSScreen::screens(mtm);
+    let mut list = Vec::new();
+    for screen in screens.iter() {
+        list.push(ScreenInfo {
+            frame: screen.frame(),
+            visible_frame: screen.visibleFrame(),
+        });
+    }
+    let primary_height = list.first().map(|s| s.frame.size.height).unwrap_or(0.0);
+    (list, primary_height)
+}
+
+fn to_top_left_rect(frame: NSRect, primary_height: f64) -> WorkArea {
+    WorkArea::new(
+        frame.origin.x,
+        primary_height - (frame.origin.y + frame.size.height),
+        frame.size.width,
+        frame.size.height,
+    )
+}
+
+fn work_area_for_point(screens: &[ScreenInfo], primary_height: f64, x: f64, y: f64) -> WorkArea {
+    for screen in screens {
+        let frame = to_top_left_rect(screen.frame, primary_height);
+        if x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height
+        {
+            return to_top_left_rect(screen.visible_frame, primary_height);
+        }
+    }
+    screens
+        .first()
+        .map(|screen| to_top_left_rect(screen.visible_frame, primary_height))
+        .unwrap_or_else(|| WorkArea::new(0.0, 0.0, 1024.0, 768.0))
+}
+
+fn app_is_orca(app: &NSRunningApplication) -> bool {
+    if let Some(bundle_id) = app.bundleIdentifier() {
+        let lower = bundle_id.to_string().to_ascii_lowercase();
+        if lower.contains("orca") || lower.contains("stably") {
+            return true;
+        }
+    }
+    if let Some(name) = app.localizedName() {
+        if name.to_string().to_ascii_lowercase().contains("orca") {
+            return true;
+        }
+    }
+    false
+}
+
+fn query_orca() -> (bool, bool) {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let apps = workspace.runningApplications();
+    let mut any = false;
+    let mut any_visible = false;
+    for app in apps.iter() {
+        if app_is_orca(&app) {
+            any = true;
+            if !app.isHidden() {
+                any_visible = true;
+            }
+        }
+    }
+    let focused = workspace
+        .frontmostApplication()
+        .map(|app| app_is_orca(&app))
+        .unwrap_or(false);
+    (any && any_visible, focused)
+}
+
+struct MacApp {
+    engine: Engine,
+    panel: Retained<NSPanel>,
+    webview: Option<WebView>,
+    proxy: EventLoopProxy<UserEvent>,
+    mtm: MainThreadMarker,
+    shown: bool,
+    last_rect: Option<PixelRect>,
+    _content: Retained<NSView>,
+    _blocks: Vec<RcBlock<dyn Fn(NonNull<NSNotification>)>>,
+    _tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
+    _proxy_keepalive: EventLoopProxy<UserEvent>,
+}
+
+fn build_webview(host: &PanelHost, proxy: EventLoopProxy<UserEvent>) -> Result<WebView, String> {
+    let ipc_proxy = proxy.clone();
+    WebViewBuilder::new()
+        .with_transparent(true)
+        .with_html(build_page_html())
+        .with_ipc_handler(move |request: wry::http::Request<String>| {
+            let _ = ipc_proxy.send_event(UserEvent::Ipc(request.into_body()));
+        })
+        .build_as_child(host)
+        .map_err(|err| format!("webview build failed: {err}"))
+}
+
+impl MacApp {
+    fn points_rect(&self, primary_height: f64) -> PixelRect {
+        let frame = self.panel.frame();
+        let x = frame.origin.x.round() as i32;
+        let y = (primary_height - (frame.origin.y + frame.size.height)).round() as i32;
+        PixelRect {
+            x,
+            y,
+            width: frame.size.width.round().max(1.0) as u32,
+            height: frame.size.height.round().max(1.0) as u32,
+        }
+    }
+
+    fn sync_window(&mut self, now: f64) {
+        let should_show = self.engine.state.should_show();
+        if should_show {
+            let (screens, primary_height) = collect_screens(self.mtm);
+            let current = self.points_rect(primary_height);
+            let (cx, cy) = current.center();
+            let work = work_area_for_point(&screens, primary_height, cx, cy);
+            let edge = self.engine.state.config.dock_edge;
+            let expanded = self.engine.state.expanded;
+            let items = self.engine.state.item_count();
+            let rect = place(edge, expanded, items, work, 1.0);
+            let changed = self.last_rect != Some(rect) || !self.shown;
+            if changed {
+                let cocoa_y = primary_height - (rect.y as f64 + rect.height as f64);
+                let frame = NSRect::new(
+                    NSPoint::new(rect.x as f64, cocoa_y),
+                    NSSize::new(rect.width as f64, rect.height as f64),
+                );
+                self.panel.setFrame_display(frame, true);
+                if let Some(webview) = &self.webview {
+                    let _ = webview.set_bounds(wry::Rect {
+                        position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+                        size: wry::dpi::LogicalSize::new(rect.width as f64, rect.height as f64)
+                            .into(),
+                    });
+                }
+                if !self.shown {
+                    // Shows without activating the helper app or stealing focus.
+                    self.panel.orderFrontRegardless();
+                }
+                self.last_rect = Some(rect);
+            }
+            self.shown = true;
+            if self.engine.webview_ready {
+                if let Some(script) = self.engine.ui_script(now) {
+                    if let Some(webview) = &self.webview {
+                        let _ = webview.evaluate_script(&script);
+                    }
+                }
+            }
+        } else {
+            if self.shown {
+                self.panel.orderOut(None);
+                self.shown = false;
+            }
+            self.last_rect = None;
+        }
+    }
+
+    fn rebuild_webview(&mut self, now: f64, host: &PanelHost) {
+        self.webview = None;
+        match build_webview(host, self.proxy.clone()) {
+            Ok(webview) => {
+                self.webview = Some(webview);
+                self.engine.note_webview_created(now);
+                self.last_rect = None;
+            }
+            Err(err) => {
+                log(&err);
+                let fx = self.engine.webview_failed(now, &err);
+                emit_all(&fx.emit);
+            }
+        }
+    }
+
+    /// Manual window drag driven by global mouse state. `NSWindow`'s native
+    /// background drag needs the originating NSEvent, which is not available
+    /// through the async webview IPC bridge; polling is deterministic and
+    /// keeps the non-activating panel from taking focus.
+    fn perform_drag(&mut self) -> Vec<HelperMessage> {
+        let start_mouse = NSEvent::mouseLocation();
+        let start_frame = self.panel.frame();
+        let started = Instant::now();
+        loop {
+            let pressed = NSEvent::pressedMouseButtons();
+            if pressed & 1 == 0 || started.elapsed() > Duration::from_secs(30) {
+                break;
+            }
+            let mouse = NSEvent::mouseLocation();
+            let new_origin = NSPoint::new(
+                start_frame.origin.x + (mouse.x - start_mouse.x),
+                start_frame.origin.y + (mouse.y - start_mouse.y),
+            );
+            let frame = NSRect::new(new_origin, start_frame.size);
+            self.panel.setFrame_display(frame, true);
+            thread::sleep(Duration::from_millis(8));
+        }
+        let (screens, primary_height) = collect_screens(self.mtm);
+        let rect = self.points_rect(primary_height);
+        let (cx, cy) = rect.center();
+        let work = work_area_for_point(&screens, primary_height, cx, cy);
+        let edge = nearest_edge_for_rect(rect, work);
+        self.engine.state.set_dock_edge(edge);
+        self.engine.state.expanded = false;
+        self.last_rect = None;
+        vec![HelperMessage::DockMoved {
+            edge,
+            x: Some(rect.x as f64),
+            y: Some(rect.y as f64),
+        }]
+    }
+
+    fn handle_event(&mut self, event: UserEvent, now: f64, host: &PanelHost) {
+        match event {
+            UserEvent::Worker(message) => {
+                let fx = self.engine.apply_worker(message, now);
+                emit_all(&fx.emit);
+                if fx.exit {
+                    exit_now();
+                }
+                self.sync_window(now);
+            }
+            UserEvent::StdinEof => exit_now(),
+            UserEvent::Ipc(raw) => {
+                let fx = self.engine.handle_ipc(&raw, now);
+                emit_all(&fx.emit);
+                if fx.drag_start {
+                    let messages = self.perform_drag();
+                    emit_all(&messages);
+                }
+                self.sync_window(now);
+            }
+            UserEvent::PollOrca => {
+                let (visible, focused) = query_orca();
+                let fx = self.engine.update_orca(visible, focused);
+                emit_all(&fx.emit);
+                self.sync_window(now);
+            }
+            UserEvent::Tick => {
+                let fx = self.engine.health_tick(now);
+                emit_all(&fx.emit);
+                if fx.rebuild {
+                    self.rebuild_webview(now, host);
+                }
+                self.sync_window(now);
+            }
+            UserEvent::WebViewFailed(message) => {
+                log(&message);
+                let fx = self.engine.webview_failed(now, &message);
+                emit_all(&fx.emit);
+                self.sync_window(now);
+            }
+        }
+    }
+}
+
+pub fn run() -> ! {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    let mtm = MainThreadMarker::new().expect("helper must run on the main thread");
+
+    // Accessory app: no Dock icon, no menu bar, never activated.
+    let ns_app = NSApplication::sharedApplication(mtm);
+    let _ = ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+
+    // Worker stdin reader.
+    {
+        let stdin_proxy = proxy.clone();
+        thread::spawn(move || {
+            let stdin = io::stdin();
+            let result =
+                read_bounded_lines(
+                    stdin.lock(),
+                    MAX_LINE_BYTES,
+                    |line| match decode_worker_line(line) {
+                        Ok(message) => {
+                            let _ = stdin_proxy.send_event(UserEvent::Worker(message));
+                        }
+                        Err(err) => {
+                            if err != crate::protocol::DecodeError::Empty {
+                                log(&format!("dropped worker line: {}", err.reason()));
+                            }
+                        }
+                    },
+                );
+            if let Err(err) = result {
+                log(&format!("stdin read failed: {err}"));
+            }
+            let _ = stdin_proxy.send_event(UserEvent::StdinEof);
+        });
+    }
+    {
+        let poll_proxy = proxy.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(700));
+            if poll_proxy.send_event(UserEvent::PollOrca).is_err() {
+                break;
+            }
+        });
+    }
+    {
+        let tick_proxy = proxy.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(200));
+            if tick_proxy.send_event(UserEvent::Tick).is_err() {
+                break;
+            }
+        });
+    }
+
+    // Create the non-activating floating panel.
+    let initial_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 76.0));
+    let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+    let panel: Retained<NSPanel> = NSPanel::initWithContentRect_styleMask_backing_defer(
+        NSPanel::alloc(mtm),
+        initial_rect,
+        style,
+        NSBackingStoreType::Buffered,
+        false,
+    );
+    panel.setFloatingPanel(true);
+    panel.setBecomesKeyOnlyIfNeeded(true);
+    panel.setHidesOnDeactivate(false);
+    unsafe {
+        panel.setReleasedWhenClosed(false);
+    }
+    panel.setOpaque(false);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.setHasShadow(false);
+    panel.setLevel(NSFloatingWindowLevel);
+    panel.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    panel.setAcceptsMouseMovedEvents(true);
+    panel.setIgnoresMouseEvents(false);
+
+    let content: Retained<NSView> = {
+        let view = NSView::initWithFrame(NSView::alloc(mtm), initial_rect);
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        view
+    };
+    panel.setContentView(Some(&content));
+    panel.orderOut(None);
+
+    let view_ptr = NonNull::new(Retained::as_ptr(&content) as *mut c_void)
+        .expect("content view pointer must be non-null");
+    let host = PanelHost { view: view_ptr };
+
+    // NSWorkspace notifications wake the event loop for immediate visibility
+    // updates; the 700ms poller remains as a fallback.
+    let workspace = NSWorkspace::sharedWorkspace();
+    let center = workspace.notificationCenter();
+    let mut blocks: Vec<RcBlock<dyn Fn(NonNull<NSNotification>)>> = Vec::new();
+    let mut tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>> = Vec::new();
+    let notification_names = unsafe {
+        [
+            NSWorkspaceDidActivateApplicationNotification,
+            NSWorkspaceDidHideApplicationNotification,
+            NSWorkspaceDidUnhideApplicationNotification,
+        ]
+    };
+    for name in notification_names {
+        let notify_proxy = proxy.clone();
+        let block: RcBlock<dyn Fn(NonNull<NSNotification>)> =
+            RcBlock::new(move |_note: NonNull<NSNotification>| {
+                let _ = notify_proxy.send_event(UserEvent::PollOrca);
+            });
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        blocks.push(block);
+        tokens.push(token);
+    }
+
+    let mut engine = Engine::new();
+    let webview_result = build_webview(&host, proxy.clone());
+    emit_message(&HelperMessage::ready(platform_name()));
+    let now = now_ms();
+    let mut webview = match webview_result {
+        Ok(webview) => {
+            engine.note_webview_created(now);
+            Some(webview)
+        }
+        Err(err) => {
+            log(&err);
+            let fx = engine.webview_failed(now, &err);
+            emit_all(&fx.emit);
+            None
+        }
+    };
+
+    // Initial size so the child webview starts at the right bounds.
+    if let Some(wv) = &webview {
+        let _ = wv.set_bounds(wry::Rect {
+            position: wry::dpi::LogicalPosition::new(0.0, 0.0).into(),
+            size: wry::dpi::LogicalSize::new(72.0, 76.0).into(),
+        });
+    }
+    let _ = &mut webview;
+
+    let mut app = MacApp {
+        engine,
+        panel,
+        webview,
+        proxy: proxy.clone(),
+        mtm,
+        shown: false,
+        last_rect: None,
+        _content: content,
+        _blocks: blocks,
+        _tokens: tokens,
+        _proxy_keepalive: proxy.clone(),
+    };
+
+    if std::env::var("AGENT_ISLAND_PREVIEW").ok().as_deref() == Some("1") {
+        app.engine.state.config.visible = true;
+        app.engine.state.config.visibility = crate::protocol::VisibilityMode::Always;
+        let _ = app.engine.state.update_orca(false, false);
+    }
+
+    {
+        let (visible, focused) = query_orca();
+        let fx = app.engine.update_orca(visible, focused);
+        emit_all(&fx.emit);
+        app.sync_window(now_ms());
+    }
+
+    event_loop.run(move |event, _elwt, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        if let Event::UserEvent(user_event) = event {
+            let now = now_ms();
+            app.handle_event(user_event, now, &host);
+        }
+    });
+}

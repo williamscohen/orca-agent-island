@@ -1,0 +1,601 @@
+//! Session state: the single source of truth the helper keeps about what the
+//! worker has told it. Pure and platform-independent so it can be unit tested
+//! on Linux as well as Windows/macOS.
+
+use crate::protocol::{
+    Config, DockEdge, HelperMessage, Item, JumpTarget, Snapshot, ThemeMode, WorkerMessage,
+};
+use crate::visibility::{should_show, transition_reason};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OrcaVisibility {
+    pub orca_visible: bool,
+    pub orca_focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisibilityChange {
+    pub orca_visible: bool,
+    pub orca_focused: bool,
+    pub island_visible: bool,
+    pub reason: &'static str,
+}
+
+impl VisibilityChange {
+    pub fn to_message(&self) -> HelperMessage {
+        HelperMessage::OrcaVisibilityChanged {
+            orca_visible: self.orca_visible,
+            orca_focused: self.orca_focused,
+            island_visible: self.island_visible,
+            reason: Some(self.reason.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ApplyResult {
+    /// The message was newer than what we had (or not revision/seq gated).
+    pub accepted: bool,
+    /// The UI needs a state push.
+    pub ui_dirty: bool,
+    /// Window size/position may need recomputation.
+    pub layout_dirty: bool,
+    /// Worker requested shutdown.
+    pub shutdown: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionState {
+    pub config: Config,
+    last_config_revision: Option<u64>,
+    pub theme: ThemeMode,
+    pub snapshot: Option<Snapshot>,
+    last_snapshot_seq: Option<u64>,
+    pub orca: Option<OrcaVisibility>,
+    pub expanded: bool,
+}
+
+impl Default for SessionState {
+    fn default() -> Self {
+        Self {
+            config: Config::default(),
+            last_config_revision: None,
+            theme: ThemeMode::Dark,
+            snapshot: None,
+            last_snapshot_seq: None,
+            orca: None,
+            expanded: false,
+        }
+    }
+}
+
+impl SessionState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn apply(&mut self, message: WorkerMessage) -> ApplyResult {
+        match message {
+            WorkerMessage::Snapshot(snapshot) => {
+                if let Some(last) = self.last_snapshot_seq {
+                    if snapshot.seq <= last {
+                        return ApplyResult::default();
+                    }
+                }
+                self.last_snapshot_seq = Some(snapshot.seq);
+                self.snapshot = Some(snapshot);
+                ApplyResult {
+                    accepted: true,
+                    ui_dirty: true,
+                    layout_dirty: true,
+                    shutdown: false,
+                }
+            }
+            WorkerMessage::Config { revision, config } => {
+                if let Some(last) = self.last_config_revision {
+                    if revision <= last {
+                        return ApplyResult::default();
+                    }
+                }
+                self.last_config_revision = Some(revision);
+                let changed = self.config != config;
+                self.config = config;
+                if changed && !config.dock_edge.is_vertical() {
+                    // Switching to top while expanded keeps expansion; layout
+                    // recomputes. Nothing else to reset here.
+                }
+                ApplyResult {
+                    accepted: true,
+                    ui_dirty: changed,
+                    layout_dirty: changed,
+                    shutdown: false,
+                }
+            }
+            WorkerMessage::Theme { mode } => {
+                let changed = self.theme != mode;
+                self.theme = mode;
+                ApplyResult {
+                    accepted: true,
+                    ui_dirty: changed,
+                    layout_dirty: false,
+                    shutdown: false,
+                }
+            }
+            WorkerMessage::Shutdown { reason: _ } => ApplyResult {
+                accepted: true,
+                ui_dirty: false,
+                layout_dirty: false,
+                shutdown: true,
+            },
+        }
+    }
+
+    pub fn item_count(&self) -> usize {
+        self.snapshot.as_ref().map(|s| s.items.len()).unwrap_or(0)
+    }
+
+    pub fn items(&self) -> &[Item] {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.items.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn find_item(&self, id: &str) -> Option<&Item> {
+        self.items().iter().find(|item| item.id == id)
+    }
+
+    pub fn should_show(&self) -> bool {
+        match self.orca {
+            Some(orca) => should_show(
+                self.config.visible,
+                self.config.visibility,
+                orca.orca_visible,
+                orca.orca_focused,
+            ),
+            // Until the platform reports something we stay hidden so there is
+            // no startup flash.
+            None => false,
+        }
+    }
+
+    /// Record a new Orca visibility observation. Returns a transition only if
+    /// the observation differs from the previous one, so callers can emit
+    /// `orca_visibility_changed` exactly when state actually changes.
+    pub fn update_orca(
+        &mut self,
+        orca_visible: bool,
+        orca_focused: bool,
+    ) -> Option<VisibilityChange> {
+        let next = OrcaVisibility {
+            orca_visible,
+            orca_focused,
+        };
+        if self.orca == Some(next) {
+            return None;
+        }
+        let prev = self.orca;
+        let was_shown = self.should_show();
+        self.orca = Some(next);
+        let now_shown = self.should_show();
+        if !self.should_show() {
+            self.expanded = false;
+        } else if !was_shown {
+            // Freshly shown windows start collapsed.
+            self.expanded = false;
+        }
+        let reason = transition_reason(
+            prev.map(|p| p.orca_visible),
+            prev.map(|p| p.orca_focused),
+            orca_visible,
+            orca_focused,
+        );
+        Some(VisibilityChange {
+            orca_visible,
+            orca_focused,
+            island_visible: now_shown,
+            reason,
+        })
+    }
+
+    /// Local edge change after a drag snap; the worker confirms it through a
+    /// config message later. Does not touch revision tracking.
+    pub fn set_dock_edge(&mut self, edge: DockEdge) -> bool {
+        if self.config.dock_edge == edge {
+            return false;
+        }
+        self.config.dock_edge = edge;
+        true
+    }
+
+    pub fn set_expanded(&mut self, expanded: bool) -> bool {
+        let next = expanded && self.should_show();
+        if self.expanded == next {
+            return false;
+        }
+        self.expanded = next;
+        true
+    }
+}
+
+/// Build the jump command for an item, following its explicit target or
+/// falling back to ids present on the item itself.
+pub fn jump_message_for_item(item: &Item) -> Option<HelperMessage> {
+    let non_empty = |s: &Option<String>| -> Option<String> {
+        s.as_ref().filter(|value| !value.is_empty()).cloned()
+    };
+    match &item.target {
+        Some(JumpTarget::Terminal {
+            terminal_id,
+            workspace_id,
+        }) => Some(HelperMessage::FocusTerminal {
+            item_id: Some(item.id.clone()),
+            workspace_id: workspace_id.clone(),
+            terminal_id: terminal_id.clone(),
+        }),
+        Some(JumpTarget::Workspace { workspace_id }) => Some(HelperMessage::FocusWorkspace {
+            item_id: Some(item.id.clone()),
+            workspace_id: workspace_id.clone(),
+        }),
+        Some(JumpTarget::BotChat { bot, chat_id }) => Some(HelperMessage::OpenBotChat {
+            item_id: Some(item.id.clone()),
+            bot: bot.clone(),
+            chat_id: chat_id.clone(),
+        }),
+        None => {
+            if let Some(terminal_id) = non_empty(&item.terminal_id) {
+                Some(HelperMessage::FocusTerminal {
+                    item_id: Some(item.id.clone()),
+                    workspace_id: non_empty(&item.workspace_id),
+                    terminal_id,
+                })
+            } else if let Some(workspace_id) = non_empty(&item.workspace_id) {
+                Some(HelperMessage::FocusWorkspace {
+                    item_id: Some(item.id.clone()),
+                    workspace_id,
+                })
+            } else if item.kind == "bot" {
+                // A bot item without a chat target cannot be opened; the
+                // worker never receives an invalid message.
+                None
+            } else {
+                None
+            }
+        }
+    }
+}
+
+pub fn dismiss_message_for_item(item_id: &str) -> Option<HelperMessage> {
+    if item_id.is_empty() || crate::protocol::js_len(item_id) > 512 {
+        return None;
+    }
+    Some(HelperMessage::DismissDone {
+        item_id: Some(item_id.to_string()),
+        all: None,
+    })
+}
+
+pub fn dismiss_all_message() -> HelperMessage {
+    HelperMessage::DismissDone {
+        item_id: None,
+        all: Some(true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{AgentState, Counts};
+
+    fn item(id: &str) -> Item {
+        Item {
+            id: id.to_string(),
+            kind: "agent".into(),
+            source: "terminal".into(),
+            state: AgentState::Working,
+            unread: false,
+            title: "t".into(),
+            started_at: 1.0,
+            updated_at: 2.0,
+            elapsed_ms: 10.0,
+            subtitle: None,
+            agent: None,
+            workspace_id: Some("ws1".into()),
+            workspace_name: None,
+            terminal_id: Some("term1".into()),
+            session_id: None,
+            tokens: None,
+            message_count: None,
+            finished_at: None,
+            target: None,
+            question: None,
+            bot_name: None,
+            item_number: None,
+        }
+    }
+
+    fn snapshot(seq: u64, items: Vec<Item>) -> Snapshot {
+        Snapshot {
+            seq,
+            generated_at: 1000.0,
+            counts: Counts::default(),
+            items,
+        }
+    }
+
+    #[test]
+    fn defaults_are_hidden() {
+        let state = SessionState::new();
+        assert!(!state.config.visible);
+        assert_eq!(state.config.dock_edge, DockEdge::Right);
+        assert_eq!(state.theme, ThemeMode::Dark);
+        assert!(!state.should_show());
+    }
+
+    #[test]
+    fn config_revision_is_monotonic() {
+        let mut state = SessionState::new();
+        let cfg = |rev, visible| WorkerMessage::Config {
+            revision: rev,
+            config: Config {
+                visible,
+                ..Config::default()
+            },
+        };
+        let first = state.apply(cfg(0, true));
+        assert!(first.accepted && first.ui_dirty);
+        assert!(state.config.visible);
+        let same = state.apply(cfg(0, false));
+        assert!(!same.accepted);
+        assert!(state.config.visible);
+        let older = state.apply(cfg(1, true));
+        assert!(older.accepted);
+        let stale = state.apply(cfg(1, false));
+        assert!(!stale.accepted);
+        assert!(state.config.visible);
+    }
+
+    #[test]
+    fn snapshot_seq_is_monotonic() {
+        let mut state = SessionState::new();
+        let a = state.apply(WorkerMessage::Snapshot(snapshot(2, vec![item("a")])));
+        assert!(a.accepted && a.ui_dirty && a.layout_dirty);
+        let b = state.apply(WorkerMessage::Snapshot(snapshot(1, vec![item("b")])));
+        assert!(!b.accepted);
+        assert_eq!(state.items()[0].id, "a");
+        let c = state.apply(WorkerMessage::Snapshot(snapshot(2, vec![item("b")])));
+        assert!(!c.accepted);
+        assert_eq!(state.items()[0].id, "a");
+        let d = state.apply(WorkerMessage::Snapshot(snapshot(3, vec![item("b")])));
+        assert!(d.accepted);
+        assert_eq!(state.items()[0].id, "b");
+        let e = state.apply(WorkerMessage::Snapshot(snapshot(3, vec![])));
+        assert!(!e.accepted);
+        assert_eq!(state.items().len(), 1);
+    }
+
+    #[test]
+    fn theme_updates_dirty_only_on_change() {
+        let mut state = SessionState::new();
+        let a = state.apply(WorkerMessage::Theme {
+            mode: ThemeMode::Dark,
+        });
+        assert!(a.accepted && !a.ui_dirty);
+        let b = state.apply(WorkerMessage::Theme {
+            mode: ThemeMode::Light,
+        });
+        assert!(b.accepted && b.ui_dirty);
+        assert_eq!(state.theme, ThemeMode::Light);
+    }
+
+    #[test]
+    fn shutdown_is_flagged() {
+        let mut state = SessionState::new();
+        let r = state.apply(WorkerMessage::Shutdown { reason: None });
+        assert!(r.shutdown && r.accepted);
+    }
+
+    #[test]
+    fn visibility_transitions_emit_once_and_reset_expanded() {
+        let mut state = SessionState::new();
+        // Hidden until told otherwise.
+        assert!(!state.should_show());
+        assert!(state.update_orca(true, true).is_some());
+        assert!(!state.should_show());
+        // Duplicate observation emits nothing.
+        assert!(state.update_orca(true, true).is_none());
+        state.apply(WorkerMessage::Config {
+            revision: 1,
+            config: Config {
+                visible: true,
+                ..Config::default()
+            },
+        });
+        state.expanded = true;
+        let minimize = state.update_orca(false, false).unwrap();
+        assert_eq!(minimize.reason, "minimize");
+        assert!(minimize.island_visible);
+        assert!(!state.expanded);
+        let restore = state.update_orca(true, false).unwrap();
+        assert_eq!(restore.reason, "restore");
+        assert!(!restore.island_visible);
+        let focus = state.update_orca(true, true).unwrap();
+        assert_eq!(focus.reason, "focus");
+        let blur = state.update_orca(true, false).unwrap();
+        assert_eq!(blur.reason, "blur");
+        // when-minimized depends only on Orca's visibility, which is still true.
+        assert!(!blur.island_visible);
+    }
+
+    #[test]
+    fn always_mode_ignores_orca_state_but_still_emits_changes() {
+        let mut state = SessionState::new();
+        state.apply(WorkerMessage::Config {
+            revision: 1,
+            config: Config {
+                visible: true,
+                visibility: crate::protocol::VisibilityMode::Always,
+                ..Config::default()
+            },
+        });
+        let change = state.update_orca(true, true).unwrap();
+        // First observation is a transition (prev None) but island is visible.
+        assert!(change.island_visible);
+        let change = state.update_orca(false, false).unwrap();
+        assert!(change.island_visible);
+        assert_eq!(change.reason, "minimize");
+    }
+
+    #[test]
+    fn when_unfocused_tracks_focus_only() {
+        let mut state = SessionState::new();
+        state.apply(WorkerMessage::Config {
+            revision: 1,
+            config: Config {
+                visible: true,
+                visibility: crate::protocol::VisibilityMode::WhenUnfocused,
+                ..Config::default()
+            },
+        });
+        state.update_orca(true, true);
+        assert!(!state.should_show());
+        let c = state.update_orca(true, false).unwrap();
+        assert!(c.island_visible);
+        assert_eq!(c.reason, "blur");
+        assert!(state.should_show());
+    }
+
+    #[test]
+    fn expanded_requires_shown_state() {
+        let mut state = SessionState::new();
+        state.apply(WorkerMessage::Config {
+            revision: 1,
+            config: Config {
+                visible: true,
+                ..Config::default()
+            },
+        });
+        state.update_orca(false, false);
+        assert!(state.set_expanded(true));
+        assert!(state.expanded);
+        state.update_orca(true, true);
+        assert!(!state.expanded);
+        assert!(!state.set_expanded(true));
+    }
+
+    #[test]
+    fn local_dock_edge_change_does_not_block_worker_config() {
+        let mut state = SessionState::new();
+        state.apply(WorkerMessage::Config {
+            revision: 1,
+            config: Config::default(),
+        });
+        assert!(state.set_dock_edge(DockEdge::Top));
+        assert!(!state.set_dock_edge(DockEdge::Top));
+        // Worker config at a newer revision wins again.
+        let r = state.apply(WorkerMessage::Config {
+            revision: 2,
+            config: Config {
+                dock_edge: DockEdge::Right,
+                ..Config::default()
+            },
+        });
+        assert!(r.accepted);
+        assert_eq!(state.config.dock_edge, DockEdge::Right);
+    }
+
+    #[test]
+    fn jump_uses_target_or_falls_back_to_ids() {
+        let mut it = item("i1");
+        let msg = jump_message_for_item(&it).unwrap();
+        assert_eq!(
+            msg,
+            HelperMessage::FocusTerminal {
+                item_id: Some("i1".into()),
+                workspace_id: Some("ws1".into()),
+                terminal_id: "term1".into()
+            }
+        );
+
+        it.target = Some(JumpTarget::Workspace {
+            workspace_id: "ws9".into(),
+        });
+        assert_eq!(
+            jump_message_for_item(&it).unwrap(),
+            HelperMessage::FocusWorkspace {
+                item_id: Some("i1".into()),
+                workspace_id: "ws9".into()
+            }
+        );
+
+        it.target = Some(JumpTarget::BotChat {
+            bot: "bot".into(),
+            chat_id: "chat-1".into(),
+        });
+        assert_eq!(
+            jump_message_for_item(&it).unwrap(),
+            HelperMessage::OpenBotChat {
+                item_id: Some("i1".into()),
+                bot: "bot".into(),
+                chat_id: "chat-1".into()
+            }
+        );
+
+        // No terminal id -> workspace fallback.
+        let mut ws_only = item("i2");
+        ws_only.terminal_id = None;
+        ws_only.workspace_id = Some("ws2".into());
+        assert_eq!(
+            jump_message_for_item(&ws_only).unwrap(),
+            HelperMessage::FocusWorkspace {
+                item_id: Some("i2".into()),
+                workspace_id: "ws2".into()
+            }
+        );
+
+        // Empty ids are treated as absent.
+        let mut empty = item("i3");
+        empty.terminal_id = Some(String::new());
+        empty.workspace_id = Some(String::new());
+        assert_eq!(jump_message_for_item(&empty), None);
+
+        // Bot item with no target and no ids cannot be opened.
+        let mut bot = item("i4");
+        bot.kind = "bot".into();
+        bot.source = "bot_chat".into();
+        bot.terminal_id = None;
+        bot.workspace_id = None;
+        assert_eq!(jump_message_for_item(&bot), None);
+    }
+
+    #[test]
+    fn dismiss_messages_are_valid() {
+        assert!(dismiss_message_for_item("").is_none());
+        assert!(dismiss_message_for_item(&"x".repeat(513)).is_none());
+        assert_eq!(
+            dismiss_message_for_item("i1").unwrap(),
+            HelperMessage::DismissDone {
+                item_id: Some("i1".into()),
+                all: None
+            }
+        );
+        assert_eq!(
+            dismiss_all_message(),
+            HelperMessage::DismissDone {
+                item_id: None,
+                all: Some(true)
+            }
+        );
+    }
+
+    #[test]
+    fn find_item_locates_by_id() {
+        let mut state = SessionState::new();
+        state.apply(WorkerMessage::Snapshot(snapshot(
+            1,
+            vec![item("a"), item("b")],
+        )));
+        assert_eq!(state.find_item("b").unwrap().id, "b");
+        assert!(state.find_item("zzz").is_none());
+    }
+}

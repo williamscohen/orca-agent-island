@@ -1,0 +1,103 @@
+# orca-agent-island-helper
+
+Agent Island 的原生桌面悬浮岛 Helper（Rust 2021，crate 版本 `0.1.0`，最低 Rust 1.92）。它由插件 Worker 以子进程方式启动，通过 `stdin/stdout` 的 NDJSON 协议（见 [`../docs/protocol.md`](../docs/protocol.md)）接收快照、配置与主题，用系统 WebView 渲染无边框、透明、始终置顶、不抢焦点的悬浮胶囊与悬停卡片。
+
+- **不打包 Chromium**：Windows 使用系统 WebView2，macOS 使用 WKWebView。
+- **零网络**：不监听端口、不发起请求；UI 资源在编译期经 `include_str!` 内嵌，页面本身也无外链。
+- **二进制不提交**：`target/` 已忽略；发布资产由 `.github/workflows/release.yml` 在 `v*` tag 上构建。
+- **不自动启动**：只有 Worker 收到用户操作后才会启动 Helper。
+
+## 目录
+
+```text
+Cargo.toml / Cargo.lock
+src/main.rs          入口：platform::run()
+src/lib.rs           模块导出（便于集成测试与跨平台单测）
+src/protocol.rs      Worker⇄Helper 协议：字段级校验、编解码、有界行读取
+src/visibility.rs    纯函数：should_show / transition_reason
+src/layout.rs        胶囊/卡片尺寸、边缘停靠与工作区钳制、最近边缘吸附
+src/state.rs         SessionState：config revision / snapshot seq 单调、主题、展开态、Orca 可见性
+src/engine.rs        平台无关引擎：UI payload、IPC 命令、WebView 心跳/重建看门狗
+src/ipc.rs           WebView → Rust 页内 IPC 命令解析
+src/ui.rs            build_page_html / 状态脚本转义与打包
+src/ui/              index.html、styles.css、app.js
+src/platform/mod.rs  UserEvent 定义、平台名与分发
+src/platform/win.rs  Windows：tao 窗口 + wry(WebView2) + SetWinEventHook + Orca 检测
+src/platform/mac.rs  macOS：自定义非激活 NSPanel + wry(WKWebView) + NSWorkspace 监听
+src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测/协议冒烟
+```
+
+## 构建与测试
+
+```bash
+cd helper
+
+cargo test --locked                # 61 个平台无关单测（当前 Windows 本地）
+cargo fmt --all -- --check
+cargo build --release --locked     # 当前平台 Release 构建
+```
+
+Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **562,176 字节（0.536 MiB）**。
+
+跨目标类型检查（本地无 Apple 工具链时）：
+
+```bash
+DOCS_RS=1 cargo check --target aarch64-apple-darwin   # 跳过 objc2-exception-helper 的 C 构建脚本
+cargo check --target x86_64-unknown-linux-gnu         # Linux 仅编译 stub 路径
+```
+
+macOS 目标依赖 `objc2` / `objc2-app-kit` / `objc2-foundation` / `block2`；CI 的 `ci.yml` 与 `release.yml` 会在真实 `macos-latest` runner 上编译链接，并对产物执行 ad-hoc `codesign`。
+
+## 运行与预览
+
+普通启动（由 Worker 管理）：
+
+```text
+stdin : 单行 JSON（snapshot / config / theme / shutdown），256 KiB 行上限
+stdout: 首行 ready，其后 ready/error/orca_visibility_changed/dock_moved/focus_*/open_bot_chat/dismiss_done
+stderr: 有界诊断文本（最多保留尾部若干字节，不参与协议）
+```
+
+环境变量 `AGENT_ISLAND_PREVIEW=1` 时，启动后以空闲态显示悬浮岛（不依赖 Orca 窗口），便于查看外观；未设置时默认隐藏。
+
+协议冒烟（仓库根目录）：
+
+```bash
+node scripts/helper-smoke.mjs                                   # 默认 target/release 二进制
+node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进制
+```
+
+脚本会断言首行 `ready`（protocol=1、平台名、capabilities）、`config/theme/snapshot` 与畸形行的容错、退出码 0（`shutdown` 与 stdin EOF 两种路径）以及无残留 `orca-agent-island-helper` 进程。
+
+## 平台行为摘要
+
+- **Windows**（`win.rs`）：`tao` 无边框/透明/始终置顶/跳过任务栏窗口，扩展样式 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`，子类化窗口过程拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`；以 `ShowWindow(SW_SHOWNOACTIVATE)` + `SetWindowPos(... SWP_NOACTIVATE | SWP_SHOWWINDOW)` 显示，`SW_HIDE` 隐藏。通过 `SetWinEventHook`（前台/最小化/移动尺寸结束）加 700 ms 兜底轮询检测 Orca：按进程映像 `Orca.exe` 识别（标题含 `orca` 兜底），`orcaVisible = !IsIconic && IsWindowVisible`，`orcaFocused = 前台窗口或其进程属于 Orca`。位置按 `MonitorFromWindow` + `GetMonitorInfoW.rcWork` + `GetDpiForWindow` 计算。WebView2 `ProcessFailed` 事件接入看门狗。
+- **macOS**（`mac.rs`）：不创建 tao 窗口，使用自定义 `NSPanel`（`Borderless | NonactivatingPanel`，`setFloatingPanel`、`setBecomesKeyOnlyIfNeeded`、`setHidesOnDeactivate(false)`、`setReleasedWhenClosed(false)`、透明背景、无阴影、`NSFloatingWindowLevel`、`CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle`），应用策略 `Accessory`；`wry::WebViewBuilder::build_as_child` 挂在内容 `NSView` 上。显示 `orderFrontRegardless`，隐藏 `orderOut`。Orca 检测通过 `NSWorkspace.runningApplications` / `frontmostApplication`（bundle id 含 `orca`/`stably` 或本地化名称含 `orca`），并监听 `NSWorkspace` 激活/隐藏等通知。拖拽通过轮询 `NSEvent` 全局鼠标按键与位置实现，松手后吸附最近边缘并上报 `dock_moved`。屏幕工作区取 `NSScreen.visibleFrame` 并转换坐标。
+- **其他平台**（`stub.rs`）：无窗口，仅做 stdin/stdout 协议循环与立即退出，使 Linux CI 能运行 `cargo test`。
+
+## 布局常量（`layout.rs`）
+
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `CAPSULE_THICKNESS` | 60 | 胶囊厚度（像素，逻辑单位） |
+| `SLOT` / `IDLE_SLOT` | 44 / 36 | 单个条目槽位 / 空闲态槽位 |
+| `CAPSULE_PAD` | 10 | 胶囊两端内边距 |
+| `CARD_WIDTH` / `CARD_HEIGHT` | 336 / 336 | 悬停卡片尺寸 |
+| `CARD_GAP` | 6 | 卡片与胶囊间距 |
+| `EDGE_MARGIN` | 10 | 距工作区边缘的边距 |
+| `SHADOW_PAD` | 6 | 窗口四周留给阴影/抗锯齿的透明边距 |
+
+停靠左/右时胶囊垂直居中贴边，顶部停靠时水平居中贴顶；拖拽松手后按窗口中心与各工作区边缘的距离吸附（平局优先 `left`，其次 `right`，最后 `top`）；窗口大于工作区时贴工作区起点而非居中偏移；多显示器混合 DPI 通过平台传入的缩放因子换算。
+
+## 安全边界
+
+- 协议输入全部按不可信数据校验：未知字段忽略，非法 JSON / 未知 `type` / 字段不合法 / 超长行丢弃且不退出；不执行任何外部命令或网络请求。
+- 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`，不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns` 外链（`ui.rs` 单测会扫描）。
+- WebView IPC 命令白名单：`ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息。
+- `stdin` 读到 EOF 立即退出并清理全局钩子；`shutdown` 消息使进程正常退出；WebView 心跳 2 s，8 s 无心跳或 10 s 页面未就绪触发重建（300 ms → 1000 ms 退避，最多连续 4 次后上报 `error { fatal: true }` 并退出）。
+
+## 已知限制
+
+- macOS 运行时尚未在本机（Windows）实测；已通过 macOS 目标类型检查与 CI 编译，需在 macOS 实机验证 NSPanel 层级、拖拽轮询与 NSWorkspace 通知。
+- Windows WebView2 子窗口在部分系统上仍可能短暂获得焦点（已通过父窗口样式与 `WM_MOUSEACTIVATE` 拦截尽量规避）。
+- 暂无 Windows arm64 / Linux 发布二进制；Linux 仅 stub 单测。

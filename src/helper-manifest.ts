@@ -122,7 +122,12 @@ export function helperDataRoot(options: CacheRootOptions = {}): string | null {
   if (platform === 'win32') {
     const localAppData = (env.LOCALAPPDATA ?? '').trim()
     if (!localAppData) return null
-    return win32.join(localAppData, 'orca-agent-island', 'bin')
+    // Normally `%LOCALAPPDATA%` is a Windows path (`C:\Users\...`). A POSIX-style
+    // root (e.g. a temp dir passed by tests on Linux) keeps POSIX separators so
+    // filesystem calls resolve under that directory.
+    return localAppData.startsWith('/')
+      ? posix.join(localAppData, 'orca-agent-island', 'bin')
+      : win32.join(localAppData, 'orca-agent-island', 'bin')
   }
   if (platform === 'darwin') {
     const home = (options.homeDir ?? env.HOME ?? '').trim()
@@ -141,7 +146,7 @@ export function helperCacheDir(
   const platformName = platform.startsWith('win32') ? 'win32' : 'darwin'
   const root = helperDataRoot({ ...options, platform: platformName })
   if (!root) return null
-  const join = platformName === 'win32' ? win32.join : posix.join
+  const join = platformName === 'win32' && !root.startsWith('/') ? win32.join : posix.join
   return join(root, version)
 }
 
@@ -153,7 +158,7 @@ export function helperCachePath(
 ): string | null {
   const dir = helperCacheDir(platform, version, options)
   if (!dir) return null
-  const join = platform.startsWith('win32') ? win32.join : posix.join
+  const join = platform.startsWith('win32') && !dir.startsWith('/') ? win32.join : posix.join
   return join(dir, helperAssetName(platform))
 }
 

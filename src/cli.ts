@@ -18,7 +18,7 @@
 //   * Failures are classified into stable codes for the panel and tests.
 import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { win32 as winPath } from 'node:path'
 
 export interface BotInfo {
   id: string
@@ -103,8 +103,8 @@ function normalizePath(path: string): string {
 
 /** The CLI shipped beside a packaged Windows app: `<app>\resources\bin\orca.exe`. */
 function bundledCliBesideApp(execPath: string, exists: (path: string) => boolean): string | null {
-  if (basename(execPath).toLowerCase() !== 'orca.exe') return null
-  const candidate = join(dirname(execPath), 'resources', 'bin', 'orca.exe')
+  if (winPath.basename(execPath).toLowerCase() !== 'orca.exe') return null
+  const candidate = winPath.join(winPath.dirname(execPath), 'resources', 'bin', 'orca.exe')
   return exists(candidate) ? candidate : null
 }
 
@@ -114,9 +114,9 @@ function bundledCliBesideApp(execPath: string, exists: (path: string) => boolean
  * Electron treat `bot` as a script path instead of running the CLI.
  */
 function cliFromWindowsCandidate(candidate: string, exists: (path: string) => boolean): string {
-  if (basename(candidate).toLowerCase() !== 'orca.exe') return candidate
+  if (winPath.basename(candidate).toLowerCase() !== 'orca.exe') return candidate
   if (normalizePath(candidate).endsWith('/resources/bin/orca.exe')) return candidate
-  const bundled = join(dirname(candidate), 'resources', 'bin', 'orca.exe')
+  const bundled = winPath.join(winPath.dirname(candidate), 'resources', 'bin', 'orca.exe')
   return exists(bundled) ? bundled : candidate
 }
 
@@ -178,7 +178,7 @@ export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedComman
   if (platform === 'win32') {
     const localAppData = env.LOCALAPPDATA ?? ''
     const fallback = localAppData
-      ? join(localAppData, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
+      ? winPath.join(localAppData, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
       : ''
     if (fallback && exists(fallback)) return { command: fallback, kind: 'exe' }
   }

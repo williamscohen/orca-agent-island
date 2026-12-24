@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
@@ -74,6 +74,8 @@ function makeManager(options: Partial<HelperManagerOptions> = {}): {
 async function createCustomBinary(contents = GOOD_BYTES, name = 'custom-helper.exe'): Promise<string> {
   const file = path.join(tempRoot, name)
   await writeFile(file, contents)
+  // Simulated macOS/Linux launches require an executable file on POSIX hosts.
+  if (process.platform !== 'win32') await chmod(file, 0o755)
   return file
 }
 

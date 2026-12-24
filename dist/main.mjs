@@ -1037,7 +1037,7 @@ function describeError(error) {
 // src/cli.ts
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename as basename2, dirname, join } from "node:path";
+import { win32 as winPath } from "node:path";
 var OrcaCliError = class extends Error {
   constructor(code, message) {
     super(message);
@@ -1050,14 +1050,14 @@ function normalizePath(path) {
   return path.replace(/\\/g, "/").toLowerCase();
 }
 function bundledCliBesideApp(execPath, exists) {
-  if (basename2(execPath).toLowerCase() !== "orca.exe") return null;
-  const candidate = join(dirname(execPath), "resources", "bin", "orca.exe");
+  if (winPath.basename(execPath).toLowerCase() !== "orca.exe") return null;
+  const candidate = winPath.join(winPath.dirname(execPath), "resources", "bin", "orca.exe");
   return exists(candidate) ? candidate : null;
 }
 function cliFromWindowsCandidate(candidate, exists) {
-  if (basename2(candidate).toLowerCase() !== "orca.exe") return candidate;
+  if (winPath.basename(candidate).toLowerCase() !== "orca.exe") return candidate;
   if (normalizePath(candidate).endsWith("/resources/bin/orca.exe")) return candidate;
-  const bundled = join(dirname(candidate), "resources", "bin", "orca.exe");
+  const bundled = winPath.join(winPath.dirname(candidate), "resources", "bin", "orca.exe");
   return exists(bundled) ? bundled : candidate;
 }
 function defaultWhich(name) {
@@ -1103,7 +1103,7 @@ function resolveOrcaCommand(options = {}) {
   }
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA ?? "";
-    const fallback = localAppData ? join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
+    const fallback = localAppData ? winPath.join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
     if (fallback && exists(fallback)) return { command: fallback, kind: "exe" };
   }
   throw new OrcaCliError(
@@ -1807,7 +1807,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { join } from "node:path";
 
 // src/helper-manifest.ts
 import { posix, win32 } from "node:path";
@@ -1852,7 +1852,7 @@ function helperDataRoot(options = {}) {
   if (platform === "win32") {
     const localAppData = (env.LOCALAPPDATA ?? "").trim();
     if (!localAppData) return null;
-    return win32.join(localAppData, "orca-agent-island", "bin");
+    return localAppData.startsWith("/") ? posix.join(localAppData, "orca-agent-island", "bin") : win32.join(localAppData, "orca-agent-island", "bin");
   }
   if (platform === "darwin") {
     const home = (options.homeDir ?? env.HOME ?? "").trim();
@@ -1865,14 +1865,14 @@ function helperCacheDir(platform, version = HELPER_VERSION, options = {}) {
   const platformName = platform.startsWith("win32") ? "win32" : "darwin";
   const root = helperDataRoot({ ...options, platform: platformName });
   if (!root) return null;
-  const join3 = platformName === "win32" ? win32.join : posix.join;
-  return join3(root, version);
+  const join2 = platformName === "win32" && !root.startsWith("/") ? win32.join : posix.join;
+  return join2(root, version);
 }
 function helperCachePath(platform, version = HELPER_VERSION, options = {}) {
   const dir = helperCacheDir(platform, version, options);
   if (!dir) return null;
-  const join3 = platform.startsWith("win32") ? win32.join : posix.join;
-  return join3(dir, helperAssetName(platform));
+  const join2 = platform.startsWith("win32") && !dir.startsWith("/") ? win32.join : posix.join;
+  return join2(dir, helperAssetName(platform));
 }
 
 // src/helper-errors.ts
@@ -2485,7 +2485,7 @@ var HelperManager = class {
     const dir = trimSlash(cachePath.slice(0, -helperAssetName(this.platform).length));
     const asset = helperAssetName(this.platform);
     const url = helperDownloadUrl(this.version, this.platform, this.repo);
-    const tempPath = join2(dir, `${asset}.part-${randomBytes(6).toString("hex")}`);
+    const tempPath = join(dir, `${asset}.part-${randomBytes(6).toString("hex")}`);
     this.lastError = null;
     this.phase = "downloading";
     this.emitChange("downloading");

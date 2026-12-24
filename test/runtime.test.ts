@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
@@ -942,6 +942,8 @@ describe('helper integration (custom binary path)', () => {
   async function createCustomHelper(): Promise<string> {
     const file = path.join(tempRoot, 'custom-helper.exe')
     await writeFile(file, Buffer.from('custom helper bytes'))
+    // Simulated macOS/Linux launches require an executable file on POSIX hosts.
+    if (process.platform !== 'win32') await chmod(file, 0o755)
     return file
   }
 

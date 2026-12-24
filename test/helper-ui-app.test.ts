@@ -968,6 +968,29 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     app.fireTimeout(60)
     expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
   })
+
+  it('cancels pending hover-enter/hover-leave timers when clicking the overflow button', () => {
+    const app = bootApp()
+    const eleven = manyItems(11)
+    app.applyState(itemsPayload(app, eleven, { expanded: false, visible: true }))
+    app.sent.length = 0
+
+    // A pending pointerenter expand timer must not fire again after the click.
+    app.capsule.dispatch('pointerenter', {})
+    app.capsule.querySelector('.overflow')!.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+    expect(() => app.fireTimeout(60)).toThrow('no timeout registered for 60ms')
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+
+    // A pending mouseleave collapse timer must not emit a reverse hover later.
+    app.applyState(itemsPayload(app, eleven, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.document.documentElement.dispatch('mouseleave', {})
+    app.capsule.querySelector('.overflow')!.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+    expect(() => app.fireTimeout(150)).toThrow('no timeout registered for 150ms')
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+  })
 })
 
 describe('helper app.js dsh brand, late Bot avatar naming and bottom edge', () => {

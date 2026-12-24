@@ -696,6 +696,8 @@
           suppressNextClick = false;
           return;
         }
+        cancelHoverEnter();
+        cancelHoverLeave();
         send({ type: 'hover', hovered: !state.expanded });
       });
       capsule.appendChild(overflow);

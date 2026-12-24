@@ -1949,6 +1949,86 @@ describe('AgentTracker Bot enrichment and first-frame avatar index', () => {
     }
   })
 
+  it('jumps enriched structured pane Bot sessions through openBotChat for missing and workspace targets', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const { snapshot } = baseSnapshot(botsRoot)
+    const workspaces = [workspaceRow('w1', 'alpha', path.join(botsRoot, 'alpha'))]
+    const mock = createMockOrca({ settings: { enableBotMonitor: false } })
+    addSnapshotHost(mock, { workspaces, agents: { w1: [] }, sessions: [] })
+    mock.host.on('workspace.open', () => ({ ok: true }))
+    let refreshes = 0
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        refreshes += 1
+        return snapshot
+      }
+    }
+    const cli = createFakeCli()
+    const runtime = await boot(mock, cli, { avatarResolver })
+    expect(refreshes).toBe(1)
+
+    // Raw pane-only entry has no workspaceId and therefore no jump target.
+    const noWorkspacePane = `structured-agent-session-${STRUCTURED_UUID_2}:pane-null`
+    await mock.emit('agent.status.changed', {
+      workspaceId: null,
+      paneKey: noWorkspacePane,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    // Raw pane-only entry has a workspace fallback target from its workspaceId.
+    const workspacePane = `structured-agent-session-${STRUCTURED_UUID}:pane-ws`
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey: workspacePane,
+      title: 'Orca 高级开发',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+
+    const state = runtime.getState()
+    const noWorkspaceItem = state.items.find((item) => item.id === `agent:pane:${noWorkspacePane}`)!
+    expect(noWorkspaceItem).toMatchObject({
+      botName: 'Tao',
+      avatarKey: 'mascot:A2',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: STRUCTURED_UUID_2 }
+    })
+    const workspaceItem = state.items.find((item) => item.id === `agent:pane:${workspacePane}`)!
+    expect(workspaceItem).toMatchObject({
+      botName: '高级开发',
+      avatarKey: 'mascot:A1',
+      target: { type: 'bot_chat', bot: '高级开发', chatId: STRUCTURED_UUID }
+    })
+
+    const missingTarget = (await mock.request('island.jump', { id: noWorkspaceItem.id })) as JumpResponse
+    expect(missingTarget).toMatchObject({
+      ok: true,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: STRUCTURED_UUID_2 }
+    })
+    expect(missingTarget.steps).toEqual([
+      { step: 'window-focus', ok: true },
+      { step: 'open-bot-chat', ok: true }
+    ])
+    expect(cli.calls.openBotChat).toEqual([{ chatId: STRUCTURED_UUID_2, bot: 'Tao' }])
+
+    const workspaceTarget = (await mock.request('island.jump', { id: workspaceItem.id })) as JumpResponse
+    expect(workspaceTarget).toMatchObject({
+      ok: true,
+      target: { type: 'bot_chat', bot: '高级开发', chatId: STRUCTURED_UUID }
+    })
+    expect(workspaceTarget.steps).toEqual([
+      { step: 'window-focus', ok: true },
+      { step: 'open-bot-chat', ok: true }
+    ])
+    expect(cli.calls.openBotChat).toEqual([
+      { chatId: STRUCTURED_UUID_2, bot: 'Tao' },
+      { chatId: STRUCTURED_UUID, bot: '高级开发' }
+    ])
+    expect(cli.calls.focusMainWindow).toBe(2)
+    expect(mock.host.callsOf('workspace.open')).toEqual([])
+    expect(mock.host.callsOf('terminal.focus')).toEqual([])
+  })
+
   it('refreshes the local avatar index before the first frame even with Bot monitor disabled', async () => {
     const botsRoot = path.join(tempRoot, '.orca', 'bots')
     const { snapshot } = baseSnapshot(botsRoot)

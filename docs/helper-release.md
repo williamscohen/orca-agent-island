@@ -1,16 +1,16 @@
 # Helper 发布与 SHA-256 回填指南
 
-Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件，**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、发布流程、校验值回填位置，以及未签名二进制的用户指引。
+Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件（Rust crate，位于 `helper/`），**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、Release workflow、校验值回填位置，以及未签名二进制的用户指引。
 
-> Phase 1 只包含 TypeScript Worker、控制面板与下载/校验/进程管理逻辑。Rust Helper 本体、打包与 release workflow 属于后续阶段；当前仓库的校验清单为**占位状态**，不会下载或执行任何未校验文件。
+> 当前状态：v0.1 的 Rust Helper 源码（`helper/`）、CI（`.github/workflows/ci.yml`）与 Release workflow（`.github/workflows/release.yml`）均已就绪，但**尚未打 tag、尚未创建 Release**，`src/helper-manifest.ts` 的 `HELPER_SHA256['0.1.0']` 仍是空占位，插件不会下载或执行任何未校验文件。发布由 Owner 按本文第 3–4 节完成。
 
 ## 1. 平台与资产名
 
-| 平台（`platform`） | 对应 Node 平台 | Release 资产名 |
-| --- | --- | --- |
-| `win32-x64` | Windows x64 | `orca-agent-island-helper-win32-x64.exe` |
-| `darwin-arm64` | macOS Apple Silicon | `orca-agent-island-helper-darwin-arm64` |
-| `darwin-x64` | macOS Intel | `orca-agent-island-helper-darwin-x64` |
+| 平台（`platform`） | 对应 Node 平台 | 构建目标（Rust target） | Release 资产名 |
+| --- | --- | --- | --- |
+| `win32-x64` | Windows x64 | `x86_64-pc-windows-msvc` | `orca-agent-island-helper-win32-x64.exe` |
+| `darwin-arm64` | macOS Apple Silicon | `aarch64-apple-darwin` | `orca-agent-island-helper-darwin-arm64` |
+| `darwin-x64` | macOS Intel | `x86_64-apple-darwin` | `orca-agent-island-helper-darwin-x64` |
 
 每个 Release 还必须附带一个校验和清单资产：
 
@@ -30,7 +30,7 @@ https://github.com/williamscohen/orca-agent-island/releases/download/v<HELPER_VE
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/orca-agent-island-helper-win32-x64.exe
 ```
 
-`<HELPER_VERSION>` 与资产名定义在 `src/helper-manifest.ts`（`HELPER_VERSION`、`HELPER_ASSET_NAMES`、`helperDownloadUrl`）。版本号需与 `orca-plugin.json` 的 `version`、`package.json` 的 `version` 保持一致。
+`<HELPER_VERSION>` 与资产名定义在 `src/helper-manifest.ts`（`HELPER_VERSION`、`HELPER_ASSET_NAMES`、`helperDownloadUrl`、`HELPER_CHECKSUM_ASSET`）。版本号需与 `orca-plugin.json` 的 `version`、`package.json` 的 `version`、`helper/Cargo.toml` 的 `version` 保持一致。
 
 ## 2. 缓存位置
 
@@ -53,34 +53,59 @@ https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/orca
 
 另外，用户可以在设置里填写 `helperBinaryPath` 指向本地构建的 Helper：自定义路径**优先于**下载与内嵌哈希（跳过网络与校验），若文件不存在或不可执行会给出明确错误。
 
-## 3. Release 流程（Phase 2/3 使用）
+## 3. Release 流程（`.github/workflows/release.yml`）
 
-1. 在 Helper 仓库/同一仓库的 `helper/` 目录构建三个平台的二进制（建议 Rust `tao` + `wry` + 系统 WebView，协议见 `docs/protocol.md`）。
-2. 生成 `SHA256SUMS.txt`（GNU 格式，`sha256sum` / `shasum -a 256` 均可解析）：
+Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: ["v*"]`），普通提交、PR 与 `ci.yml` 都不会触发它。
 
-   ```text
-   <64位小写hex>  orca-agent-island-helper-win32-x64.exe
-   <64位小写hex>  orca-agent-island-helper-darwin-arm64
-   <64位小写hex>  orca-agent-island-helper-darwin-x64
-   ```
+流程：
 
-   Windows（PowerShell）：
+1. **构建矩阵**（与 `ci.yml` 的 helper-build 相同）：
+   - `windows-latest`：`cargo build --release --locked --manifest-path helper/Cargo.toml --target x86_64-pc-windows-msvc` → `orca-agent-island-helper-win32-x64.exe`
+   - `macos-latest`：`--target aarch64-apple-darwin` → `orca-agent-island-helper-darwin-arm64`
+   - `macos-latest`：`--target x86_64-apple-darwin` → `orca-agent-island-helper-darwin-x64`
+   - macOS 二进制构建后执行 ad-hoc 签名：`codesign --force --sign - <binary>` 并 `codesign --verify --verbose=2 <binary>`（**不是** Developer ID 签名，也未公证）；
+   - 每个任务把产物复制为 `dist-assets/<asset>` 并用 `actions/upload-artifact@v4` 上传。
+2. **draft Release 任务**（`ubuntu-latest`）：
+   - 下载全部 `helper-*` artifact 到 `dist-assets/`；
+   - 在 `dist-assets/` 内按**固定顺序**生成 GNU 格式校验和：
 
-   ```powershell
-   Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
-   ```
+     ```bash
+     sha256sum \
+       orca-agent-island-helper-win32-x64.exe \
+       orca-agent-island-helper-darwin-arm64 \
+       orca-agent-island-helper-darwin-x64 \
+       > SHA256SUMS.txt
+     ```
 
-   macOS：
+     文件内容应为三行 `<64位小写hex>  <资产名>`，顺序与上面一致；
+   - 使用 `gh release create "$TAG" ... --draft --title "Agent Island ${TAG}" --generate-notes` 创建 **draft** Release 并上传 3 个二进制与 `SHA256SUMS.txt`；若同名 Release 已存在（例如重跑工作流）则改为 `gh release upload "$TAG" ... --clobber`。
+3. **不会自动公开发布**：workflow 只创建/更新 draft；Owner 需在 GitHub Release 页面检查资产完整性与校验和后再手动点击 Publish。
+
+Release 产物（预期形态）：
+
+```text
+orca-agent-island-helper-win32-x64.exe    Windows x64 可执行文件（本地 v0.1.0 release 构建实测 562,176 字节 ≈ 0.536 MiB）
+orca-agent-island-helper-darwin-arm64     macOS Apple Silicon（CI 构建 + ad-hoc 签名）
+orca-agent-island-helper-darwin-x64       macOS Intel（CI 交叉构建 + ad-hoc 签名）
+SHA256SUMS.txt                             上述三个文件的 SHA-256（三行，固定顺序）
+```
+
+Owner 发布操作步骤：
+
+1. 确认待发布提交已合入 `main` 且 `ci.yml` 全绿，版本号在 `package.json`、`orca-plugin.json`、`helper/Cargo.toml` 中一致（v0.1.0）。
+2. 打 tag 并推送：
 
    ```bash
-   shasum -a 256 orca-agent-island-helper-darwin-arm64 orca-agent-island-helper-darwin-x64
+   git tag v0.1.0
+   git push origin v0.1.0
    ```
 
-3. 打 tag `v<version>` 并创建 GitHub Release，上传上述 3 个二进制与 `SHA256SUMS.txt`（资产名必须与第 1 节完全一致）。
-4. 回到插件仓库，按第 4 节回填 SHA-256。
-5. 重新构建 `dist/` 并提交（见第 5 节）。
+3. 等待 Actions 中 `Release` 工作流完成（3 个 build 任务 + 1 个 release 任务均为绿色）。
+4. 打开 GitHub Releases 中的 draft `v0.1.0`，确认包含 3 个二进制与 `SHA256SUMS.txt`；下载 `SHA256SUMS.txt`，可本地复核（Windows PowerShell `Get-FileHash <file> -Algorithm SHA256`；macOS `shasum -a 256 <file>`）。
+5. 按第 4 节回填 SHA-256 并提交 `dist/`；待包含回填提交后（或同时）在 GitHub 上手动 Publish draft Release。
+6. 用安装后的插件点击「下载并启用桌面悬浮岛」做端到端验证（或按第 7 节用本地 `helperBinaryPath` 先验证）。
 
-> 资产签名/公证（Windows 代码签名、macOS Developer ID + notarization）尚未配置时，用户首次启动会看到系统安全提示，见第 6 节。
+> 如后续配置 Windows 代码签名证书与 Apple Developer ID + notarization，可在此 workflow 中增加签名步骤；当前未配置时用户首次启动会看到系统安全提示，见第 6 节。
 
 ## 4. SHA-256 回填位置
 
@@ -98,25 +123,28 @@ export const HELPER_SHA256: ChecksumManifest = {
 
 步骤：
 
-1. 用上面生成的 `SHA256SUMS.txt` 里的值替换 `0.1.0` 下三个平台的空字符串；
+1. 从 draft Release 的 `SHA256SUMS.txt`（或对下载后的资产本地重算）取得三个 64 位小写十六进制值，按资产名填入 `HELPER_SHA256['0.1.0']` 对应平台；删除 `TODO(release)` 注释；
 2. 确认是 **64 位小写十六进制**（`/^[0-9a-f]{64}$/`）；大写或长度不对会被 `normalizeDigest()` 判为不可用（等同占位，仍会拒绝下载）；
-3. 若发布新版本 Helper，同时在 `HELPER_VERSION` 中更新版本号，并在 `HELPER_SHA256` 中新增对应版本条目（旧版本条目可保留）；
-4. 搜索 `TODO(release)` 确认没有遗漏：
+3. 更新 `test/helper-manifest.test.ts`：目前测试断言默认清单三项为空占位、占位会被拒绝；回填后改为断言三项均为合法 64 位十六进制且与 `SHA256SUMS.txt` 一致（同时保留“非法/占位摘要被拒绝”的独立用例）；
+4. 若发布新版本 Helper，同时在 `HELPER_VERSION` 中更新版本号，并在 `HELPER_SHA256` 中新增对应版本条目（旧版本条目可保留）；
+5. 搜索 `TODO(release)` 确认没有遗漏：
 
    ```bash
-   grep -rn "TODO(release)" src/
+   grep -rn "TODO(release)" src/ test/
    ```
 
-5. 运行校验与测试：
+6. 运行本地校验与测试并重新构建：
 
    ```bash
    npm run typecheck
-   npm run test
+   npx vitest run
    npm run build
+   git diff --stat -- dist/        # 应显示 dist/main.mjs 已更新（内嵌摘要变化）
    orca plugin validate .
+   node scripts/validate-plugin.mjs
    ```
 
-`test/helper-manifest.test.ts` 会断言当前默认清单仍为占位（空/非 64 hex 必须被拒绝）。回填之后请同步更新该断言（改为断言三个条目均为合法 64 位十六进制且与 `SHA256SUMS.txt` 一致），避免测试与发布状态冲突。
+7. 提交更新后的 `src/helper-manifest.ts`、`test/helper-manifest.test.ts`、`dist/`（以及 `package-lock.json` 如有版本变化），推送后再发布 draft Release。
 
 ## 5. 构建产物与提交
 
@@ -124,11 +152,12 @@ export const HELPER_SHA256: ChecksumManifest = {
   - `dist/main.mjs`（Worker，esbuild 打包，非混淆、非压缩）
   - `dist/panel.html`（控制面板，单文件内联 CSS/JS，零外链）
 - `dist/` **必须提交**（`.gitignore` 不忽略 `dist/`），因为 Orca 从仓库/市场安装时直接加载 `dist/main.mjs` 与 `dist/panel.html`。
-- 提交前检查行尾：`git ls-files --eol` 应全部为 LF（`.gitattributes` 已强制）。
+- `helper/Cargo.lock` 必须提交；`helper/target/` 已被 `.gitignore` 忽略，任何构建产物（`.exe`、无扩展名 macOS 二进制等）都**不得**提交进仓库。CI 的 plugin 任务会检查并拒绝 `target/` 或 Helper 二进制入库。
+- 提交前检查行尾：`git ls-files --eol` 应全部为 LF（`.gitattributes` 已强制；CI 同样检查）。
 
 ## 6. 未签名二进制的用户指引
 
-v0.1 的 Helper 可能尚未签名/公证。Worker 会识别以下失败并在控制台展示**三步放行指引**（`src/helper-errors.ts` 的 `unsignedGuidance`）：
+v0.1 的 Helper 可能尚未做 Windows 代码签名 / Apple 公证（macOS 仅 ad-hoc 签名）。Worker 会识别以下失败并在控制台展示**三步放行指引**（`src/helper-errors.ts` 的 `unsignedGuidance`）：
 
 - **macOS Gatekeeper**（`macos_gatekeeper_killed`）：进程被 `SIGKILL`（stderr 常见 `zsh: killed ...` / `killed: 9`，或退出码 137 / signal 9）。控制台展示的三步指引：
   1. 打开「系统设置」→「隐私与安全性」，在「安全性」底部找到被阻止的 `orca-agent-island-helper`，点击「仍要打开」；
@@ -143,8 +172,24 @@ v0.1 的 Helper 可能尚未签名/公证。Worker 会识别以下失败并在�
 
 ## 7. 本地开发不发布 Helper
 
-在 Helper 尚未 Release 时，可以直接指向本地构建产物验证端到端：
+在 Helper 尚未 Release（或需要调试）时，可以直接指向本地构建产物验证端到端：
+
+```bash
+# 1. 构建（不提交 target/）
+cd helper && cargo build --release --locked && cd ..
+
+# 2. 无窗口协议冒烟（断言 ready/config/snapshot/畸形行处理/退出码/无残留进程）
+node scripts/helper-smoke.mjs
+
+# 3. 预览悬浮岛外观（默认隐藏；PREVIEW=1 以空闲态显示）
+AGENT_ISLAND_PREVIEW=1 helper/target/release/orca-agent-island-helper.exe
+
+# 4. 或接入真实 Orca：在插件设置 helperBinaryPath 填入本地 Helper 绝对路径
+#    Windows: <repo>\helper\target\release\orca-agent-island-helper.exe
+#    macOS:   <repo>/helper/target/release/orca-agent-island-helper
+```
 
 1. 在设置中把 `helperBinaryPath` 设为本地路径（例如 `helper/target/release/orca-agent-island-helper.exe`），或在控制台「自定义 Helper 路径」输入并保存；
 2. 插件会跳过下载与内嵌哈希校验，直接以子进程方式启动该文件并走 `docs/protocol.md` 的 NDJSON 协议；
-3. 本地 Helper 必须实现 `ready` 消息，否则约 10 秒后会被判定 `ready_timeout` 并终止。
+3. 本地 Helper 必须实现 `ready` 消息，否则约 10 秒后会被判定 `ready_timeout` 并终止；
+4. 验证结束后在 Orca 中卸载开发版插件（`orca plugin dev unload .`），确认没有残留的 `orca-agent-island-helper` 进程。

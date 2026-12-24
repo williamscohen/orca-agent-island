@@ -1,6 +1,6 @@
 # Agent Island Worker ⇄ Helper 协议（v1）
 
-本文档是 **TypeScript Worker**（`src/protocol.ts`）与 **原生 Helper**（Phase 2，Rust）之间 NDJSON 协议的字段级契约。Worker 侧实现与校验逻辑以 `src/protocol.ts` 为准，`test/protocol.test.ts` 覆盖了解码容错、编码与边界情况。
+本文档是 **TypeScript Worker**（`src/protocol.ts`）与 **原生 Helper**（Rust，`helper/src/protocol.rs`）之间 NDJSON 协议的字段级契约。Worker 侧实现与校验逻辑以 `src/protocol.ts` 为准，`test/protocol.test.ts` 覆盖了解码容错、编码与边界情况；Rust 侧逐字段镜像同一套校验，`helper/src/protocol.rs` 的 11 个单测与 `scripts/helper-smoke.mjs` 真实进程冒烟覆盖同等边界。
 
 ## 1. 传输方式
 
@@ -10,6 +10,8 @@
 - Helper 的 `stderr` 只保留给自身诊断文本，**不解析为协议消息**；Worker 仅截取末尾若干字节用于启动失败分类（如 macOS Gatekeeper 的 `killed: 9`、Windows SmartScreen / Defender 文案）。
 - **不监听、不连接任何 TCP/UDP 端口**，`protocolVersion = 1`。
 - Helper 应在父进程退出、`stdin` 到达 EOF 时自行退出（Worker 若 2 秒内未看到退出会升级为 `SIGTERM`/`SIGKILL`）；Worker 主动停止时会先发送 `shutdown` 并关闭 `stdin`。
+- Helper 的 **第一条 `stdout` 行必须是 `ready`**（即使 WebView 初始化失败，也会先发 `ready`，再发 `error`）；`stdout` 只输出单行紧凑 JSON，诊断日志只写 `stderr`（有界）。
+- Helper 启动时窗口默认隐藏；在收到 `config { visible: true }` 且按 `visibility` 判定满足显示条件之前不会显示。
 
 ## 2. 行格式与解码规则
 
@@ -150,7 +152,7 @@
 | `monitorBot` | boolean | 是否启用 Bot 监控（仅展示用提示） |
 | `locale` | `'zh-CN'` | v0.1 固定中文 |
 
-> 可见性判定：Worker 把 `visible`、`visibility` 与最新 `orca_visibility_changed` 结合后决定是否真正显示；Helper 可按收到的 `config` 与最近一次可见性事件自行判断当前是否应显示（`when-minimized` 且 Orca 不可见；`when-unfocused` 且 Orca 失焦；`always` 始终显示；`visible: false` 一律隐藏）。
+> 可见性判定：Worker 把 `visible`、`visibility` 与最新 `orca_visibility_changed` 结合后决定是否真正显示；Helper 也按收到的 `config` 与最近一次采集到的 Orca 窗口状态自行判定当前是否应显示（`when-minimized` 且 Orca 不可见；`when-unfocused` 且 Orca 失焦；`always` 始终显示；`visible: false` 一律隐藏）。在 Helper 尚未获得 Orca 状态前一律隐藏。找不到 Orca 窗口或进程时，Helper 上报 `orcaVisible: false`、`orcaFocused: false`。`config.revision` 与 `snapshot.seq` 分别单调：小于等于已见值的消息被忽略并丢弃，不触发 UI 更新。
 
 ### `theme`
 
@@ -233,9 +235,9 @@ Worker 动作：`orca window focus main --json` → host `terminal.focus`（失�
 | `orcaVisible` | 是 | Orca 主窗口当前是否可见（未最小化） |
 | `orcaFocused` | 是 | Orca 主窗口当前是否有焦点 |
 | `islandVisible` | 否 | Helper 当前是否实际显示（仅供日志/诊断） |
-| `reason` | 否 | 触发原因（如 `minimize`、`restore`、`focus`、`blur`） |
+| `reason` | 否 | 触发原因：`minimize`、`restore`、`focus`、`blur` 或 `poll`（无法区分事件时的兜底轮询/首次采集） |
 
-Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频），以及从“非前台”回到“可见且有焦点”时清除全部完工未读。
+Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频），以及从“非前台”回到“可见且有焦点”时清除全部完工未读。Helper 只在 `(orcaVisible, orcaFocused)` 相对上一次发生变化（或首次获得状态）时上报；隐藏/恢复导致悬浮岛收起时发送对应原因。
 
 ### `ready`
 
@@ -245,11 +247,11 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
   "protocol": 1,
   "helperVersion": "0.1.0",
   "platform": "win32-x64",
-  "capabilities": ["dock", "hover"]
+  "capabilities": ["dock", "focus", "dismiss", "visibility", "webview"]
 }
 ```
 
-必须作为 Helper 启动后的第一条消息发送。`protocol` 必须等于 `1`；`platform` 必须是 `win32-x64` / `darwin-arm64` / `darwin-x64` 之一；`capabilities` 可选（字符串数组，忽略未知值）。Worker 在 `ready` 到达或进程退出/超时之前不会认为 Helper 已运行；`ready` 后 Worker 会立即补发当前 `config`、`theme` 与最近一次 `snapshot`。
+必须作为 Helper 启动后的第一条消息发送。`protocol` 必须等于 `1`；`platform` 必须是 `win32-x64` / `darwin-arm64` / `darwin-x64` 之一；`capabilities` 可选（字符串数组，忽略未知值）。Rust Helper v0.1 上报的 `capabilities` 为 `["dock", "focus", "dismiss", "visibility", "webview"]`。Worker 在 `ready` 到达或进程退出/超时之前不会认为 Helper 已运行；`ready` 后 Worker 会立即补发当前 `config`、`theme` 与最近一次 `snapshot`。
 
 ### `error`
 
@@ -271,8 +273,10 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 - **单行上限**：两侧都应按 256 KiB 处理；Worker 发送端本身不会生成超限行（编码时若超限会抛 `ProtocolError`，由调用方降级）。
 - **无端口**：协议仅存在于父子进程的管道上；Helper 不得自行打开监听端口，Worker 也不连接任何网络服务（唯一的网络访问是用户显式点击“下载并启用桌面悬浮岛”时从 GitHub Releases 下载 Helper）。
 - **零遥测**：协议消息只包含本机 Agent/Bot 状态，不携带机器标识、账号、路径之外的身份信息，也不向任何远端发送。
+- **Helper 输出字段**：`HelperMessage` 序列化为紧凑单行 JSON + `\n`；可选字段缺失时不输出（不输出 `null`）；Java/JSON 数值仅接受非负整数，`text` 等可选字符串若提供必须非空且满足长度上限（按 UTF-16 码元计数，与 JS `String.length` 一致）。`snapshot` 最多 200 条；`config.locale` v0.1 只接受 `zh-CN`；`config.dockEdge` 只接受 `left` / `right` / `top`。
+- **WebView IPC（Helper 内部，不属于 Worker⇄Helper 协议）**：Helper 页面通过 `window.ipc.postMessage` 发送 JSON 命令 `ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；命令只影响本机窗口与 Helper→Worker 消息，不接受任意脚本或 URL。
 
 ## 7. 测试与参考实现
 
 - Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验）。
-- Phase 2 Rust Helper 应逐字段对齐本文档；实现完成后可复用 `src/protocol.ts` 的边界用例做互通测试。
+- Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，11 个单测）、`helper/src/state.rs`（revision/seq 单调、可见性状态机）、`helper/src/layout.rs`（布局与边缘吸附）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。

@@ -61,8 +61,8 @@ Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: [
 
 1. **构建矩阵**（与 `ci.yml` 的 helper-build 相同）：
    - `windows-latest`：`cargo build --release --locked --manifest-path helper/Cargo.toml --target x86_64-pc-windows-msvc` → `orca-agent-island-helper-win32-x64.exe`
-   - `macos-15`：`--target aarch64-apple-darwin` → `orca-agent-island-helper-darwin-arm64`
-   - `macos-15`：`--target x86_64-apple-darwin` → `orca-agent-island-helper-darwin-x64`
+   - `macos-15-intel`：`--target aarch64-apple-darwin` → `orca-agent-island-helper-darwin-arm64`
+   - `macos-15-intel`：`--target x86_64-apple-darwin` → `orca-agent-island-helper-darwin-x64`
    - macOS 二进制构建后执行 ad-hoc 签名：`codesign --force --sign - <binary>` 并 `codesign --verify --verbose=2 <binary>`（**不是** Developer ID 签名，也未公证）；
    - 每个任务把产物复制为 `dist-assets/<asset>` 并用 `actions/upload-artifact@v4` 上传。
 2. **draft Release 任务**（`ubuntu-latest`）：

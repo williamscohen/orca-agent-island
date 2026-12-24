@@ -74,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     defaults:
       run:
         working-directory: helper
@@ -110,11 +110,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             asset: orca-agent-island-helper-win32-x64.exe
             binary: helper/target/x86_64-pc-windows-msvc/release/orca-agent-island-helper.exe
-          - os: macos-15
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             asset: orca-agent-island-helper-darwin-arm64
             binary: helper/target/aarch64-apple-darwin/release/orca-agent-island-helper
-          - os: macos-15
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             asset: orca-agent-island-helper-darwin-x64
             binary: helper/target/x86_64-apple-darwin/release/orca-agent-island-helper

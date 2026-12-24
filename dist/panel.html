@@ -563,6 +563,22 @@ select {
   line-height: 1;
 }
 
+.item-avatar-brand {
+  color: var(--ai-primary);
+  background: var(--ai-muted-f);
+}
+
+.item-avatar-svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+}
+
+#panel-skeleton,
+#panel-skeleton [id^='slot-'] {
+  display: contents;
+}
+
 .item-dot {
   width: 8px;
   height: 8px;
@@ -1328,6 +1344,14 @@ select {
         return "neutral";
     }
   }
+  function parseScaleInputValue(raw, fallback = DEFAULT_ISLAND_SCALE) {
+    const trimmed = raw.trim();
+    if (!trimmed) return fallback;
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric)) return fallback;
+    const pct = Math.max(60, Math.min(130, Math.round(numeric)));
+    return Math.round(pct) / 100;
+  }
   var VISIBILITY_LABELS = {
     "when-minimized": "仅 Orca 最小化时",
     "when-unfocused": "Orca 失去焦点时",
@@ -1336,7 +1360,8 @@ select {
   var DOCK_LABELS = {
     left: "左侧",
     right: "右侧",
-    top: "顶部"
+    top: "顶部",
+    bottom: "底部"
   };
   function platformLabel(platform) {
     switch (platform) {
@@ -1373,7 +1398,7 @@ select {
   function botHint(bot, now) {
     if (!bot.enabled) return "已关闭：不会轮询 orca bot 列表。";
     if (bot.lastError) {
-      const relative = bot.lastPolledAt ? `（上次成功 ${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}）` : "";
+      const relative = bot.lastPolledAt ? `（上次成功 <span data-relative-ts="${escapeHtml(bot.lastPolledAt)}">${escapeHtml(formatRelativeTime(bot.lastPolledAt, now))}</span>）` : "";
       return `轮询异常：${escapeHtml(bot.lastError)}${relative}`;
     }
     const parts = [];
@@ -1399,6 +1424,35 @@ select {
 
   // src/panel/render.ts
   var EMPTY_PENDING = /* @__PURE__ */ new Set();
+  var AGENT_BRAND_PATHS = {
+    claude: '<path fill="currentColor" d="M12 2l1.8 6.4L20 6l-4.4 4.3L22 12l-6.4 1.8L20 18l-6.2-2.2L12 22l-1.8-6.2L4 18l4.4-4.2L2 12l6.4-1.7L4 6l6.2 2.4z"/>',
+    codex: '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/>',
+    antigravity: '<path fill="currentColor" d="M12 3l9 16H3z"/><circle fill="currentColor" cx="12" cy="14" r="2.3"/>',
+    gemini: '<path fill="currentColor" d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10z"/>',
+    deepseek: '<path fill="currentColor" d="M3 14c3-5 7-7 11-6 2-3 5-4 7-4-1 2-1 4-2 5 2 1 3 3 2 6-2 3-6 5-10 4-4-1-7-2-8-5z"/>',
+    cursor: '<path fill="currentColor" d="M5 3l14 8-6 2-3 6z"/>',
+    opencode: '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 5l-2 14"/>'
+  };
+  var AGENT_BRAND_KEYS = ["antigravity", "opencode", "deepseek", "gemini", "claude", "cursor", "codex"];
+  function renderAgentBrandSvg(agent, bgStyle) {
+    const normalized = agent.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!normalized) return null;
+    let key = null;
+    if (normalized === "dsh") {
+      key = "deepseek";
+    } else {
+      for (const candidate of AGENT_BRAND_KEYS) {
+        if (normalized.includes(candidate)) {
+          key = candidate;
+          break;
+        }
+      }
+    }
+    if (!key) return null;
+    const paths = AGENT_BRAND_PATHS[key];
+    if (!paths) return null;
+    return `<span class="item-avatar item-avatar-brand" aria-hidden="true"${bgStyle}><svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
+  }
   var ICON_PATHS = {
     island: '<path d="M12 3l8 4.5-8 4.5-8-4.5L12 3z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.9-3.9"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3.9"/><path d="M20 20v-4h-4"/>',
@@ -1447,10 +1501,14 @@ select {
     const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : "";
     const bgStyle = bg ? ` style="background-color:${bg}"` : "";
     if (isSafePanelAvatarUri(uri)) {
-      return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" loading="lazy"></span>`;
+      return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
     }
     if (isAvatarEmoji(item.avatarEmoji)) {
       return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`;
+    }
+    if (item.agent) {
+      const brand = renderAgentBrandSvg(item.agent, bgStyle);
+      if (brand) return brand;
     }
     const label = item.botName || item.agent || item.title || "?";
     return `<span class="item-avatar item-avatar-initial" aria-hidden="true"${bgStyle}>${escapeHtml(initialOf(label))}</span>`;
@@ -1466,6 +1524,8 @@ select {
         return "悬浮岛吸附在屏幕右边缘。";
       case "top":
         return "悬浮岛吸附在屏幕顶部居中位置。";
+      case "bottom":
+        return "悬浮岛吸附在屏幕底部居中位置。";
     }
   }
   function renderTopbar(state, pending2 = EMPTY_PENDING) {
@@ -1666,7 +1726,7 @@ select {
       </div>
       <div class="setting-control setting-control-range">
         <div class="range-row">
-          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="5" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="悬浮岛大小">
+          <input class="range" id="setting-islandScale" type="range" min="60" max="130" step="1" value="${escapeHtml(scalePct)}" data-setting="islandScale" aria-label="悬浮岛大小">
           <span class="range-value" id="setting-islandScale-value">${escapeHtml(scalePct)}%</span>
           ${scaleIsDefault ? "" : `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-scale">重置</button>`}
         </div>
@@ -1759,26 +1819,85 @@ select {
     <div class="hint-box"><strong>降级模式说明：</strong>Helper 负责绘制桌面悬浮窗；它未运行时 Agent Island 仍通过状态栏计数、本控制台与系统通知工作。点击列表条目可跳转到对应的终端、工作区或 Bot 会话。</div>
   </section>`;
   }
-  function renderView(state, context = {}) {
+  var PANEL_SLOT_IDS = [
+    "slot-topbar",
+    "slot-notice",
+    "slot-banner",
+    "slot-kpis",
+    "slot-items",
+    "slot-settings",
+    "slot-helper",
+    "slot-footer"
+  ];
+  var PANEL_FOOTER_HTML = '<div class="footer-note">Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。</div>';
+  function renderPanelSkeleton() {
+    return `<div id="panel-skeleton">
+    <div id="slot-topbar"></div>
+    <div id="slot-notice"></div>
+    <div id="slot-banner"></div>
+    <div class="layout">
+      <div class="col">
+        <div id="slot-kpis"></div>
+        <div id="slot-items"></div>
+      </div>
+      <div class="col">
+        <div id="slot-settings"></div>
+        <div id="slot-helper"></div>
+      </div>
+    </div>
+    <div id="slot-footer"></div>
+  </div>`;
+  }
+  function renderFooter() {
+    return PANEL_FOOTER_HTML;
+  }
+  function renderPanelSections(state, context = {}) {
     const pending2 = context.pending ?? EMPTY_PENDING;
     const notice2 = context.notice ?? null;
     const pathDraft2 = context.pathDraft ?? null;
     const pathDirty2 = context.pathDirty === true;
     const now = typeof context.now === "number" && Number.isFinite(context.now) ? context.now : Date.now();
-    return `${renderTopbar(state, pending2)}
-  ${renderNotice(notice2)}
-  ${state.degraded ? renderBanner() : ""}
-  <div class="layout">
-    <div class="col">
-      ${renderKpis(state)}
-      ${renderItems(state, pending2)}
-    </div>
-    <div class="col">
-      ${renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now })}
-      ${renderHelper(state, { pending: pending2, pathDraft: pathDraft2, pathDirty: pathDirty2 })}
-    </div>
-  </div>
-  <div class="footer-note">Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。</div>`;
+    return {
+      "slot-topbar": renderTopbar(state, pending2),
+      "slot-notice": renderNotice(notice2),
+      "slot-banner": state.degraded ? renderBanner() : "",
+      "slot-kpis": renderKpis(state),
+      "slot-items": renderItems(state, pending2),
+      "slot-settings": renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now }),
+      "slot-helper": renderHelper(state, { pending: pending2, pathDraft: pathDraft2, pathDirty: pathDirty2 }),
+      "slot-footer": renderFooter()
+    };
+  }
+  function normalizePanelSectionHtml(slot, html) {
+    if (slot === "slot-items") {
+      return html.replace(
+        /(<span data-elapsed-id="[^"]*">)[^<]*(<\/span>)/g,
+        "$1·$2"
+      );
+    }
+    if (slot === "slot-settings") {
+      return html.replace(
+        /(<span data-relative-ts="[^"]*">)[^<]*(<\/span>)/g,
+        "$1·$2"
+      );
+    }
+    return html;
+  }
+  function panelSectionSignature(slot, html) {
+    return normalizePanelSectionHtml(slot, html);
+  }
+  function planPanelSlotUpdates(previous, sections, options = {}) {
+    const signatures = { ...previous };
+    const updates = [];
+    for (const slot of PANEL_SLOT_IDS) {
+      if (slot === "slot-settings" && options.skipSettings === true) continue;
+      const html = sections[slot];
+      const signature = panelSectionSignature(slot, html);
+      if (previous[slot] === signature) continue;
+      signatures[slot] = signature;
+      updates.push({ slot, html });
+    }
+    return { signatures, updates };
   }
   function renderLoading(loading2, connectError2) {
     if (connectError2) {
@@ -1819,6 +1938,8 @@ select {
   var scaleLiveTimer = null;
   var scaleLiveValue = null;
   var scaleRequestSeq = 0;
+  var skeletonMounted = false;
+  var sectionSignatures = {};
   function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
@@ -1899,9 +2020,14 @@ select {
     } catch {
     }
   }
+  function resetPanelSkeleton() {
+    skeletonMounted = false;
+    for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot];
+  }
   function render() {
     if (!root) return;
     if (!frame) {
+      resetPanelSkeleton();
       root.innerHTML = renderFatalNoOrca();
       return;
     }
@@ -1909,11 +2035,34 @@ select {
     const activeId = active && active.id ? active.id : null;
     const selection = active instanceof HTMLInputElement && active.type === "text" ? [active.selectionStart, active.selectionEnd] : null;
     if (!current) {
+      resetPanelSkeleton();
       root.innerHTML = renderLoading(loading, connectError);
       restoreFocus(activeId, selection);
       return;
     }
-    root.innerHTML = renderView(current, { pending, notice, pathDraft, pathDirty, now: Date.now() });
+    if (!skeletonMounted || !document.getElementById("slot-topbar")) {
+      root.innerHTML = renderPanelSkeleton();
+      skeletonMounted = true;
+      for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot];
+    }
+    const sections = renderPanelSections(current, {
+      pending,
+      notice,
+      pathDraft,
+      pathDirty,
+      now: Date.now()
+    });
+    const plan = planPanelSlotUpdates(sectionSignatures, sections, {
+      skipSettings: sliderDragging
+    });
+    for (const slot of PANEL_SLOT_IDS) {
+      if (plan.signatures[slot] !== void 0) sectionSignatures[slot] = plan.signatures[slot];
+    }
+    for (const update of plan.updates) {
+      const container = document.getElementById(update.slot);
+      if (container) container.innerHTML = update.html;
+    }
+    tick();
     restoreFocus(activeId, selection);
   }
   async function connect() {
@@ -1963,14 +2112,6 @@ select {
       const result = await frame.plugin.request("island.settings.update", patch);
       handleActionResult(result, okText, "保存设置失败。");
     });
-  }
-  function parseScaleInputValue(raw) {
-    const numeric = Number(raw);
-    if (!Number.isFinite(numeric)) {
-      return current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE;
-    }
-    const pct = Math.max(60, Math.min(130, Math.round(numeric)));
-    return Math.round(pct) / 100;
   }
   function clearScaleLiveTimer() {
     if (scaleLiveTimer !== null) {
@@ -2251,7 +2392,7 @@ select {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.id === "setting-islandScale") {
       sliderDragging = true;
-      scaleDraft = parseScaleInputValue(target.value);
+      scaleDraft = parseScaleInputValue(target.value, current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE);
     }
   }
   function onPointerUp() {
@@ -2262,7 +2403,7 @@ select {
     const target = event.target;
     if (target instanceof HTMLInputElement && target.id === "setting-islandScale") {
       sliderDragging = true;
-      const scale = parseScaleInputValue(target.value);
+      const scale = parseScaleInputValue(target.value, current?.settings.islandScale ?? DEFAULT_ISLAND_SCALE);
       scaleDraft = scale;
       updateScaleReadout(scale);
       scheduleScaleLiveUpdate(scale);
@@ -2318,7 +2459,6 @@ select {
           if (scaleDraft !== null && current) {
             current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } };
           }
-          return;
         }
         render();
       });

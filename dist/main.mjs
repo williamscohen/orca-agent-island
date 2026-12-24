@@ -48,7 +48,7 @@ var VISIBILITY_MODES = [
   "when-unfocused",
   "always"
 ];
-var DOCK_EDGES = ["left", "right", "top"];
+var DOCK_EDGES = ["left", "right", "top", "bottom"];
 var HELPER_PLATFORMS = [
   "win32-x64",
   "darwin-arm64",
@@ -908,6 +908,7 @@ var AgentTracker = class {
         taskTitle: taskTitle || void 0,
         ...subtitle ? { subtitle } : {},
         ...workspace?.id ? { workspaceId: workspace.id } : {},
+        ...workspace?.path ? { workspacePath: workspace.path } : {},
         ...workspaceName ? { workspaceName } : {},
         ...agent.agent ? { agent: agent.agent } : {},
         ...agent.terminalId ? { terminalId: agent.terminalId } : {},
@@ -1060,7 +1061,7 @@ var AgentTracker = class {
         startedAt: payload.mainAgent?.stateStartedAt && payload.mainAgent.stateStartedAt > 0 ? payload.mainAgent.stateStartedAt : receivedAt,
         updatedAt: receivedAt,
         ...workspaceName ? { workspaceName, subtitle: workspaceName } : {},
-        ...wsId ? { workspaceId: wsId } : {},
+        ...wsId ? { workspaceId: wsId, ...workspace?.path ? { workspacePath: workspace.path } : {} } : {},
         ...payload.terminalId ? { terminalId: payload.terminalId } : {},
         ...payload.sessionId ? { sessionId: payload.sessionId } : {},
         ...payload.title ? { terminalTitle: payload.title } : {},
@@ -1077,6 +1078,7 @@ var AgentTracker = class {
         entry.workspaceName = workspace.name;
         if (!entry.subtitle) entry.subtitle = workspace.name;
       }
+      if (workspace?.path) entry.workspacePath = workspace.path;
       if (payload.terminalId) {
         entry.terminalId = payload.terminalId;
         if (!entry.target) entry.target = this.targetFor(entry.workspaceId, payload.terminalId);
@@ -1102,8 +1104,12 @@ var AgentTracker = class {
       isNew
     );
     this.paneAliases.set(payload.paneKey, entry.id);
-    if (payload.terminalId && !entry.target) {
-      entry.target = this.targetFor(entry.workspaceId, payload.terminalId, entry.sessionId);
+    if (!entry.target) {
+      if (entry.terminalId) {
+        entry.target = this.targetFor(entry.workspaceId, entry.terminalId, entry.sessionId);
+      } else if (entry.workspaceId) {
+        entry.target = { type: "workspace", workspaceId: entry.workspaceId };
+      }
     }
     const transition = {
       entry: this.view(entry),
@@ -1242,6 +1248,15 @@ var AgentTracker = class {
   }
   getWorkspaces() {
     return [...this.workspaces.values()];
+  }
+  /** Internal-only lookup for worker-side Bot avatar matching. The path is
+   *  never included in views, snapshots, logs or helper payloads. */
+  getEntryWorkspacePath(id) {
+    return this.entries.get(id)?.workspacePath;
+  }
+  /** Internal-only pane key lookup used by worker-side Bot chat target fill. */
+  getEntryPaneKey(id) {
+    return this.entries.get(id)?.paneKey;
   }
   getFocusedWorkspaceId() {
     return this.focusedWorkspaceId;
@@ -1829,17 +1844,19 @@ var BotAvatarStore = class {
   botsRoot;
   log;
   cache = /* @__PURE__ */ new Map();
-  lastSnapshot = {
-    byId: /* @__PURE__ */ new Map(),
-    byName: /* @__PURE__ */ new Map(),
-    dataUris: {}
-  };
+  lastSnapshot;
   constructor(options = {}) {
     this.options = options;
     const env = options.env ?? process.env;
     const platform = options.platform ?? process.platform;
     const home = options.homeDir ?? (platform === "win32" ? env.USERPROFILE || env.HOME : env.HOME || env.USERPROFILE) ?? homedir();
     this.botsRoot = options.botsRoot ?? path.join(home, ".orca", "bots");
+    this.lastSnapshot = {
+      byId: /* @__PURE__ */ new Map(),
+      byName: /* @__PURE__ */ new Map(),
+      dataUris: {},
+      botsRoot: this.botsRoot
+    };
     this.log = options.log ?? (() => {
     });
   }
@@ -1987,7 +2004,12 @@ var BotAvatarStore = class {
     try {
       const info = await lstat(this.botsRoot);
       if (!info.isDirectory() || info.isSymbolicLink()) {
-        this.lastSnapshot = { byId: /* @__PURE__ */ new Map(), byName: /* @__PURE__ */ new Map(), dataUris: {} };
+        this.lastSnapshot = {
+          byId: /* @__PURE__ */ new Map(),
+          byName: /* @__PURE__ */ new Map(),
+          dataUris: {},
+          botsRoot: this.botsRoot
+        };
         this.cache.clear();
         return this.lastSnapshot;
       }
@@ -1996,7 +2018,12 @@ var BotAvatarStore = class {
       if (errorCode(error) !== "ENOENT") {
         this.logBrief("无法读取 Bot 头像目录，已忽略");
       }
-      this.lastSnapshot = { byId: /* @__PURE__ */ new Map(), byName: /* @__PURE__ */ new Map(), dataUris: {} };
+      this.lastSnapshot = {
+        byId: /* @__PURE__ */ new Map(),
+        byName: /* @__PURE__ */ new Map(),
+        dataUris: {},
+        botsRoot: this.botsRoot
+      };
       this.cache.clear();
       return this.lastSnapshot;
     }
@@ -2082,7 +2109,7 @@ var BotAvatarStore = class {
       }
     }
     this.cache = nextCache;
-    this.lastSnapshot = { byId, byName, dataUris };
+    this.lastSnapshot = { byId, byName, dataUris, botsRoot: this.botsRoot };
     return this.lastSnapshot;
   }
   /** Returns the last snapshot without touching the filesystem. */
@@ -2090,6 +2117,19 @@ var BotAvatarStore = class {
     return this.lastSnapshot;
   }
 };
+function isWorkspaceInBotFolder(workspacePath, botsRoot, folder) {
+  if (!workspacePath || !botsRoot || !folder) return false;
+  if (folder === "." || folder === ".." || /[\\/]/.test(folder)) return false;
+  let base = path.resolve(botsRoot, folder);
+  let target = path.resolve(workspacePath);
+  if (process.platform === "win32") {
+    base = base.toLowerCase();
+    target = target.toLowerCase();
+  }
+  const rel = path.relative(base, target);
+  if (rel === "") return true;
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
 function applyBotAvatarFields(item, record) {
   if (!record) return item;
   const next = { ...item };
@@ -2455,6 +2495,10 @@ var BotTracker = class {
   avatarFor(bot) {
     if (!this.avatarSnapshot) return void 0;
     return this.avatarSnapshot.byId.get(bot.id) ?? this.avatarSnapshot.byName.get(bot.name);
+  }
+  /** Latest avatar lookup snapshot from the last successful Bot poll, if any. */
+  getAvatarSnapshot() {
+    return this.avatarSnapshot;
   }
   /** Validated raster avatar data URIs from the latest Bot poll (key -> URI). */
   getAvatarDataUris() {
@@ -3998,6 +4042,9 @@ actual   ${actual}` }
       next.set(key, dataUri);
     }
     this.avatars = next;
+    for (const key of [...this.sentAvatars.keys()]) {
+      if (!next.has(key)) this.sentAvatars.delete(key);
+    }
     const proc = this.active;
     if (proc?.ready) this.flushAvatars(proc);
   }
@@ -4325,7 +4372,7 @@ function validateSettingsPatch(input) {
         break;
       case "dockEdge":
         if (!isDockEdge2(value)) {
-          return { ok: false, error: "停靠边缘只能是 left、right 或 top。" };
+          return { ok: false, error: "停靠边缘只能是 left、right、top 或 bottom。" };
         }
         patch.dockEdge = value;
         count++;
@@ -4381,6 +4428,69 @@ var HELPER_ENABLED_STORAGE_KEY = "helperEnabled";
 var THEME_STORAGE_KEY = "islandTheme";
 var POSITION_STORAGE_KEY = "islandPosition";
 var NOTIFY_COOLDOWN_MS = 1200;
+var BOT_CHAT_PANE_PATTERN = /^structured-agent-session-([0-9a-f-]{36}):/i;
+function botChatIdFromPane(item, paneKey) {
+  const candidates = [
+    paneKey,
+    item.terminalId,
+    item.id.startsWith("agent:pane:") ? item.id.slice("agent:pane:".length) : void 0,
+    item.id
+  ];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const match = BOT_CHAT_PANE_PATTERN.exec(candidate);
+    if (match) return match[1];
+  }
+  return null;
+}
+function matchBotRecordForAgentItem(item, workspacePath, snapshot) {
+  if (!snapshot) return void 0;
+  if (workspacePath && snapshot.botsRoot) {
+    const seen = /* @__PURE__ */ new Set();
+    const records = [];
+    for (const record of [...snapshot.byId.values(), ...snapshot.byName.values()]) {
+      const key = `${record.id}\0${record.folder}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      records.push(record);
+    }
+    for (const record of records) {
+      if (isWorkspaceInBotFolder(workspacePath, snapshot.botsRoot, record.folder)) return record;
+    }
+  }
+  if (item.workspaceName) {
+    return snapshot.byName.get(item.workspaceName);
+  }
+  if (item.id.startsWith("agent:pane:")) {
+    return snapshot.byName.get(item.title);
+  }
+  return void 0;
+}
+function panelStateSignature(state) {
+  const items = state.items.map((item) => {
+    const terminal = item.state === "done" || item.state === "failed";
+    if (terminal) return item;
+    const copy = { ...item };
+    delete copy.elapsedMs;
+    return copy;
+  });
+  const avatars = state.avatars ? Object.keys(state.avatars).sort().map((key) => [key, state.avatars?.[key] ?? ""]) : [];
+  return JSON.stringify({
+    settings: state.settings,
+    islandVisible: state.islandVisible,
+    counts: state.counts,
+    items,
+    helper: state.helper,
+    botMonitor: state.botMonitor,
+    degraded: state.degraded,
+    degradedReason: state.degradedReason,
+    protocolVersion: state.protocolVersion,
+    platform: state.platform,
+    helperVersion: state.helperVersion,
+    customPosition: state.customPosition,
+    avatars
+  });
+}
 function describeError4(error) {
   if (error instanceof Error) return error.message;
   if (error && typeof error === "object") {
@@ -4470,6 +4580,9 @@ var AgentIslandRuntime = class {
   cli;
   disposables = [];
   botAvatars;
+  initialAvatarSnapshot = null;
+  suppressDockEdgeClear = null;
+  lastPanelStateSignature = null;
   settings = { ...DEFAULT_SETTINGS };
   customPosition = null;
   islandVisible = true;
@@ -4559,6 +4672,11 @@ var AgentIslandRuntime = class {
     this.activated = true;
     await this.loadSettings();
     await this.loadStorageFlags();
+    try {
+      this.initialAvatarSnapshot = await this.botAvatars.refresh();
+    } catch {
+      this.log("本地 Bot 头像索引初始化失败，已忽略");
+    }
     this.registerCommandHandlers();
     this.registerPanelHandlers();
     this.registerEventHandlers();
@@ -4726,8 +4844,15 @@ var AgentIslandRuntime = class {
     this.helper.setCustomPath(next.helperBinaryPath);
     this.updateBotAdaptive();
     if (!initial && previous.dockEdge !== next.dockEdge) {
-      this.customPosition = null;
-      void this.persistPosition(null);
+      if (this.suppressDockEdgeClear === next.dockEdge) {
+        this.suppressDockEdgeClear = null;
+      } else {
+        this.suppressDockEdgeClear = null;
+        this.customPosition = null;
+        void this.persistPosition(null);
+      }
+    } else if (!initial && this.suppressDockEdgeClear !== null && next.dockEdge === this.suppressDockEdgeClear) {
+      this.suppressDockEdgeClear = null;
     }
     if (!initial && previous.helperBinaryPath !== next.helperBinaryPath) {
       void this.handleCustomPathChanged().catch(
@@ -4796,11 +4921,14 @@ var AgentIslandRuntime = class {
         if (!edgeChanged && !positionChanged) break;
         if (edgeChanged) {
           this.settings = applySettingsPatch(this.settings, { dockEdge: message.edge });
-          void this.writeSetting("dockEdge", message.edge).catch(() => {
-          });
+          this.suppressDockEdgeClear = message.edge;
         }
         this.customPosition = nextPosition;
         void this.persistPosition(nextPosition);
+        if (edgeChanged) {
+          void this.writeSetting("dockEdge", message.edge).catch(() => {
+          });
+        }
         this.pushState("dock-moved");
         break;
       }
@@ -4953,10 +5081,34 @@ var AgentIslandRuntime = class {
   // -------------------------------------------------------------------------
   /** Builds the state view shown in the panel. */
   getState() {
-    const agentItems = this.tracker.getEntries();
+    const avatarSnapshot = this.botTracker.getAvatarSnapshot() ?? this.botAvatars.getSnapshot?.() ?? this.initialAvatarSnapshot;
+    const agentItems = this.tracker.getEntries().map((raw) => {
+      const workspacePath = this.tracker.getEntryWorkspacePath(raw.id);
+      const record = matchBotRecordForAgentItem(raw, workspacePath, avatarSnapshot);
+      if (!record) return raw;
+      let item = applyBotAvatarFields(raw, record);
+      if (!item.botName) item = { ...item, botName: record.name };
+      const target = item.target;
+      if (!target || target.type === "workspace") {
+        const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id));
+        if (chatId) {
+          item = { ...item, target: { type: "bot_chat", bot: record.name, chatId } };
+        }
+      }
+      return item;
+    });
     const botItems = this.botTracker.getEntries();
     const items = sortItems([...agentItems, ...botItems]);
     const counts = countItems(items);
+    const referencedAvatarKeys = new Set(
+      items.map((item) => item.avatarKey).filter((key) => typeof key === "string" && key.length > 0)
+    );
+    const avatarSource = avatarSnapshot?.dataUris ?? this.botTracker.getAvatarDataUris();
+    const avatars = {};
+    for (const key of [...referencedAvatarKeys].sort()) {
+      const uri = avatarSource[key];
+      if (typeof uri === "string" && uri.length > 0) avatars[key] = uri;
+    }
     const helper = this.helper.getStatus();
     const botMonitor = this.botTracker.getStatus();
     const degraded = !helper.running;
@@ -4978,7 +5130,7 @@ var AgentIslandRuntime = class {
       platform: helper.platform,
       helperVersion: helper.version,
       customPosition: this.customPosition ? { ...this.customPosition } : null,
-      avatars: this.botTracker.getAvatarDataUris()
+      avatars
     };
   }
   /** Sends the latest snapshot/config/theme to the helper, updates the status
@@ -5010,10 +5162,14 @@ var AgentIslandRuntime = class {
       void this.updateStatusBar(state).catch(
         (error) => this.log(`statusBar.update 失败：${describeError4(error)}`)
       );
-      try {
-        this.orca.panels.post(PANEL_STATE_EVENT, state);
-      } catch (error) {
-        this.log(`panels.post 失败：${describeError4(error)}`);
+      const panelSignature = panelStateSignature(state);
+      if (panelSignature !== this.lastPanelStateSignature) {
+        this.lastPanelStateSignature = panelSignature;
+        try {
+          this.orca.panels.post(PANEL_STATE_EVENT, state);
+        } catch (error) {
+          this.log(`panels.post 失败：${describeError4(error)}`);
+        }
       }
       this.updateBotAdaptive();
       void reason;
@@ -5420,9 +5576,12 @@ export {
   THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
   activateWith,
+  botChatIdFromPane,
   deactivate,
   activate as default,
+  matchBotRecordForAgentItem,
   normalizeHelperPath,
+  panelStateSignature,
   sanitizeStoredPosition,
   setRuntimeOverrides,
   toSnapshotItem

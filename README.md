@@ -204,7 +204,7 @@ orca plugin dev unload .
 `.github/workflows/ci.yml`（PR 到 `main`、push 到 `main`、手动触发）：
 
 - **Plugin 任务**（`ubuntu-latest`，Node 24）：`npm ci` → `node build.mjs` → `git diff --exit-code -- dist/`（验证 `dist/` 可复现）→ `npx vitest run` → `node --check helper/src/ui/app.js` → `node scripts/validate-plugin.mjs`（官方插件 JSON Schema 离线副本 + 打包/LF/能力/面板零网络扫描）→ LF 行尾检查 → 禁止提交 Helper 二进制 / `target/` 检查。
-- **Helper 测试**（矩阵 `ubuntu-latest / windows-latest / macos-15-arm64`）：`cargo fmt --check`（Linux）与 `cargo test --locked`（三平台均真实编译运行平台代码）。
+- **Helper 测试**（矩阵 `ubuntu-latest / windows-latest / macos-15`）：`cargo fmt --check`（Linux）与 `cargo test --locked`（三平台均真实编译运行平台代码）。
 - **Helper 构建**（矩阵 Windows x64、macOS arm64、macOS x64）：`cargo build --release --locked --target ...`，macOS 二进制执行 ad-hoc `codesign --force --sign -` 并 `codesign --verify`，随后上传资产 artifact。
 
 **如实说明**：CI 中没有官方 `orca` CLI（它随 Orca 桌面端分发，不在 npm 上）。因此 `npm run typecheck`（依赖 `orca plugin types .` 生成的 `.orca/types`）与 `orca plugin validate .` 只在本地执行；CI 用 `scripts/validate-plugin.mjs` 对提交的 schema 副本做离线等价校验，并运行全部 Vitest 测试与构建可复现检查。macOS 二进制在 CI 上真实编译链接，但 macOS 运行时行为在本机（Windows）无法执行，只做了类型检查（`DOCS_RS=1 cargo check --target aarch64-apple-darwin`）。

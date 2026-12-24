@@ -79,6 +79,10 @@ async function buildPanel() {
   const out = result.outputFiles[0]
   if (!out) throw new Error('panel build produced no output')
   let script = out.text.replace(/\r\n/g, '\n')
+  // esbuild conditionally prefixes the IIFE with `"use strict";` depending on
+  // tsconfig resolution (`.orca/types` is generated locally and absent in CI).
+  // Normalize it explicitly so `dist/panel.html` is byte-identical everywhere.
+  script = script.replace(/^(\/\*[\s\S]*?\*\/\n)("use strict";\n)?/, '$1"use strict";\n')
   // Keep the inline script from closing its own <script> element early.
   script = script.replace(/<\/script/gi, '<\\/script')
 

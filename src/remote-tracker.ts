@@ -204,21 +204,24 @@ export interface RemoteProjectedItem {
   updatedAt: number
   /** Agent-level timestamp (never mixed with worktree lastActivityAt). */
   agentTimestamp: number | null
+  /** Completion judgment clock: terminal transition time, aligned with mainAgentDoneAt. */
+  completionTimestamp: number | null
   /** Agent-level state start timestamp, when the host provides it. */
   agentStartedAt: number | null
   target: JumpTarget
 }
 
-function finiteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
+/** Accepts only positive finite timestamps (0/NaN/Infinity count as missing). */
+export function positiveTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 }
 
 /** Max of the Agent's own timestamps only; never includes worktree lastActivityAt. */
 export function remoteAgentTimestamp(agent: OrcaRemoteAgent): number | null {
   const values = [
-    finiteNumber(agent.updatedAt),
-    finiteNumber(agent.mainAgentStateStartedAt),
-    finiteNumber(agent.stateStartedAt)
+    positiveTimestamp(agent.updatedAt),
+    positiveTimestamp(agent.mainAgentStateStartedAt),
+    positiveTimestamp(agent.stateStartedAt)
   ].filter((value): value is number => value !== null)
   return values.length > 0 ? Math.max(...values) : null
 }
@@ -226,10 +229,32 @@ export function remoteAgentTimestamp(agent: OrcaRemoteAgent): number | null {
 /** Agent-level start timestamp from stateStartedAt / mainAgentStateStartedAt. */
 export function remoteAgentStartedAt(agent: OrcaRemoteAgent): number | null {
   const values = [
-    finiteNumber(agent.mainAgentStateStartedAt),
-    finiteNumber(agent.stateStartedAt)
+    positiveTimestamp(agent.mainAgentStateStartedAt),
+    positiveTimestamp(agent.stateStartedAt)
   ].filter((value): value is number => value !== null)
   return values.length > 0 ? Math.max(...values) : null
+}
+
+/**
+ * Completion clock for terminal rows, aligned with Orca's mainAgentDoneAt:
+ *   * folded terminal mainAgent -> mainAgentStateStartedAt (fallback stateStartedAt);
+ *     row-level updatedAt heartbeats from a still-running child are never used.
+ *   * ordinary terminal row -> stateStartedAt, falling back to updatedAt only
+ *     when the row's own state is terminal and stateStartedAt is missing.
+ */
+export function remoteAgentCompletionTimestamp(agent: OrcaRemoteAgent): number | null {
+  const mainState = mapRemoteAgentState(agent.mainAgentState, agent.outcome)
+  if (mainState !== null && isTerminalState(mainState)) {
+    return (
+      positiveTimestamp(agent.mainAgentStateStartedAt) ??
+      positiveTimestamp(agent.stateStartedAt)
+    )
+  }
+  const rowState = mapRemoteAgentState(agent.state, agent.outcome)
+  if (rowState !== null && isTerminalState(rowState)) {
+    return positiveTimestamp(agent.stateStartedAt) ?? positiveTimestamp(agent.updatedAt)
+  }
+  return null
 }
 
 function normalized(value: unknown): string {
@@ -244,7 +269,10 @@ function normalized(value: unknown): string {
 export function mapRemoteAgentState(state: unknown, outcome?: unknown): AgentState | null {
   if (state !== null && typeof state === 'object' && !Array.isArray(state)) {
     const agent = state as { state?: unknown; mainAgentState?: unknown; outcome?: unknown }
-    return mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome)
+    return (
+      mapRemoteAgentState(agent.mainAgentState, agent.outcome) ??
+      mapRemoteAgentState(agent.state, agent.outcome)
+    )
   }
   const value = normalized(state).replace(/-/g, '_')
   const outcomeValue = normalized(outcome).replace(/-/g, '_')
@@ -353,12 +381,15 @@ export function projectRemoteWorktree(
   const items: RemoteProjectedItem[] = []
   agents.forEach((agent, index) => {
     const agentTimestamp = remoteAgentTimestamp(agent)
+    const completionTimestamp = remoteAgentCompletionTimestamp(agent)
     const agentStartedAt = remoteAgentStartedAt(agent)
     const agentRecent =
       agentTimestamp !== null &&
       now - agentTimestamp >= -FUTURE_ACTIVITY_SKEW_MS &&
       now - agentTimestamp <= Math.max(0, recentWindowMs)
-    let state = mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome)
+    let state =
+      mapRemoteAgentState(agent.mainAgentState, agent.outcome) ??
+      mapRemoteAgentState(agent.state, agent.outcome)
     if (
       alert !== null &&
       state !== 'blocked' &&
@@ -393,6 +424,7 @@ export function projectRemoteWorktree(
       // detection only ever compares agentTimestamp.
       updatedAt: agentTimestamp ?? updatedAt,
       agentTimestamp,
+      completionTimestamp,
       agentStartedAt,
       target: {
         type: 'terminal',
@@ -423,6 +455,7 @@ export function projectRemoteWorktree(
       startedAt,
       updatedAt,
       agentTimestamp: null,
+      completionTimestamp: null,
       agentStartedAt: null,
       target: {
         type: 'workspace',
@@ -460,18 +493,19 @@ interface ServerMeta extends RemoteServerDescriptor {
 interface PreviousState {
   state: AgentState
   unread: boolean
-  updatedAt: number
   /** Agent-level timestamp used for terminal-to-terminal completion checks. */
   agentTimestamp: number | null
+  /** Completion judgment clock for terminal rows. */
+  completionTimestamp: number | null
   /** Real start time recorded during the active phase (or Agent state start). */
   startedAt: number | null
   /** Frozen completion time for terminal rows. */
   finishedAt: number | null
+  /** True when finishedAt was synthesized from poll completion time. */
+  finishedAtSynthetic: boolean
   /** Frozen elapsed duration for terminal rows. */
   elapsedMs: number | null
   serverKey: string
-  /** Whether the row was present in the server's previous successful poll. */
-  visible: boolean
 }
 
 interface ServerCandidate {
@@ -479,9 +513,9 @@ interface ServerCandidate {
   terminal: boolean
   unread: boolean
   freshUnread: boolean
-  newCompletion: boolean
   startedAt: number | null
   finishedAt: number | null
+  finishedAtSynthetic: boolean
   elapsedMs: number | null
 }
 
@@ -569,10 +603,11 @@ export class RemoteTracker {
     this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_REMOTE_THROTTLED_INTERVAL_MS
     this.recentWindowMs = options.recentWindowMs ?? DEFAULT_REMOTE_RECENT_WINDOW_MS
     this.maxServers = Math.max(1, Math.trunc(options.maxServers ?? DEFAULT_REMOTE_MAX_SERVERS))
-    this.maxEntriesPerServer = Math.max(
-      1,
-      Math.trunc(options.maxEntriesPerServer ?? DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER)
-    )
+    const rawMaxEntries = options.maxEntriesPerServer
+    this.maxEntriesPerServer =
+      typeof rawMaxEntries === 'number' && Number.isFinite(rawMaxEntries)
+        ? Math.max(1, Math.trunc(rawMaxEntries))
+        : DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER
     this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY))
     this.discoverBotServers = options.discoverBotServers
     this.getRemoteBotCount = options.getRemoteBotCount
@@ -881,11 +916,6 @@ export class RemoteTracker {
     const wasInitialized = this.initializedServers.has(server.selector)
     const previousMap = this.previousStates
     const nextPrevious = new Map(previousMap)
-    for (const [id, state] of previousMap) {
-      if (state.serverKey === server.selector && state.visible) {
-        nextPrevious.set(id, { ...state, visible: false })
-      }
-    }
 
     const candidates: ServerCandidate[] = []
     for (const worktree of worktrees) {
@@ -931,13 +961,13 @@ export class RemoteTracker {
       nextPrevious.set(item.id, {
         state: item.state,
         unread,
-        updatedAt: row.updatedAt,
         agentTimestamp: row.agentTimestamp,
+        completionTimestamp: row.completionTimestamp,
         startedAt: candidate.startedAt,
         finishedAt: candidate.finishedAt,
+        finishedAtSynthetic: candidate.finishedAtSynthetic,
         elapsedMs: candidate.elapsedMs,
-        serverKey: server.selector,
-        visible: true
+        serverKey: server.selector
       })
       nextEntries.push({
         item,
@@ -986,12 +1016,13 @@ export class RemoteTracker {
           freshUnread = true
           newCompletion = true
         } else if (
-          row.agentTimestamp !== null &&
-          previous.agentTimestamp !== null &&
-          row.agentTimestamp > previous.agentTimestamp
+          row.completionTimestamp !== null &&
+          previous.completionTimestamp !== null &&
+          row.completionTimestamp > previous.completionTimestamp
         ) {
-          // A real new completion requires the Agent's own timestamp to move
-          // forward; worktree-level lastActivityAt advances alone never count.
+          // A real new completion requires the terminal transition clock to
+          // move forward; row-level updatedAt heartbeats from a running child
+          // Agent never count.
           newCompletion = true
           unread = true
           freshUnread = !previous.unread
@@ -1007,6 +1038,7 @@ export class RemoteTracker {
 
     let startedAt: number | null
     let finishedAt: number | null = null
+    let finishedAtSynthetic = false
     let elapsedMs: number | null = null
     if (!terminal) {
       const previousActive = previous !== undefined && !isTerminalState(previous.state)
@@ -1015,15 +1047,39 @@ export class RemoteTracker {
       const preserve =
         previous !== undefined && isTerminalState(previous.state) && !newCompletion
       if (preserve) {
-        startedAt = previous.startedAt ?? row.agentStartedAt ?? null
-        finishedAt = previous.finishedAt ?? row.agentTimestamp ?? null
-        elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt)
+        if (previous.finishedAtSynthetic) {
+          // Old-host rows may have a poll-synthesized finishedAt. Once a real
+          // Agent completion timestamp arrives, use it instead of subtracting
+          // a new startedAt from the old synthetic value.
+          if (row.completionTimestamp !== null) {
+            startedAt = previous.startedAt ?? row.agentStartedAt ?? null
+            finishedAt = row.completionTimestamp
+            finishedAtSynthetic = false
+            elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt)
+          } else {
+            startedAt = previous.startedAt
+            finishedAt = previous.finishedAt
+            finishedAtSynthetic = true
+            elapsedMs = previous.elapsedMs
+          }
+        } else {
+          startedAt = previous.startedAt ?? row.agentStartedAt ?? null
+          finishedAt = previous.finishedAt ?? row.completionTimestamp ?? null
+          finishedAtSynthetic = previous.finishedAt === null && row.completionTimestamp === null
+          elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt)
+        }
       } else {
         const previousActive = previous !== undefined && !isTerminalState(previous.state)
         startedAt = previousActive
           ? previous.startedAt ?? row.agentStartedAt ?? null
           : row.agentStartedAt ?? previous?.startedAt ?? null
-        finishedAt = row.agentTimestamp ?? completedAt
+        if (row.completionTimestamp !== null) {
+          finishedAt = row.completionTimestamp
+          finishedAtSynthetic = false
+        } else {
+          finishedAt = completedAt
+          finishedAtSynthetic = true
+        }
         elapsedMs = computeElapsedMs(startedAt, finishedAt)
       }
     }
@@ -1033,9 +1089,9 @@ export class RemoteTracker {
       terminal,
       unread,
       freshUnread,
-      newCompletion,
       startedAt,
       finishedAt,
+      finishedAtSynthetic,
       elapsedMs
     }
   }
@@ -1191,10 +1247,15 @@ export class RemoteTracker {
   }
 }
 
-function computeElapsedMs(startedAt: number | null, finishedAt: number | null): number | null {
+export function computeElapsedMs(
+  startedAt: number | null,
+  finishedAt: number | null
+): number | null {
   if (startedAt === null || finishedAt === null) return null
   if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt)) return null
-  return finishedAt >= startedAt ? finishedAt - startedAt : 0
+  const diff = finishedAt - startedAt
+  if (!Number.isFinite(diff)) return null
+  return diff >= 0 ? diff : 0
 }
 
 function sortEntries(entries: RemoteEntryInternal[]): RemoteEntryInternal[] {

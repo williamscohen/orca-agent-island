@@ -5,10 +5,15 @@ import {
   DEFAULT_REMOTE_THROTTLED_INTERVAL_MS,
   RemoteBackoffTracker,
   RemoteTracker,
+  computeElapsedMs,
   computeRemoteBackoffDelay,
   computeRemotePollDelay,
   mapRemoteAgentState,
+  positiveTimestamp,
   projectRemoteWorktree,
+  remoteAgentCompletionTimestamp,
+  remoteAgentStartedAt,
+  remoteAgentTimestamp,
   type RemoteCli
 } from '../src/remote-tracker'
 import {
@@ -1400,14 +1405,15 @@ describe('P2-a, P2-b and Low-2 regressions', () => {
     nowRef.value = T0 + 5_000
     await tracker.pollNow()
     let row = tracker.getEntries()[0]
-    expect(row).toMatchObject({ state: 'done', elapsedMs: 5_000, finishedAt: T0 + 5_000 })
+    // Completion clock uses stateStartedAt (the terminal transition time), not updatedAt.
+    expect(row).toMatchObject({ state: 'done', elapsedMs: 4_000, finishedAt: T0 + 4_000 })
 
     // Later polls (even with worktree lastActivityAt moving) keep the frozen duration.
     lastActivity = T0 + 60_000
     nowRef.value = T0 + 60_000
     await tracker.pollNow()
     row = tracker.getEntries()[0]
-    expect(row).toMatchObject({ state: 'done', elapsedMs: 5_000, finishedAt: T0 + 5_000 })
+    expect(row).toMatchObject({ state: 'done', elapsedMs: 4_000, finishedAt: T0 + 4_000 })
 
     // A terminal row first seen with Agent stateStartedAt/updatedAt computes elapsed directly.
     const baselineCli = makeCli()
@@ -1431,7 +1437,29 @@ describe('P2-a, P2-b and Low-2 regressions', () => {
     }
     const { tracker: baseline } = makeTracker(baselineCli)
     await baseline.pollNow()
-    expect(baseline.getEntries()[0]).toMatchObject({ state: 'done', elapsedMs: 3_000, startedAt: T0 })
+    expect(baseline.getEntries()[0]).toMatchObject({
+      state: 'done',
+      elapsedMs: 0,
+      startedAt: T0,
+      finishedAt: T0
+    })
+
+    // When stateStartedAt is missing, an ordinary terminal row falls back to updatedAt.
+    const fallbackCli = makeCli()
+    fallbackCli.environments = [env('env-a', 'remote-a')]
+    fallbackCli.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-fb',
+          status: 'working',
+          lastActivityAt: T0 + 3_000,
+          agents: [agent({ paneKey: 'pane-fb', state: 'done', updatedAt: T0 + 3_000 })]
+        })
+      ]
+    }
+    const { tracker: fallback } = makeTracker(fallbackCli)
+    await fallback.pollNow()
+    expect(fallback.getEntries()[0]).toMatchObject({ state: 'done', finishedAt: T0 + 3_000 })
 
     // finishedAt earlier than startedAt clamps elapsedMs to 0.
     const clampCli = makeCli()
@@ -1560,5 +1588,304 @@ describe('P2-a, P2-b and Low-2 regressions', () => {
       'remote:agent:remote-a:pane-mid',
       'remote:agent:remote-a:pane-newest'
     ])
+  })
+})
+
+
+describe('Round 4 P1-A, P2-1/2/3 and R3 regressions', () => {
+  it('P1-A folded terminal mainAgent with child updatedAt heartbeats stays read and freezes finishedAt/elapsedMs', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    const stateStartedAt = T0 - 10_000
+    let mainAgentState = 'working'
+    let mainAgentStateStartedAt = T0 - 10_000
+    let updatedAt = T0 - 10_000
+    let outcome: string | undefined
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: updatedAt,
+          agents: [
+            agent({
+              paneKey: 'pane-1',
+              state: 'working',
+              mainAgentState,
+              mainAgentStateStartedAt,
+              stateStartedAt,
+              updatedAt,
+              ...(outcome ? { outcome } : {})
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'working', unread: false })
+    expect(notified).toEqual([])
+
+    // Active -> folded terminal (mainAgent done + failure) at mainAgentDoneAt = T0.
+    mainAgentState = 'done'
+    outcome = 'failure'
+    mainAgentStateStartedAt = T0
+    updatedAt = T0
+    nowRef.value = T0
+    await tracker.pollNow()
+    let row = tracker.getEntries()[0]
+    expect(row).toMatchObject({
+      state: 'failed',
+      unread: true,
+      finishedAt: T0,
+      elapsedMs: 10_000
+    })
+    expect(notified).toHaveLength(1)
+    expect(tracker.markRead(row.id)).toBe(true)
+
+    // Child Agent heartbeat advances row updatedAt 3 times; completion stays T0.
+    for (const delta of [1_000, 2_000, 3_000]) {
+      updatedAt = T0 + delta
+      nowRef.value = T0 + delta
+      await tracker.pollNow()
+      row = tracker.getEntries()[0]
+      expect(row).toMatchObject({
+        state: 'failed',
+        unread: false,
+        finishedAt: T0,
+        elapsedMs: 10_000
+      })
+      expect(notified).toHaveLength(1)
+    }
+
+    // Only a real mainAgent.stateStartedAt advance (new main completion) notifies once.
+    const T1 = T0 + 5_000
+    mainAgentStateStartedAt = T1
+    updatedAt = T1
+    nowRef.value = T1
+    await tracker.pollNow()
+    row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'failed', unread: true, finishedAt: T1 })
+    const elapsedAtT1 = row.elapsedMs
+    expect(notified).toHaveLength(2)
+    expect(tracker.markRead(row.id)).toBe(true)
+    updatedAt = T1 + 1_000
+    nowRef.value = T1 + 1_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({
+      state: 'failed',
+      unread: false,
+      finishedAt: T1,
+      elapsedMs: elapsedAtT1
+    })
+    expect(notified).toHaveLength(2)
+  })
+
+  it('P1-A folded terminal mainAgent with outcome success is quiet at baseline and freezes through heartbeats', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let mainAgentStateStartedAt = T0
+    let updatedAt = T0
+    const stateStartedAt = T0 - 10_000
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: updatedAt,
+          agents: [
+            agent({
+              paneKey: 'pane-1',
+              state: 'working',
+              mainAgentState: 'done',
+              outcome: 'success',
+              mainAgentStateStartedAt,
+              stateStartedAt,
+              updatedAt
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    let row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'done', unread: false, finishedAt: T0 })
+    const baselineElapsed = row.elapsedMs
+    expect(notified).toEqual([])
+
+    for (const delta of [1_000, 2_000]) {
+      updatedAt = T0 + delta
+      nowRef.value = T0 + delta
+      await tracker.pollNow()
+      expect(tracker.getEntries()[0]).toMatchObject({
+        state: 'done',
+        unread: false,
+        finishedAt: T0,
+        elapsedMs: baselineElapsed
+      })
+      expect(notified).toEqual([])
+    }
+
+    const T1 = T0 + 5_000
+    mainAgentStateStartedAt = T1
+    updatedAt = T1
+    nowRef.value = T1
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({
+      state: 'done',
+      unread: true,
+      finishedAt: T1
+    })
+    expect(notified).toHaveLength(1)
+    tracker.markRead(tracker.getEntries()[0].id)
+    updatedAt = T1 + 1_000
+    nowRef.value = T1 + 1_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ unread: false, finishedAt: T1 })
+    expect(notified).toHaveLength(1)
+  })
+
+  it('P2-1 ignores zero/non-finite timestamps and clamps non-finite elapsed diffs', async () => {
+    expect(positiveTimestamp(0)).toBeNull()
+    expect(positiveTimestamp(-5)).toBeNull()
+    expect(positiveTimestamp(Number.NaN)).toBeNull()
+    expect(positiveTimestamp(Number.POSITIVE_INFINITY)).toBeNull()
+    expect(positiveTimestamp(T0)).toBe(T0)
+    const zeroAgent = agent({ paneKey: 'pane-z', state: 'done', stateStartedAt: 0, updatedAt: 0 })
+    expect(remoteAgentTimestamp(zeroAgent)).toBeNull()
+    expect(remoteAgentStartedAt(zeroAgent)).toBeNull()
+    expect(remoteAgentCompletionTimestamp(zeroAgent)).toBeNull()
+    expect(computeElapsedMs(-Number.MAX_VALUE, Number.MAX_VALUE)).toBeNull()
+
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let state = 'working'
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: T0,
+          agents: [
+            agent({ paneKey: 'pane-1', state, stateStartedAt: 0, updatedAt: 0 })
+          ]
+        })
+      ]
+    }
+    const { tracker, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    state = 'done'
+    nowRef.value = T0 + 5_000
+    await tracker.pollNow()
+    const row = tracker.getEntries()[0]
+    expect(row.state).toBe('done')
+    expect(row.elapsedMs).toBe(0)
+    expect(row.elapsedMs).toBeLessThan(100_000)
+  })
+
+  it('P2-2 never subtracts a newly arrived Agent startedAt from a synthetic finishedAt', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let state = 'working'
+    let stateStartedAt: number | undefined
+    let updatedAt: number | undefined
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: T0,
+          agents: [
+            agent({
+              paneKey: 'pane-1',
+              state,
+              ...(stateStartedAt !== undefined ? { stateStartedAt } : {}),
+              ...(updatedAt !== undefined ? { updatedAt } : {})
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    state = 'done'
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({
+      state: 'done',
+      elapsedMs: 0,
+      finishedAt: T0 + 15_000
+    })
+
+    // A later host response supplies real Agent timestamps; the old synthetic
+    // finishedAt (T0 + 15_000) must not be paired with the new startedAt.
+    stateStartedAt = T0 + 10_000
+    updatedAt = T0 + 12_000
+    nowRef.value = T0 + 20_000
+    await tracker.pollNow()
+    const row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'done', finishedAt: T0 + 10_000 })
+    expect(row.elapsedMs).toBe(0)
+  })
+
+  it('P2-3 falls back to child state when mainAgentState is an unknown string', async () => {
+    expect(mapRemoteAgentState({ state: 'working', mainAgentState: 'idle' })).toBe('working')
+    expect(
+      mapRemoteAgentState({ state: 'done', mainAgentState: 'idle', outcome: 'failure' })
+    ).toBe('failed')
+    const items = projectRemoteWorktree(
+      worktree({
+        status: 'working',
+        lastActivityAt: T0,
+        agents: [
+          agent({ paneKey: 'pane-1', state: 'working', mainAgentState: 'idle', updatedAt: T0 })
+        ]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(items).toHaveLength(1)
+    expect(items[0].state).toBe('working')
+
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: T0,
+          agents: [
+            agent({ paneKey: 'pane-1', state: 'working', mainAgentState: 'idle', updatedAt: T0 })
+          ]
+        })
+      ]
+    }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toHaveLength(1)
+    expect(tracker.getEntries()[0].state).toBe('working')
+  })
+
+  it('R3 ignores non-finite maxEntriesPerServer overrides', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-many',
+          status: 'working',
+          lastActivityAt: T0,
+          agents: Array.from({ length: 5 }, (_, index) =>
+            agent({ paneKey: `pane-${index}`, state: 'working', updatedAt: T0 + index })
+          )
+        })
+      ]
+    }
+    const { tracker } = makeTracker(cli, { maxEntriesPerServer: Number.NaN })
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toHaveLength(5)
   })
 })

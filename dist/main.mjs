@@ -2403,23 +2403,34 @@ var RemoteBackoffTracker = class {
     this.records.clear();
   }
 };
-function finiteNumber(value) {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+function positiveTimestamp(value) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 function remoteAgentTimestamp(agent) {
   const values = [
-    finiteNumber(agent.updatedAt),
-    finiteNumber(agent.mainAgentStateStartedAt),
-    finiteNumber(agent.stateStartedAt)
+    positiveTimestamp(agent.updatedAt),
+    positiveTimestamp(agent.mainAgentStateStartedAt),
+    positiveTimestamp(agent.stateStartedAt)
   ].filter((value) => value !== null);
   return values.length > 0 ? Math.max(...values) : null;
 }
 function remoteAgentStartedAt(agent) {
   const values = [
-    finiteNumber(agent.mainAgentStateStartedAt),
-    finiteNumber(agent.stateStartedAt)
+    positiveTimestamp(agent.mainAgentStateStartedAt),
+    positiveTimestamp(agent.stateStartedAt)
   ].filter((value) => value !== null);
   return values.length > 0 ? Math.max(...values) : null;
+}
+function remoteAgentCompletionTimestamp(agent) {
+  const mainState = mapRemoteAgentState(agent.mainAgentState, agent.outcome);
+  if (mainState !== null && isTerminalState(mainState)) {
+    return positiveTimestamp(agent.mainAgentStateStartedAt) ?? positiveTimestamp(agent.stateStartedAt);
+  }
+  const rowState = mapRemoteAgentState(agent.state, agent.outcome);
+  if (rowState !== null && isTerminalState(rowState)) {
+    return positiveTimestamp(agent.stateStartedAt) ?? positiveTimestamp(agent.updatedAt);
+  }
+  return null;
 }
 function normalized(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
@@ -2427,7 +2438,7 @@ function normalized(value) {
 function mapRemoteAgentState(state, outcome) {
   if (state !== null && typeof state === "object" && !Array.isArray(state)) {
     const agent = state;
-    return mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome);
+    return mapRemoteAgentState(agent.mainAgentState, agent.outcome) ?? mapRemoteAgentState(agent.state, agent.outcome);
   }
   const value = normalized(state).replace(/-/g, "_");
   const outcomeValue = normalized(outcome).replace(/-/g, "_");
@@ -2493,9 +2504,10 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
   const items = [];
   agents.forEach((agent, index) => {
     const agentTimestamp = remoteAgentTimestamp(agent);
+    const completionTimestamp = remoteAgentCompletionTimestamp(agent);
     const agentStartedAt = remoteAgentStartedAt(agent);
     const agentRecent = agentTimestamp !== null && now - agentTimestamp >= -FUTURE_ACTIVITY_SKEW_MS && now - agentTimestamp <= Math.max(0, recentWindowMs);
-    let state = mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome);
+    let state = mapRemoteAgentState(agent.mainAgentState, agent.outcome) ?? mapRemoteAgentState(agent.state, agent.outcome);
     if (alert !== null && state !== "blocked" && state !== "waiting" && state !== "failed" && (state === "working" || state === "done" || state === null)) {
       state = alert;
     }
@@ -2524,6 +2536,7 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
       // detection only ever compares agentTimestamp.
       updatedAt: agentTimestamp ?? updatedAt,
       agentTimestamp,
+      completionTimestamp,
       agentStartedAt,
       target: {
         type: "terminal",
@@ -2553,6 +2566,7 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
       startedAt,
       updatedAt,
       agentTimestamp: null,
+      completionTimestamp: null,
       agentStartedAt: null,
       target: {
         type: "workspace",
@@ -2626,10 +2640,8 @@ var RemoteTracker = class {
     this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_REMOTE_THROTTLED_INTERVAL_MS;
     this.recentWindowMs = options.recentWindowMs ?? DEFAULT_REMOTE_RECENT_WINDOW_MS;
     this.maxServers = Math.max(1, Math.trunc(options.maxServers ?? DEFAULT_REMOTE_MAX_SERVERS));
-    this.maxEntriesPerServer = Math.max(
-      1,
-      Math.trunc(options.maxEntriesPerServer ?? DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER)
-    );
+    const rawMaxEntries = options.maxEntriesPerServer;
+    this.maxEntriesPerServer = typeof rawMaxEntries === "number" && Number.isFinite(rawMaxEntries) ? Math.max(1, Math.trunc(rawMaxEntries)) : DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER;
     this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY));
     this.discoverBotServers = options.discoverBotServers;
     this.getRemoteBotCount = options.getRemoteBotCount;
@@ -2878,11 +2890,6 @@ var RemoteTracker = class {
     const wasInitialized = this.initializedServers.has(server.selector);
     const previousMap = this.previousStates;
     const nextPrevious = new Map(previousMap);
-    for (const [id, state] of previousMap) {
-      if (state.serverKey === server.selector && state.visible) {
-        nextPrevious.set(id, { ...state, visible: false });
-      }
-    }
     const candidates = [];
     for (const worktree of worktrees) {
       const projected = projectRemoteWorktree(
@@ -2926,13 +2933,13 @@ var RemoteTracker = class {
       nextPrevious.set(item.id, {
         state: item.state,
         unread,
-        updatedAt: row.updatedAt,
         agentTimestamp: row.agentTimestamp,
+        completionTimestamp: row.completionTimestamp,
         startedAt: candidate.startedAt,
         finishedAt: candidate.finishedAt,
+        finishedAtSynthetic: candidate.finishedAtSynthetic,
         elapsedMs: candidate.elapsedMs,
-        serverKey: server.selector,
-        visible: true
+        serverKey: server.selector
       });
       nextEntries.push({
         item,
@@ -2970,7 +2977,7 @@ var RemoteTracker = class {
           unread = true;
           freshUnread = true;
           newCompletion = true;
-        } else if (row.agentTimestamp !== null && previous.agentTimestamp !== null && row.agentTimestamp > previous.agentTimestamp) {
+        } else if (row.completionTimestamp !== null && previous.completionTimestamp !== null && row.completionTimestamp > previous.completionTimestamp) {
           newCompletion = true;
           unread = true;
           freshUnread = !previous.unread;
@@ -2983,6 +2990,7 @@ var RemoteTracker = class {
     }
     let startedAt;
     let finishedAt = null;
+    let finishedAtSynthetic = false;
     let elapsedMs = null;
     if (!terminal) {
       const previousActive = previous !== void 0 && !isTerminalState(previous.state);
@@ -2990,13 +2998,34 @@ var RemoteTracker = class {
     } else {
       const preserve = previous !== void 0 && isTerminalState(previous.state) && !newCompletion;
       if (preserve) {
-        startedAt = previous.startedAt ?? row.agentStartedAt ?? null;
-        finishedAt = previous.finishedAt ?? row.agentTimestamp ?? null;
-        elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt);
+        if (previous.finishedAtSynthetic) {
+          if (row.completionTimestamp !== null) {
+            startedAt = previous.startedAt ?? row.agentStartedAt ?? null;
+            finishedAt = row.completionTimestamp;
+            finishedAtSynthetic = false;
+            elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt);
+          } else {
+            startedAt = previous.startedAt;
+            finishedAt = previous.finishedAt;
+            finishedAtSynthetic = true;
+            elapsedMs = previous.elapsedMs;
+          }
+        } else {
+          startedAt = previous.startedAt ?? row.agentStartedAt ?? null;
+          finishedAt = previous.finishedAt ?? row.completionTimestamp ?? null;
+          finishedAtSynthetic = previous.finishedAt === null && row.completionTimestamp === null;
+          elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt);
+        }
       } else {
         const previousActive = previous !== void 0 && !isTerminalState(previous.state);
         startedAt = previousActive ? previous.startedAt ?? row.agentStartedAt ?? null : row.agentStartedAt ?? previous?.startedAt ?? null;
-        finishedAt = row.agentTimestamp ?? completedAt;
+        if (row.completionTimestamp !== null) {
+          finishedAt = row.completionTimestamp;
+          finishedAtSynthetic = false;
+        } else {
+          finishedAt = completedAt;
+          finishedAtSynthetic = true;
+        }
         elapsedMs = computeElapsedMs(startedAt, finishedAt);
       }
     }
@@ -3005,9 +3034,9 @@ var RemoteTracker = class {
       terminal,
       unread,
       freshUnread,
-      newCompletion,
       startedAt,
       finishedAt,
+      finishedAtSynthetic,
       elapsedMs
     };
   }
@@ -3145,7 +3174,9 @@ ${lastError ?? ""}`;
 function computeElapsedMs(startedAt, finishedAt) {
   if (startedAt === null || finishedAt === null) return null;
   if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt)) return null;
-  return finishedAt >= startedAt ? finishedAt - startedAt : 0;
+  const diff = finishedAt - startedAt;
+  if (!Number.isFinite(diff)) return null;
+  return diff >= 0 ? diff : 0;
 }
 function sortEntries(entries) {
   return entries.sort((a, b) => {

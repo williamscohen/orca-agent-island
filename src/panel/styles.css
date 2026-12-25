@@ -557,19 +557,30 @@ select {
 }
 
 .item-avatar-brand {
-  color: var(--ai-primary);
+  color: #ffffff;
   background: var(--ai-muted-f);
 }
 
 .item-avatar-svg {
   display: block;
-  width: 24px;
-  height: 24px;
+  flex: none;
+  width: 15px;
+  height: 15px;
 }
 
-#panel-skeleton,
+#panel-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 #panel-skeleton [id^='slot-'] {
-  display: contents;
+  display: block;
+  min-width: 0;
+}
+
+#panel-skeleton [id^='slot-']:empty {
+  display: none;
 }
 
 .item-dot {

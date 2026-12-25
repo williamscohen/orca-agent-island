@@ -15,6 +15,7 @@ import {
   activateWith,
   botChatIdFromPane,
   deactivate,
+  dedupeBotItems,
   matchBotRecordForAgentItem,
   panelStateSignature,
   type AgentIslandRuntime,
@@ -2077,6 +2078,216 @@ describe('AgentTracker Bot enrichment and first-frame avatar index', () => {
       expect(line).not.toContain('unreadable')
     }
   })
+
+  it('merges structured pane and Bot chat rows for one chat and keeps jump/dismiss working', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const { snapshot } = baseSnapshot(botsRoot)
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const taobot: BotInfo = { id: 'bot-tao', name: 'Tao', agent: 'claude', paused: false, remote: false }
+    const cli = createFakeCli({
+      bots: [taobot],
+      items: () => [],
+      chats: () => [
+        {
+          id: STRUCTURED_UUID,
+          title: '真实会话标题',
+          lastActivityAt: clock.t - 1000,
+          lastAsked: '请检查',
+          lastSaid: null,
+          home: false,
+          closed: false
+        }
+      ]
+    })
+    let refreshes = 0
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        refreshes += 1
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, cli, { avatarResolver })
+    expect(refreshes).toBeGreaterThanOrEqual(1)
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = `structured-agent-session-${STRUCTURED_UUID}:pane-1`
+    await mock.emit('agent.status.changed', {
+      workspaceId: null,
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    const state = runtime.getState()
+    expect(state.items).toHaveLength(1)
+    const merged = state.items[0]
+    expect(merged).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      title: '真实会话标题',
+      subtitle: 'Bot 会话 · Tao',
+      botName: 'Tao',
+      avatarKey: 'mascot:A2',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: STRUCTURED_UUID }
+    })
+    expect(state.items.map((row) => row.id)).not.toContain(`bot:chat:Tao:${STRUCTURED_UUID}`)
+    // Only the surviving row's avatar key is shipped after dedupe.
+    expect(state.avatars).toEqual({ 'mascot:A2': PNG_URI_B })
+
+    const jump = (await mock.request('island.jump', { id: merged.id })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(cli.calls.openBotChat.at(-1)).toEqual({ chatId: STRUCTURED_UUID, bot: 'Tao' })
+
+    // Live working -> done unread flow and island.dismiss stay on the merged id.
+    await mock.emit('agent.status.changed', {
+      workspaceId: null,
+      paneKey,
+      title: 'Tao',
+      state: 'done',
+      receivedAt: clock.t + 20
+    })
+    const doneItem = runtime.getState().items.find((row) => row.id === merged.id)!
+    expect(doneItem).toMatchObject({ state: 'done', unread: true })
+    const dismissed = (await mock.request('island.dismiss', { id: merged.id })) as IslandActionResult
+    expect(dismissed.ok).toBe(true)
+    expect(dismissed.state.items.find((row) => row.id === merged.id)?.unread).toBe(false)
+    expect(dismissed.state.items.filter((row) => row.id === merged.id)).toHaveLength(1)
+  })
+})
+
+describe('bot item dedupe rules', () => {
+  const chatId = '11111111-2222-3333-4444-555555555555'
+  const agentPane = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'agent:pane:structured-agent-session-old:p1',
+    kind: 'agent',
+    source: 'terminal',
+    state: 'working',
+    unread: false,
+    title: 'Tao',
+    botName: 'Tao',
+    workspaceName: 'alpha',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 1000,
+    target: { type: 'bot_chat', bot: 'Tao', chatId },
+    ...overrides
+  })
+  const botChat = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: `bot:chat:Tao:${chatId}`,
+    kind: 'bot',
+    source: 'bot_chat',
+    state: 'working',
+    unread: false,
+    title: '真实会话标题',
+    subtitle: 'Bot 会话 · Tao',
+    agent: 'claude',
+    botName: 'Tao',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: { type: 'bot_chat', bot: 'Tao', chatId },
+    ...overrides
+  })
+  const botItem = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:item:Tao:7',
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'blocked',
+    unread: false,
+    title: '真实 Bot 任务',
+    subtitle: 'Bot · Tao · #7',
+    agent: 'claude',
+    botName: 'Tao',
+    itemNumber: 7,
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: { type: 'bot_chat', bot: 'Tao', chatId },
+    ...overrides
+  })
+
+  it('merges same-chat agent pane and bot chat into the live agent id with real title/subtitle/agent', () => {
+    const agent = agentPane({ id: 'agent:pane:live', title: 'Tao', agent: undefined })
+    const merged = dedupeBotItems([agent], [botChat()])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({
+      id: 'agent:pane:live',
+      title: '真实会话标题',
+      subtitle: 'Bot 会话 · Tao',
+      agent: 'claude',
+      state: 'working',
+      target: { type: 'bot_chat', bot: 'Tao', chatId }
+    })
+    expect(merged.map((row) => row.id)).not.toContain(botChat().id)
+
+    // A placeholder bot-chat title never overwrites the agent's real title.
+    const keptTitle = dedupeBotItems(
+      [agentPane({ id: 'agent:pane:real-title', title: '真实任务' })],
+      [botChat({ title: '未命名 Bot 会话' })]
+    )
+    expect(keptTitle).toHaveLength(1)
+    expect(keptTitle[0].title).toBe('真实任务')
+    expect(keptTitle[0].subtitle).toBe('Bot 会话 · Tao')
+  })
+
+  it('keeps only the richer bot item for same-chat rows, except a failed agent is never hidden', () => {
+    const rich = botItem()
+    const regular = dedupeBotItems([agentPane()], [rich])
+    expect(regular).toHaveLength(1)
+    expect(regular[0]).toMatchObject({
+      id: rich.id,
+      source: 'bot_item',
+      title: '真实 Bot 任务',
+      itemNumber: 7,
+      state: 'blocked'
+    })
+    const failed = agentPane({ id: 'agent:pane:failed', state: 'failed', unread: true })
+    const withFailed = dedupeBotItems([failed], [rich])
+    expect(withFailed).toHaveLength(2)
+    expect(withFailed.map((row) => row.id).sort()).toEqual([failed.id, rich.id].sort())
+  })
+
+  it('folds multiple read-done historical panes per bot name to the latest deterministic row', () => {
+    const older = agentPane({ id: 'agent:pane:old-a', state: 'done', unread: false, updatedAt: clock.t - 3000 })
+    const latest = agentPane({ id: 'agent:pane:old-b', state: 'done', unread: false, updatedAt: clock.t - 1000 })
+    const tied = agentPane({ id: 'agent:pane:old-c', state: 'done', unread: false, updatedAt: clock.t - 1000 })
+    const folded = dedupeBotItems([older, tied, latest], [])
+    expect(folded).toHaveLength(1)
+    expect(folded[0].id).toBe('agent:pane:old-b')
+  })
+
+  it('hides stale read-done gray history while the bot has active, unread or failed rows', () => {
+    const older = agentPane({ id: 'agent:pane:old-a', state: 'done', unread: false, updatedAt: clock.t - 3000 })
+    const newer = agentPane({ id: 'agent:pane:old-b', state: 'done', unread: false, updatedAt: clock.t - 1000 })
+    const withBotItem = dedupeBotItems([older, newer], [botItem()])
+    expect(withBotItem.map((row) => row.id)).toEqual([botItem().id])
+    const unread = agentPane({ id: 'agent:pane:unread', state: 'done', unread: true, updatedAt: clock.t })
+    const withUnread = dedupeBotItems([older, newer, unread], [])
+    expect(withUnread.map((row) => row.id)).toEqual([unread.id])
+    const failed = agentPane({ id: 'agent:pane:failed', state: 'failed', unread: false, updatedAt: clock.t })
+    const withFailed = dedupeBotItems([older, newer, failed], [])
+    expect(withFailed.map((row) => row.id)).toEqual([failed.id])
+  })
+
+  it('never folds ordinary Coding Agent multi-workspace rows without a bot_chat target', () => {
+    const ordinary = [
+      {
+        ...agentPane({ id: 'agent:ws-1:t1', source: 'terminal', botName: undefined, target: { type: 'terminal' as const, workspaceId: 'ws-1', terminalId: 't1' } }),
+        state: 'done' as const,
+        unread: false,
+        updatedAt: clock.t - 2000
+      },
+      {
+        ...agentPane({ id: 'agent:ws-2:t2', source: 'terminal', botName: undefined, target: { type: 'terminal' as const, workspaceId: 'ws-2', terminalId: 't2' } }),
+        state: 'done' as const,
+        unread: false,
+        updatedAt: clock.t - 1000
+      }
+    ]
+    expect(dedupeBotItems(ordinary, []).map((row) => row.id)).toEqual(['agent:ws-1:t1', 'agent:ws-2:t2'])
+  })
 })
 
 describe('bottom dock edge and dock_moved settings echo', () => {
@@ -2248,6 +2459,15 @@ describe('panel push dedupe and stable state signature', () => {
     expect(panelStateSignature({ ...state, customPosition: { x: 1, y: 2 } })).not.toBe(base)
     expect(panelStateSignature({ ...state, helper: { ...state.helper, running: !state.helper.running } })).not.toBe(base)
     expect(panelStateSignature({ ...state, botMonitor: { ...state.botMonitor, throttled: !state.botMonitor.throttled } })).not.toBe(base)
+    // lastPolledAt advances on every quiet Bot poll and must not invalidate the panel signature.
+    expect(panelStateSignature({
+      ...state,
+      botMonitor: { ...state.botMonitor, lastPolledAt: (state.botMonitor.lastPolledAt ?? 0) + 60_000 }
+    })).toBe(base)
+    expect(panelStateSignature({
+      ...state,
+      botMonitor: { ...state.botMonitor, pollIntervalMs: state.botMonitor.pollIntervalMs + 1000 }
+    })).not.toBe(base)
     expect(panelStateSignature({ ...state, avatars: { ...(state.avatars ?? {}), 'mascot:NEW': PNG_URI_A } })).not.toBe(base)
     const retitled = state.items.map((item) =>
       item.id === working.id ? { ...item, title: `${item.title}!` } : item

@@ -445,27 +445,56 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
 
   it('renders built-in static SVG brand icons for known agents without URLs', () => {
     const app = bootApp()
-    const agents = ['claude', 'codex', 'antigravity', 'gemini', 'deepseek', 'cursor', 'opencode', 'Claude Code']
-    const items = agents.map((agent, index) => makeItem(`brand-${index}`, { kind: 'agent', agent }))
+    const brands = [
+      ['claude', 'claude', '#D97757'],
+      ['claude-code', 'claude', '#D97757'],
+      ['openclaude', 'claude', '#D97757'],
+      ['codex', 'codex', '#10A37F'],
+      ['openai', 'codex', '#10A37F'],
+      ['antigravity', 'antigravity', '#2563EB'],
+      ['agy', 'antigravity', '#2563EB'],
+      ['gemini', 'gemini', '#4285F4'],
+      ['deepseek', 'deepseek', '#4D6BFE'],
+      ['dsh', 'deepseek', '#4D6BFE'],
+      ['cursor', 'cursor', '#18181B'],
+      ['opencode', 'opencode', '#334155'],
+      ['opencode2', 'opencode', '#334155'],
+      ['hermes', 'hermes', '#D97706'],
+      ['copilot', 'copilot', '#24292F'],
+      ['kimi', 'kimi', '#0EA5E9'],
+      ['qwen', 'qwen', '#6366F1'],
+      ['Claude Code', 'claude', '#D97757']
+    ] as const
+    const items = brands.map(([agent], index) => makeItem(`brand-${index}`, { kind: 'agent', agent }))
+    // Bots without a raster avatar or emoji fall back to their agent brand too.
+    items.push(makeItem('brand-bot', { kind: 'bot', source: 'bot_item', agent: 'claude', botName: 'Writer' }))
     items.push(makeItem('unknown-agent', { kind: 'agent', agent: 'mystery' }))
     app.applyState(makePayload(app, {
       expanded: true,
       snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
     }))
-    const brands = app.card.querySelectorAll('.avatar-brand')
-    expect(brands).toHaveLength(agents.length)
-    for (const brand of brands) {
-      const glyph = brand.querySelector('.avatar-glyph')
-      expect(glyph?.innerHTML).toContain('<svg class="brand-icon"')
-      expect(glyph?.innerHTML).not.toContain('http://')
-      expect(glyph?.innerHTML).not.toContain('https://')
-      expect(glyph?.innerHTML).not.toContain('xmlns')
-      expect(glyph?.innerHTML).not.toContain('<script')
-      expect(brand.style.backgroundColor).toBeTruthy()
-    }
+    const rows = app.card.querySelectorAll('.row')
+    const rowById = new Map(rows.map((row) => [row.getAttribute('data-id'), row]))
+    brands.forEach(([agent, _canonical, color], index) => {
+      const row = rowById.get(`brand-${index}`)!
+      const brand = row.querySelector('.avatar-brand')
+      expect(brand, agent).not.toBeNull()
+      expect(brand?.style.backgroundColor, agent).toBe(color)
+      const glyph = brand?.querySelector('.avatar-glyph')
+      expect(glyph?.innerHTML, agent).toContain('<svg class="brand-icon"')
+      expect(glyph?.innerHTML, agent).not.toContain('http://')
+      expect(glyph?.innerHTML, agent).not.toContain('https://')
+      expect(glyph?.innerHTML, agent).not.toContain('xmlns')
+      expect(glyph?.innerHTML, agent).not.toContain('<script')
+    })
+    const botBrand = rowById.get('brand-bot')!.querySelector('.avatar-brand')
+    expect(botBrand).not.toBeNull()
+    expect(botBrand?.style.backgroundColor).toBe('#D97757')
+    expect(botBrand?.querySelector('.avatar-glyph')?.innerHTML).toContain('<svg class="brand-icon"')
     const slots = app.capsule.querySelectorAll('.avatar-brand')
-    expect(slots).toHaveLength(agents.length)
-    const unknownRow = app.card.querySelectorAll('.row').find((row) => row.getAttribute('data-id') === 'unknown-agent')!
+    // The capsule caps visible slots at 8; every visible slot here is branded.
+    expect(slots).toHaveLength(8)
+    const unknownRow = rowById.get('unknown-agent')!
     expect(unknownRow.querySelectorAll('.avatar-brand')).toHaveLength(0)
     expect(unknownRow.querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('M')
   })
@@ -707,7 +736,7 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
         avatar: 46,
         idle_slot: 49,
         badge: 21,
-        shadow_pad: 6,
+        shadow_pad: 16,
         card_gap: 6,
         edge_margin: 13,
         card_width: 386,
@@ -722,7 +751,7 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--avatar-size': '46px',
       '--idle-slot': '49px',
       '--badge-size': '21px',
-      '--shadow-pad': '6px',
+      '--shadow-pad': '16px',
       '--card-gap': '6px',
       '--edge-margin': '13px',
       '--card-width': '386px',
@@ -741,7 +770,7 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
         avatarSize: 28,
         idleSlot: 30,
         badgeSize: 13,
-        shadowPad: 6,
+        shadowPad: 16,
         cardGap: 6,
         edgeMargin: 8,
         cardWidth: 286,
@@ -756,7 +785,7 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--avatar-size': '28px',
       '--idle-slot': '30px',
       '--badge-size': '13px',
-      '--shadow-pad': '6px',
+      '--shadow-pad': '16px',
       '--card-gap': '6px',
       '--edge-margin': '8px',
       '--card-width': '286px',
@@ -770,7 +799,7 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     expect(defaults.shell.style['--capsule-thickness']).toBe('48px')
     expect(defaults.shell.style['--slot-size']).toBe('36px')
     expect(defaults.shell.style['--card-width']).toBe('286px')
-    expect(defaults.shell.style['--shadow-pad']).toBe('6px')
+    expect(defaults.shell.style['--shadow-pad']).toBe('16px')
     expect(defaults.shell.style['--card-gap']).toBe('6px')
   })
 

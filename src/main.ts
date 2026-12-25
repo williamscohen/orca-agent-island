@@ -154,13 +154,21 @@ export function panelStateSignature(state: IslandStateView): string {
         .sort()
         .map((key) => [key, state.avatars?.[key] ?? ''])
     : []
+  // `lastPolledAt` advances on every successful Bot poll even when no visible
+  // item changed. Keep it out of the panel dedupe signature so a quiet poll
+  // does not post an identical state and rebuild the panel.
+  const botMonitor = { ...state.botMonitor } as Omit<
+    IslandStateView['botMonitor'],
+    'lastPolledAt'
+  > & { lastPolledAt?: number | null }
+  delete botMonitor.lastPolledAt
   return JSON.stringify({
     settings: state.settings,
     islandVisible: state.islandVisible,
     counts: state.counts,
     items,
     helper: state.helper,
-    botMonitor: state.botMonitor,
+    botMonitor,
     degraded: state.degraded,
     degradedReason: state.degradedReason,
     protocolVersion: state.protocolVersion,
@@ -168,6 +176,175 @@ export function panelStateSignature(state: IslandStateView): string {
     helperVersion: state.helperVersion,
     customPosition: state.customPosition,
     avatars
+  })
+}
+
+function canonicalBotChatId(chatId: string | undefined): string | null {
+  if (typeof chatId !== 'string') return null
+  const trimmed = chatId.trim()
+  return trimmed ? trimmed.toLowerCase() : null
+}
+
+function itemBotChatId(item: IslandItemView): string | null {
+  if (item.target?.type !== 'bot_chat') return null
+  return canonicalBotChatId(item.target.chatId)
+}
+
+function isPlaceholderBotChatTitle(title: string | undefined, botName: string | undefined): boolean {
+  const trimmed = (title ?? '').trim()
+  if (!trimmed) return true
+  if (/^(未命名(?: ?Bot)? ?会话|新会话|new chat|untitled(?: chat)?|chat)$/i.test(trimmed)) return true
+  if (botName && trimmed.toLowerCase() === botName.trim().toLowerCase()) return true
+  return false
+}
+
+function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): IslandItemView {
+  const botName = agent.botName ?? botChat.botName
+  const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title
+  return {
+    ...agent,
+    title,
+    ...(botChat.subtitle ? { subtitle: botChat.subtitle } : {}),
+    ...(agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {}),
+    ...(agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {})
+  }
+}
+
+/** Removes duplicate Bot representations before the state is sorted, counted
+ *  and sent to the helper/panel:
+ *   1. An enriched structured-pane Agent item (`source: terminal`, target
+ *      `bot_chat`) shadows the same Bot conversation from BotTracker. When a
+ *      richer `bot_item` exists for that chat, keep the item (and only keep a
+ *      failed agent); when a realtime `bot_chat` exists, merge its title,
+ *      subtitle and agent into the Agent item so its live state/unread flow
+ *      and id stay authoritative.
+ *   2. Historical read/done structured panes for the same Bot name collapse
+ *      to the newest one, and disappear entirely while that Bot has any
+ *      active/unread/failed row. Ordinary Coding Agent rows (no matching Bot
+ *      chat) are never folded. */
+export function dedupeBotItems(
+  agentItems: readonly IslandItemView[],
+  botItems: readonly IslandItemView[]
+): IslandItemView[] {
+  const botItemsByChat = new Map<string, IslandItemView>()
+  const botChatsByChat = new Map<string, IslandItemView[]>()
+  for (const botItem of botItems) {
+    const chatId = itemBotChatId(botItem)
+    if (!chatId) continue
+    if (botItem.source === 'bot_item') {
+      if (!botItemsByChat.has(chatId)) botItemsByChat.set(chatId, botItem)
+    } else if (botItem.source === 'bot_chat') {
+      const list = botChatsByChat.get(chatId)
+      if (list) list.push(botItem)
+      else botChatsByChat.set(chatId, [botItem])
+    }
+  }
+
+  const eligibleAgentsByChat = new Map<string, number[]>()
+  agentItems.forEach((item, index) => {
+    if (item.source !== 'terminal' || item.target?.type !== 'bot_chat') return
+    const chatId = itemBotChatId(item)
+    if (!chatId) return
+    const list = eligibleAgentsByChat.get(chatId)
+    if (list) list.push(index)
+    else eligibleAgentsByChat.set(chatId, [index])
+  })
+
+  const suppressedAgents = new Set<number>()
+  const suppressedBotChatIds = new Set<string>()
+  const mergedAgents = new Map<number, IslandItemView>()
+
+  for (const [chatId, indexes] of eligibleAgentsByChat) {
+    const botItem = botItemsByChat.get(chatId)
+    const botChats = botChatsByChat.get(chatId)
+    if (botItem) {
+      // The Bot item carries the real task title, item number and state.
+      // Never hide a failed agent row.
+      for (const index of indexes) {
+        if (agentItems[index].state !== 'failed') suppressedAgents.add(index)
+      }
+      for (const botChat of botChats ?? []) suppressedBotChatIds.add(botChat.id)
+      continue
+    }
+    if (!botChats || botChats.length === 0) continue
+    // Prefer the live/unread Agent row as the surviving realtime identity;
+    // tie-break by newest update and then id so the choice is deterministic.
+    let primaryIndex = indexes[0]
+    let primary = agentItems[primaryIndex]
+    let primaryLive = primary.state !== 'done' || primary.unread
+    for (const index of indexes.slice(1)) {
+      const candidate = agentItems[index]
+      const live = candidate.state !== 'done' || candidate.unread
+      const better =
+        (live && !primaryLive) ||
+        (live === primaryLive &&
+          (candidate.updatedAt > primary.updatedAt ||
+            (candidate.updatedAt === primary.updatedAt && candidate.id < primary.id)))
+      if (better) {
+        primaryIndex = index
+        primary = candidate
+        primaryLive = live
+      }
+    }
+    const botChat = [...botChats].sort((a, b) => {
+      if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+    })[0]
+    mergedAgents.set(primaryIndex, mergedAgentBotChat(primary, botChat))
+    for (const index of indexes) {
+      if (index !== primaryIndex && agentItems[index].state !== 'failed') suppressedAgents.add(index)
+    }
+    for (const chat of botChats) suppressedBotChatIds.add(chat.id)
+  }
+
+  const merged: IslandItemView[] = []
+  agentItems.forEach((item, index) => {
+    if (suppressedAgents.has(index)) return
+    merged.push(mergedAgents.get(index) ?? item)
+  })
+  for (const botItem of botItems) {
+    if (botItem.source === 'bot_chat' && suppressedBotChatIds.has(botItem.id)) continue
+    merged.push(botItem)
+  }
+
+  // Collapse stale read-done structured-pane history per matched Bot name.
+  const activeBotNames = new Set<string>()
+  for (const item of merged) {
+    if (item.botName && (item.state !== 'done' || item.unread)) activeBotNames.add(item.botName)
+  }
+  const bestHistoryByBot = new Map<string, IslandItemView>()
+  for (const item of merged) {
+    if (
+      item.source !== 'terminal' ||
+      item.target?.type !== 'bot_chat' ||
+      !item.botName ||
+      item.state !== 'done' ||
+      item.unread
+    ) {
+      continue
+    }
+    if (activeBotNames.has(item.botName)) continue
+    const best = bestHistoryByBot.get(item.botName)
+    if (
+      !best ||
+      item.updatedAt > best.updatedAt ||
+      (item.updatedAt === best.updatedAt && item.id < best.id)
+    ) {
+      bestHistoryByBot.set(item.botName, item)
+    }
+  }
+  return merged.filter((item) => {
+    if (
+      item.source === 'terminal' &&
+      item.target?.type === 'bot_chat' &&
+      item.botName &&
+      item.state === 'done' &&
+      !item.unread
+    ) {
+      if (activeBotNames.has(item.botName)) return false
+      return bestHistoryByBot.get(item.botName)?.id === item.id
+    }
+    return true
   })
 }
 
@@ -938,7 +1115,7 @@ export class AgentIslandRuntime {
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
     const botItems = this.botTracker.getEntries()
-    const items = sortItems([...agentItems, ...botItems])
+    const items = sortItems(dedupeBotItems(agentItems, botItems))
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(
       items

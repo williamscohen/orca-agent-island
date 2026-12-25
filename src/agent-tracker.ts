@@ -124,6 +124,58 @@ export interface WorkspaceChangedPayload {
   } | null
 }
 
+const INFER_AGENT_ALIASES: Record<string, string> = {
+  claude: 'claude',
+  claudecode: 'claude',
+  openclaude: 'claude',
+  codex: 'codex',
+  openai: 'codex',
+  deepseek: 'deepseek',
+  dsh: 'deepseek',
+  reasonix: 'deepseek',
+  antigravity: 'antigravity',
+  agy: 'antigravity',
+  gemini: 'gemini',
+  cursor: 'cursor',
+  cursoragent: 'cursor',
+  opencode: 'opencode',
+  opencode2: 'opencode',
+  hermes: 'hermes',
+  copilot: 'copilot',
+  kimi: 'kimi',
+  qwen: 'qwen',
+  aider: 'aider',
+  cline: 'cline',
+  kiro: 'kiro',
+  droid: 'droid',
+  devin: 'devin'
+}
+
+/** Conservative word-boundary inference for Coding Agent names from terminal
+ *  titles, pane keys and ids. Path-like strings and soft substrings are
+ *  ignored so ordinary project directory names are not misclassified. */
+export function inferAgentKind(...values: Array<string | null | undefined>): string | undefined {
+  for (const raw of values) {
+    if (typeof raw !== 'string') continue
+    const value = raw.trim()
+    if (!value) continue
+    // A path or directory-like title is never treated as an agent identity.
+    if (/[\\/]/.test(value) || /^[a-zA-Z]:/.test(value) || value.startsWith('~')) continue
+    const tokens = value.toLowerCase().split(/[^a-z0-9]+/)
+    for (const token of tokens) {
+      if (!token) continue
+      let canonical = INFER_AGENT_ALIASES[token]
+      if (!canonical) {
+        // Versioned aliases like qwen3 / kimi-k2 tokenise to qwen3 / kimi.
+        const match = /^(opencode|qwen|kimi|claude|codex|gemini|cursor|hermes|copilot)(\d+)$/.exec(token)
+        if (match) canonical = INFER_AGENT_ALIASES[match[1]]
+      }
+      if (canonical) return canonical
+    }
+  }
+  return undefined
+}
+
 export interface AgentTransition {
   entry: IslandItemView
   previousState: AgentState | null
@@ -339,6 +391,9 @@ export class AgentTracker {
   private readonly workspaces = new Map<string, WorkspaceRow>()
   private readonly paneAliases = new Map<string, string>()
   private readonly workspaceAliases = new Map<string, string>()
+  /** Latest `agent.listSessions` index used by event-time agent inference. */
+  private sessionsById = new Map<string, SessionRow>()
+  private readonly agentBackfillQueued = new Set<string>()
   private focusedWorkspaceId: string | null = null
   private initialized = false
 
@@ -374,6 +429,7 @@ export class AgentTracker {
     const workspaces = [...this.workspaces.values()]
 
     const sessions = await this.loadSessions()
+    this.sessionsById = sessions
 
     // Query agents per workspace. `agents.list({ workspaceId })` needs host
     // API 1.10; if the host lacks it, fall back to the focused workspace once.
@@ -421,7 +477,11 @@ export class AgentTracker {
       const workspaceName = workspace?.name
       const taskTitle = agent.task?.title?.trim() || ''
       const terminalTitle = agent.title?.trim() || ''
-      const fallbackTitle = session?.title?.trim() || workspaceName || agent.agent || '终端 Agent'
+      const agentName =
+        agent.agent?.trim() ||
+        session?.agent?.trim() ||
+        inferAgentKind(agent.title, agent.terminalId)
+      const fallbackTitle = session?.title?.trim() || workspaceName || agentName || '终端 Agent'
       const title = clipText(taskTitle || terminalTitle || fallbackTitle, 200)
       const subtitle = workspaceName && workspaceName !== title ? workspaceName : undefined
       const isTerminal = isTerminalState(state)
@@ -450,7 +510,7 @@ export class AgentTracker {
         ...(workspace?.id ? { workspaceId: workspace.id } : {}),
         ...(workspace?.path ? { workspacePath: workspace.path } : {}),
         ...(workspaceName ? { workspaceName } : {}),
-        ...(agent.agent ? { agent: agent.agent } : {}),
+        ...(agentName ? { agent: agentName } : {}),
         ...(agent.terminalId ? { terminalId: agent.terminalId } : {}),
         ...(agent.sessionId ? { sessionId: agent.sessionId } : {}),
         ...(session ? { tokens: session.totalTokens, messageCount: session.messageCount } : {}),
@@ -569,6 +629,55 @@ export class AgentTracker {
     }
   }
 
+  /** Resolves an agent name for an event: cached session first, then safe
+   *  word-boundary inference from the event's title/pane/terminal id. */
+  private agentNameForEvent(payload: AgentStatusChangedPayload): string | undefined {
+    if (payload.sessionId) {
+      const sessionAgent = this.sessionsById.get(payload.sessionId)?.agent?.trim()
+      if (sessionAgent) return sessionAgent
+    }
+    return inferAgentKind(payload.title, payload.paneKey, payload.terminalId)
+  }
+
+  /** Schedules one debounced read-only `agents.list({ workspaceId })` backfill
+   *  for event-only entries that still lack an agent name. Never blocks the
+   *  event loop and never throws; failures are logged quietly. */
+  private scheduleAgentBackfill(workspaceId: string): void {
+    if (!this.host.has('agents.list')) return
+    if (this.agentBackfillQueued.has(workspaceId)) return
+    this.agentBackfillQueued.add(workspaceId)
+    void Promise.resolve()
+      .then(() => this.backfillWorkspaceAgents(workspaceId))
+      .catch((error) => {
+        this.log(`agents.list 回填失败：${describeError(error)}`)
+      })
+      .finally(() => {
+        this.agentBackfillQueued.delete(workspaceId)
+      })
+  }
+
+  private async backfillWorkspaceAgents(workspaceId: string): Promise<void> {
+    if (!this.host.has('agents.list')) return
+    const rows = await this.callAgents(workspaceId)
+    let changed = false
+    for (const entry of this.entries.values()) {
+      if (entry.agent) continue
+      if (entry.workspaceId !== workspaceId) continue
+      const match = rows.find((row) => {
+        if (row.terminalId && entry.terminalId && row.terminalId === entry.terminalId) return true
+        if (row.sessionId && entry.sessionId && row.sessionId === entry.sessionId) return true
+        const rowTitle = row.title?.trim()
+        if (!rowTitle) return false
+        return rowTitle === entry.title.trim() || rowTitle === entry.terminalTitle?.trim()
+      })
+      const agentName = match?.agent?.trim()
+      if (!agentName) continue
+      entry.agent = agentName
+      changed = true
+    }
+    if (changed) this.emitChange('agent-backfill')
+  }
+
   /**
    * Applies one `agent.status.changed` event. Returns what changed so the
    * caller can decide about notifications.
@@ -604,6 +713,7 @@ export class AgentTracker {
       }
     }
 
+    const eventAgent = this.agentNameForEvent(payload)
     const previousState: AgentState | null = entry ? entry.state : null
     const previousUnread = entry ? entry.unread : false
     const isNew = entry === undefined
@@ -633,6 +743,7 @@ export class AgentTracker {
         updatedAt: receivedAt,
         ...(workspaceName ? { workspaceName, subtitle: workspaceName } : {}),
         ...(wsId ? { workspaceId: wsId, ...(workspace?.path ? { workspacePath: workspace.path } : {}) } : {}),
+        ...(eventAgent ? { agent: eventAgent } : {}),
         ...(payload.terminalId ? { terminalId: payload.terminalId } : {}),
         ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
         ...(payload.title ? { terminalTitle: payload.title } : {}),
@@ -644,6 +755,7 @@ export class AgentTracker {
       entry.state = nextState
       entry.updatedAt = Math.max(entry.updatedAt, receivedAt)
       entry.paneKey = payload.paneKey
+      if (!entry.agent && eventAgent) entry.agent = eventAgent
       if (wsId) entry.workspaceId = wsId
       if (workspace?.name) {
         entry.workspaceName = workspace.name
@@ -652,7 +764,11 @@ export class AgentTracker {
       if (workspace?.path) entry.workspacePath = workspace.path
       if (payload.terminalId) {
         entry.terminalId = payload.terminalId
-        if (!entry.target) entry.target = this.targetFor(entry.workspaceId, payload.terminalId)
+        // Pane-only events may have created a workspace fallback target before
+        // the terminal id arrived; upgrade it to the real terminal target.
+        if (!entry.target || entry.target.type === 'workspace') {
+          entry.target = this.targetFor(entry.workspaceId, payload.terminalId)
+        }
       }
       if (payload.sessionId) entry.sessionId = payload.sessionId
       if (payload.title && !entry.taskTitle) entry.terminalTitle = payload.title
@@ -677,14 +793,17 @@ export class AgentTracker {
     )
 
     this.paneAliases.set(payload.paneKey, entry.id)
-    if (!entry.target) {
+    if (!entry.target || entry.target.type === 'workspace') {
       if (entry.terminalId) {
         entry.target = this.targetFor(entry.workspaceId, entry.terminalId, entry.sessionId)
-      } else if (entry.workspaceId) {
+      } else if (entry.workspaceId && !entry.target) {
         // Pane-only events (e.g. structured-agent-session panes without a
         // terminal id) must still be jumpable via their workspace target.
         entry.target = { type: 'workspace', workspaceId: entry.workspaceId }
       }
+    }
+    if (isNew && !entry.agent && entry.workspaceId) {
+      this.scheduleAgentBackfill(entry.workspaceId)
     }
 
     const transition: AgentTransition = {

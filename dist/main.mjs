@@ -677,6 +677,51 @@ function validateBoundedSnapshot(snapshot, jsonBudget) {
 }
 
 // src/agent-tracker.ts
+var INFER_AGENT_ALIASES = {
+  claude: "claude",
+  claudecode: "claude",
+  openclaude: "claude",
+  codex: "codex",
+  openai: "codex",
+  deepseek: "deepseek",
+  dsh: "deepseek",
+  reasonix: "deepseek",
+  antigravity: "antigravity",
+  agy: "antigravity",
+  gemini: "gemini",
+  cursor: "cursor",
+  cursoragent: "cursor",
+  opencode: "opencode",
+  opencode2: "opencode",
+  hermes: "hermes",
+  copilot: "copilot",
+  kimi: "kimi",
+  qwen: "qwen",
+  aider: "aider",
+  cline: "cline",
+  kiro: "kiro",
+  droid: "droid",
+  devin: "devin"
+};
+function inferAgentKind(...values) {
+  for (const raw of values) {
+    if (typeof raw !== "string") continue;
+    const value = raw.trim();
+    if (!value) continue;
+    if (/[\\/]/.test(value) || /^[a-zA-Z]:/.test(value) || value.startsWith("~")) continue;
+    const tokens = value.toLowerCase().split(/[^a-z0-9]+/);
+    for (const token of tokens) {
+      if (!token) continue;
+      let canonical = INFER_AGENT_ALIASES[token];
+      if (!canonical) {
+        const match = /^(opencode|qwen|kimi|claude|codex|gemini|cursor|hermes|copilot)(\d+)$/.exec(token);
+        if (match) canonical = INFER_AGENT_ALIASES[match[1]];
+      }
+      if (canonical) return canonical;
+    }
+  }
+  return void 0;
+}
 var TERMINAL_STATES = /* @__PURE__ */ new Set(["done", "failed"]);
 function isTerminalState(state) {
   return TERMINAL_STATES.has(state);
@@ -810,6 +855,9 @@ var AgentTracker = class {
   workspaces = /* @__PURE__ */ new Map();
   paneAliases = /* @__PURE__ */ new Map();
   workspaceAliases = /* @__PURE__ */ new Map();
+  /** Latest `agent.listSessions` index used by event-time agent inference. */
+  sessionsById = /* @__PURE__ */ new Map();
+  agentBackfillQueued = /* @__PURE__ */ new Set();
   focusedWorkspaceId = null;
   initialized = false;
   constructor(options) {
@@ -840,6 +888,7 @@ var AgentTracker = class {
     }
     const workspaces = [...this.workspaces.values()];
     const sessions = await this.loadSessions();
+    this.sessionsById = sessions;
     const collected = [];
     const queried = [];
     let attempted = false;
@@ -881,7 +930,8 @@ var AgentTracker = class {
       const workspaceName = workspace?.name;
       const taskTitle = agent.task?.title?.trim() || "";
       const terminalTitle = agent.title?.trim() || "";
-      const fallbackTitle = session?.title?.trim() || workspaceName || agent.agent || "终端 Agent";
+      const agentName = agent.agent?.trim() || session?.agent?.trim() || inferAgentKind(agent.title, agent.terminalId);
+      const fallbackTitle = session?.title?.trim() || workspaceName || agentName || "终端 Agent";
       const title = clipText(taskTitle || terminalTitle || fallbackTitle, 200);
       const subtitle = workspaceName && workspaceName !== title ? workspaceName : void 0;
       const isTerminal = isTerminalState(state);
@@ -910,7 +960,7 @@ var AgentTracker = class {
         ...workspace?.id ? { workspaceId: workspace.id } : {},
         ...workspace?.path ? { workspacePath: workspace.path } : {},
         ...workspaceName ? { workspaceName } : {},
-        ...agent.agent ? { agent: agent.agent } : {},
+        ...agentName ? { agent: agentName } : {},
         ...agent.terminalId ? { terminalId: agent.terminalId } : {},
         ...agent.sessionId ? { sessionId: agent.sessionId } : {},
         ...session ? { tokens: session.totalTokens, messageCount: session.messageCount } : {},
@@ -1008,6 +1058,49 @@ var AgentTracker = class {
       if (entry.paneKey) this.paneAliases.set(entry.paneKey, entry.id);
     }
   }
+  /** Resolves an agent name for an event: cached session first, then safe
+   *  word-boundary inference from the event's title/pane/terminal id. */
+  agentNameForEvent(payload) {
+    if (payload.sessionId) {
+      const sessionAgent = this.sessionsById.get(payload.sessionId)?.agent?.trim();
+      if (sessionAgent) return sessionAgent;
+    }
+    return inferAgentKind(payload.title, payload.paneKey, payload.terminalId);
+  }
+  /** Schedules one debounced read-only `agents.list({ workspaceId })` backfill
+   *  for event-only entries that still lack an agent name. Never blocks the
+   *  event loop and never throws; failures are logged quietly. */
+  scheduleAgentBackfill(workspaceId) {
+    if (!this.host.has("agents.list")) return;
+    if (this.agentBackfillQueued.has(workspaceId)) return;
+    this.agentBackfillQueued.add(workspaceId);
+    void Promise.resolve().then(() => this.backfillWorkspaceAgents(workspaceId)).catch((error) => {
+      this.log(`agents.list 回填失败：${describeError(error)}`);
+    }).finally(() => {
+      this.agentBackfillQueued.delete(workspaceId);
+    });
+  }
+  async backfillWorkspaceAgents(workspaceId) {
+    if (!this.host.has("agents.list")) return;
+    const rows = await this.callAgents(workspaceId);
+    let changed = false;
+    for (const entry of this.entries.values()) {
+      if (entry.agent) continue;
+      if (entry.workspaceId !== workspaceId) continue;
+      const match = rows.find((row) => {
+        if (row.terminalId && entry.terminalId && row.terminalId === entry.terminalId) return true;
+        if (row.sessionId && entry.sessionId && row.sessionId === entry.sessionId) return true;
+        const rowTitle = row.title?.trim();
+        if (!rowTitle) return false;
+        return rowTitle === entry.title.trim() || rowTitle === entry.terminalTitle?.trim();
+      });
+      const agentName = match?.agent?.trim();
+      if (!agentName) continue;
+      entry.agent = agentName;
+      changed = true;
+    }
+    if (changed) this.emitChange("agent-backfill");
+  }
   /**
    * Applies one `agent.status.changed` event. Returns what changed so the
    * caller can decide about notifications.
@@ -1041,6 +1134,7 @@ var AgentTracker = class {
         }
       }
     }
+    const eventAgent = this.agentNameForEvent(payload);
     const previousState = entry ? entry.state : null;
     const previousUnread = entry ? entry.unread : false;
     const isNew = entry === void 0;
@@ -1062,6 +1156,7 @@ var AgentTracker = class {
         updatedAt: receivedAt,
         ...workspaceName ? { workspaceName, subtitle: workspaceName } : {},
         ...wsId ? { workspaceId: wsId, ...workspace?.path ? { workspacePath: workspace.path } : {} } : {},
+        ...eventAgent ? { agent: eventAgent } : {},
         ...payload.terminalId ? { terminalId: payload.terminalId } : {},
         ...payload.sessionId ? { sessionId: payload.sessionId } : {},
         ...payload.title ? { terminalTitle: payload.title } : {},
@@ -1073,6 +1168,7 @@ var AgentTracker = class {
       entry.state = nextState;
       entry.updatedAt = Math.max(entry.updatedAt, receivedAt);
       entry.paneKey = payload.paneKey;
+      if (!entry.agent && eventAgent) entry.agent = eventAgent;
       if (wsId) entry.workspaceId = wsId;
       if (workspace?.name) {
         entry.workspaceName = workspace.name;
@@ -1081,7 +1177,9 @@ var AgentTracker = class {
       if (workspace?.path) entry.workspacePath = workspace.path;
       if (payload.terminalId) {
         entry.terminalId = payload.terminalId;
-        if (!entry.target) entry.target = this.targetFor(entry.workspaceId, payload.terminalId);
+        if (!entry.target || entry.target.type === "workspace") {
+          entry.target = this.targetFor(entry.workspaceId, payload.terminalId);
+        }
       }
       if (payload.sessionId) entry.sessionId = payload.sessionId;
       if (payload.title && !entry.taskTitle) entry.terminalTitle = payload.title;
@@ -1104,12 +1202,15 @@ var AgentTracker = class {
       isNew
     );
     this.paneAliases.set(payload.paneKey, entry.id);
-    if (!entry.target) {
+    if (!entry.target || entry.target.type === "workspace") {
       if (entry.terminalId) {
         entry.target = this.targetFor(entry.workspaceId, entry.terminalId, entry.sessionId);
-      } else if (entry.workspaceId) {
+      } else if (entry.workspaceId && !entry.target) {
         entry.target = { type: "workspace", workspaceId: entry.workspaceId };
       }
+    }
+    if (isNew && !entry.agent && entry.workspaceId) {
+      this.scheduleAgentBackfill(entry.workspaceId);
     }
     const transition = {
       entry: this.view(entry),
@@ -4475,13 +4576,15 @@ function panelStateSignature(state) {
     return copy;
   });
   const avatars = state.avatars ? Object.keys(state.avatars).sort().map((key) => [key, state.avatars?.[key] ?? ""]) : [];
+  const botMonitor = { ...state.botMonitor };
+  delete botMonitor.lastPolledAt;
   return JSON.stringify({
     settings: state.settings,
     islandVisible: state.islandVisible,
     counts: state.counts,
     items,
     helper: state.helper,
-    botMonitor: state.botMonitor,
+    botMonitor,
     degraded: state.degraded,
     degradedReason: state.degradedReason,
     protocolVersion: state.protocolVersion,
@@ -4489,6 +4592,125 @@ function panelStateSignature(state) {
     helperVersion: state.helperVersion,
     customPosition: state.customPosition,
     avatars
+  });
+}
+function canonicalBotChatId(chatId) {
+  if (typeof chatId !== "string") return null;
+  const trimmed = chatId.trim();
+  return trimmed ? trimmed.toLowerCase() : null;
+}
+function itemBotChatId(item) {
+  if (item.target?.type !== "bot_chat") return null;
+  return canonicalBotChatId(item.target.chatId);
+}
+function isPlaceholderBotChatTitle(title, botName) {
+  const trimmed = (title ?? "").trim();
+  if (!trimmed) return true;
+  if (/^(未命名(?: ?Bot)? ?会话|新会话|new chat|untitled(?: chat)?|chat)$/i.test(trimmed)) return true;
+  if (botName && trimmed.toLowerCase() === botName.trim().toLowerCase()) return true;
+  return false;
+}
+function mergedAgentBotChat(agent, botChat) {
+  const botName = agent.botName ?? botChat.botName;
+  const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title;
+  return {
+    ...agent,
+    title,
+    ...botChat.subtitle ? { subtitle: botChat.subtitle } : {},
+    ...agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {},
+    ...agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {}
+  };
+}
+function dedupeBotItems(agentItems, botItems) {
+  const botItemsByChat = /* @__PURE__ */ new Map();
+  const botChatsByChat = /* @__PURE__ */ new Map();
+  for (const botItem of botItems) {
+    const chatId = itemBotChatId(botItem);
+    if (!chatId) continue;
+    if (botItem.source === "bot_item") {
+      if (!botItemsByChat.has(chatId)) botItemsByChat.set(chatId, botItem);
+    } else if (botItem.source === "bot_chat") {
+      const list = botChatsByChat.get(chatId);
+      if (list) list.push(botItem);
+      else botChatsByChat.set(chatId, [botItem]);
+    }
+  }
+  const eligibleAgentsByChat = /* @__PURE__ */ new Map();
+  agentItems.forEach((item, index) => {
+    if (item.source !== "terminal" || item.target?.type !== "bot_chat") return;
+    const chatId = itemBotChatId(item);
+    if (!chatId) return;
+    const list = eligibleAgentsByChat.get(chatId);
+    if (list) list.push(index);
+    else eligibleAgentsByChat.set(chatId, [index]);
+  });
+  const suppressedAgents = /* @__PURE__ */ new Set();
+  const suppressedBotChatIds = /* @__PURE__ */ new Set();
+  const mergedAgents = /* @__PURE__ */ new Map();
+  for (const [chatId, indexes] of eligibleAgentsByChat) {
+    const botItem = botItemsByChat.get(chatId);
+    const botChats = botChatsByChat.get(chatId);
+    if (botItem) {
+      for (const index of indexes) {
+        if (agentItems[index].state !== "failed") suppressedAgents.add(index);
+      }
+      for (const botChat2 of botChats ?? []) suppressedBotChatIds.add(botChat2.id);
+      continue;
+    }
+    if (!botChats || botChats.length === 0) continue;
+    let primaryIndex = indexes[0];
+    let primary = agentItems[primaryIndex];
+    let primaryLive = primary.state !== "done" || primary.unread;
+    for (const index of indexes.slice(1)) {
+      const candidate = agentItems[index];
+      const live = candidate.state !== "done" || candidate.unread;
+      const better = live && !primaryLive || live === primaryLive && (candidate.updatedAt > primary.updatedAt || candidate.updatedAt === primary.updatedAt && candidate.id < primary.id);
+      if (better) {
+        primaryIndex = index;
+        primary = candidate;
+        primaryLive = live;
+      }
+    }
+    const botChat = [...botChats].sort((a, b) => {
+      if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    })[0];
+    mergedAgents.set(primaryIndex, mergedAgentBotChat(primary, botChat));
+    for (const index of indexes) {
+      if (index !== primaryIndex && agentItems[index].state !== "failed") suppressedAgents.add(index);
+    }
+    for (const chat of botChats) suppressedBotChatIds.add(chat.id);
+  }
+  const merged = [];
+  agentItems.forEach((item, index) => {
+    if (suppressedAgents.has(index)) return;
+    merged.push(mergedAgents.get(index) ?? item);
+  });
+  for (const botItem of botItems) {
+    if (botItem.source === "bot_chat" && suppressedBotChatIds.has(botItem.id)) continue;
+    merged.push(botItem);
+  }
+  const activeBotNames = /* @__PURE__ */ new Set();
+  for (const item of merged) {
+    if (item.botName && (item.state !== "done" || item.unread)) activeBotNames.add(item.botName);
+  }
+  const bestHistoryByBot = /* @__PURE__ */ new Map();
+  for (const item of merged) {
+    if (item.source !== "terminal" || item.target?.type !== "bot_chat" || !item.botName || item.state !== "done" || item.unread) {
+      continue;
+    }
+    if (activeBotNames.has(item.botName)) continue;
+    const best = bestHistoryByBot.get(item.botName);
+    if (!best || item.updatedAt > best.updatedAt || item.updatedAt === best.updatedAt && item.id < best.id) {
+      bestHistoryByBot.set(item.botName, item);
+    }
+  }
+  return merged.filter((item) => {
+    if (item.source === "terminal" && item.target?.type === "bot_chat" && item.botName && item.state === "done" && !item.unread) {
+      if (activeBotNames.has(item.botName)) return false;
+      return bestHistoryByBot.get(item.botName)?.id === item.id;
+    }
+    return true;
   });
 }
 function describeError4(error) {
@@ -5107,7 +5329,7 @@ var AgentIslandRuntime = class {
     const avatarSnapshot = this.currentAvatarSnapshot();
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
     const botItems = this.botTracker.getEntries();
-    const items = sortItems([...agentItems, ...botItems]);
+    const items = sortItems(dedupeBotItems(agentItems, botItems));
     const counts = countItems(items);
     const referencedAvatarKeys = new Set(
       items.map((item) => item.avatarKey).filter((key) => typeof key === "string" && key.length > 0)
@@ -5588,6 +5810,7 @@ export {
   activateWith,
   botChatIdFromPane,
   deactivate,
+  dedupeBotItems,
   activate as default,
   matchBotRecordForAgentItem,
   normalizeHelperPath,

@@ -24,11 +24,17 @@ import {
 } from './format'
 import {
   PANEL_SLOT_IDS,
+  keyedItemRowSnapshots,
+  panelItemGroups,
+  planKeyedItemRows,
   planPanelSlotUpdates,
   renderFatalNoOrca,
+  renderItem,
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
+  type KeyedItemRowSnapshot,
+  type PanelItemGroupKey,
   type PanelSlotId
 } from './render'
 
@@ -55,6 +61,7 @@ let scaleLiveValue: number | null = null
 let scaleRequestSeq = 0
 let skeletonMounted = false
 const sectionSignatures: Partial<Record<PanelSlotId, string>> = {}
+let keyedItemSnapshots: KeyedItemRowSnapshot[] = []
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -167,7 +174,7 @@ function restoreFocus(
   const el = document.getElementById(activeId)
   if (!el) return
   try {
-    el.focus({ preventScroll: true })
+    if (document.activeElement !== el) el.focus({ preventScroll: true })
     if (el instanceof HTMLInputElement && el.type === 'text' && selection && selection[0] !== null) {
       el.setSelectionRange(selection[0], selection[1] ?? selection[0])
     }
@@ -178,7 +185,178 @@ function restoreFocus(
 
 function resetPanelSkeleton(): void {
   skeletonMounted = false
+  keyedItemSnapshots = []
   for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot]
+}
+
+function parsePanelElement(html: string): HTMLElement | null {
+  const template = document.createElement('template')
+  template.innerHTML = html.trim()
+  return template.content.firstElementChild as HTMLElement | null
+}
+
+function syncItemsHeader(card: HTMLElement, newCard: HTMLElement): void {
+  const oldHeader = card.querySelector<HTMLElement>('.card-header')
+  const newHeader = newCard.querySelector<HTMLElement>('.card-header')
+  if (!oldHeader || !newHeader) return
+  const oldSubtitle = oldHeader.querySelector<HTMLElement>('.card-subtitle')
+  const newSubtitle = newHeader.querySelector<HTMLElement>('.card-subtitle')
+  if (oldSubtitle && newSubtitle && oldSubtitle.textContent !== newSubtitle.textContent) {
+    oldSubtitle.textContent = newSubtitle.textContent
+  }
+  const oldButton = oldHeader.querySelector<HTMLButtonElement>('button[data-action="dismiss-all"]')
+  const newButton = newHeader.querySelector<HTMLButtonElement>('button[data-action="dismiss-all"]')
+  if (!oldButton && newButton) {
+    oldHeader.appendChild(newButton)
+  } else if (oldButton && !newButton) {
+    oldButton.remove()
+  } else if (oldButton && newButton) {
+    if (oldButton.textContent !== newButton.textContent) {
+      oldButton.textContent = newButton.textContent
+    }
+    const disabled = newButton.hasAttribute('disabled')
+    if (oldButton.disabled !== disabled) oldButton.disabled = disabled
+  }
+}
+
+function syncItemsSlot(
+  container: HTMLElement,
+  state: IslandStateView,
+  html: string
+): void {
+  const card = container.querySelector<HTMLElement>('#items-card')
+  if (!card) {
+    container.innerHTML = html
+    keyedItemSnapshots = keyedItemRowSnapshots(state)
+    return
+  }
+  const newCard = parsePanelElement(html)
+  if (!newCard) {
+    container.innerHTML = html
+    keyedItemSnapshots = keyedItemRowSnapshots(state)
+    return
+  }
+  syncItemsHeader(card, newCard)
+
+  // Capture existing row nodes before removing/reordering groups so a row that
+  // moves out of a now-empty group keeps its DOM identity and avatar <img>.
+  const rowById = new Map<string, HTMLElement>()
+  for (const row of Array.from(card.querySelectorAll<HTMLElement>('.item[data-item-id]'))) {
+    const id = row.dataset.itemId
+    if (id) rowById.set(id, row)
+  }
+
+  const groups = panelItemGroups(state)
+  const nonEmptyGroups = groups.filter((group) => group.items.length > 0)
+  const desiredKeys = new Set<PanelItemGroupKey>(nonEmptyGroups.map((group) => group.key))
+  for (const existing of Array.from(card.querySelectorAll<HTMLElement>('.group[data-group]'))) {
+    const key = existing.dataset.group as PanelItemGroupKey | undefined
+    if (!key || !desiredKeys.has(key)) existing.remove()
+  }
+  const existingEmpty = card.querySelector<HTMLElement>('.empty')
+  if (state.items.length === 0) {
+    if (!existingEmpty) {
+      const newEmpty = newCard.querySelector<HTMLElement>('.empty')
+      if (newEmpty) card.appendChild(newEmpty.cloneNode(true))
+    }
+  } else if (existingEmpty) {
+    existingEmpty.remove()
+  }
+
+  const groupEls = new Map<PanelItemGroupKey, HTMLElement>()
+  for (const group of nonEmptyGroups) {
+    let groupEl = card.querySelector<HTMLElement>(`.group[data-group="${group.key}"]`)
+    if (!groupEl) {
+      const newGroup = newCard.querySelector<HTMLElement>(`.group[data-group="${group.key}"]`)
+      if (!newGroup) continue
+      groupEl = newGroup.cloneNode(true) as HTMLElement
+      // Row nodes are reconciled below from scratch for a newly visible group.
+      for (const row of Array.from(groupEl.querySelectorAll<HTMLElement>('.item'))) row.remove()
+      const empty = card.querySelector<HTMLElement>('.empty')
+      if (empty) card.insertBefore(groupEl, empty)
+      else card.appendChild(groupEl)
+    }
+    const count = groupEl.querySelector<HTMLElement>('.group-count')
+    if (count && count.textContent !== String(group.items.length)) {
+      count.textContent = String(group.items.length)
+    }
+    groupEls.set(group.key, groupEl)
+  }
+  // Keep the fixed group order (attention -> working -> finished).
+  const actualGroups = Array.from(card.querySelectorAll<HTMLElement>('.group[data-group]'))
+  const desiredGroups = nonEmptyGroups
+    .map((group) => groupEls.get(group.key))
+    .filter((el): el is HTMLElement => Boolean(el))
+  if (
+    actualGroups.length !== desiredGroups.length ||
+    actualGroups.some((el, index) => el !== desiredGroups[index])
+  ) {
+    const header = card.querySelector<HTMLElement>('.card-header')
+    const anchor = header ? header.nextSibling : card.firstChild
+    for (const groupEl of desiredGroups) card.insertBefore(groupEl, anchor)
+  }
+
+  const plan = planKeyedItemRows(keyedItemSnapshots, state)
+  const planById = new Map(plan.rows.map((row) => [row.id, row]))
+  for (const id of plan.removeIds) {
+    const row = rowById.get(id)
+    if (row) {
+      row.remove()
+      rowById.delete(id)
+    }
+  }
+
+  for (const group of nonEmptyGroups) {
+    const groupEl = groupEls.get(group.key)
+    if (!groupEl) continue
+    const desiredRows: HTMLElement[] = []
+    for (const item of group.items) {
+      const rowPlan = planById.get(item.id)
+      if (!rowPlan) continue
+      let rowEl = rowById.get(item.id) ?? null
+      if (!rowEl) {
+        rowEl = parsePanelElement(renderItem(item, state))
+        if (!rowEl) continue
+        rowById.set(item.id, rowEl)
+      } else if (rowPlan.updateContent) {
+        const newRow = parsePanelElement(renderItem(item, state))
+        if (newRow) {
+          // Preserve the mounted avatar node (notably a decoded <img>) when
+          // key/URI unchanged; only the text/state parts of the row update.
+          const oldAvatar = rowEl.querySelector<HTMLElement>('.item-avatar')
+          const newAvatar = newRow.querySelector<HTMLElement>('.item-avatar')
+          if (
+            rowPlan.preserveAvatar &&
+            oldAvatar &&
+            newAvatar &&
+            oldAvatar.outerHTML === newAvatar.outerHTML
+          ) {
+            newAvatar.replaceWith(oldAvatar)
+          }
+          for (const attr of Array.from(rowEl.attributes)) {
+            if (!newRow.hasAttribute(attr.name)) rowEl.removeAttribute(attr.name)
+          }
+          for (const attr of Array.from(newRow.attributes)) {
+            if (rowEl.getAttribute(attr.name) !== attr.value) {
+              rowEl.setAttribute(attr.name, attr.value)
+            }
+          }
+          rowEl.replaceChildren(...Array.from(newRow.childNodes))
+        }
+      }
+      desiredRows.push(rowEl)
+    }
+    const actualRows = Array.from(groupEl.querySelectorAll<HTMLElement>('.item'))
+    if (
+      actualRows.length !== desiredRows.length ||
+      actualRows.some((el, index) => el !== desiredRows[index])
+    ) {
+      const head = groupEl.querySelector<HTMLElement>('.group-head')
+      const anchor = head ? head.nextSibling : groupEl.firstChild
+      for (const rowEl of desiredRows) groupEl.insertBefore(rowEl, anchor)
+    }
+  }
+  keyedItemSnapshots = keyedItemRowSnapshots(state)
 }
 
 function render(): void {
@@ -222,7 +400,12 @@ function render(): void {
   }
   for (const update of plan.updates) {
     const container = document.getElementById(update.slot)
-    if (container) container.innerHTML = update.html
+    if (!container) continue
+    if (update.slot === 'slot-items') {
+      syncItemsSlot(container, current, update.html)
+    } else {
+      container.innerHTML = update.html
+    }
   }
   tick()
   restoreFocus(activeId, selection)
@@ -648,7 +831,12 @@ function tick(): void {
     const item = byId.get(el.dataset.elapsedId || '')
     if (item) el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now))
   }
+  const latestPolledAt = current.botMonitor.lastPolledAt
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-relative-ts]'))) {
+    if (typeof latestPolledAt === 'number' && Number.isFinite(latestPolledAt) && latestPolledAt > 0) {
+      const nextTs = String(latestPolledAt)
+      if (el.dataset.relativeTs !== nextTs) el.dataset.relativeTs = nextTs
+    }
     const ts = Number(el.dataset.relativeTs)
     el.textContent = formatRelativeTime(ts, now)
   }

@@ -3,8 +3,12 @@ import { describe, expect, it } from 'vitest'
 import {
   PANEL_FOOTER_HTML,
   PANEL_SLOT_IDS,
+  itemRowSignature,
+  keyedItemRowSnapshots,
   normalizePanelSectionHtml,
+  panelItemGroups,
   panelSectionSignature,
+  planKeyedItemRows,
   planPanelSlotUpdates,
   renderAgentBrandSvg,
   renderFatalNoOrca,
@@ -518,8 +522,12 @@ describe('panel Bot avatars, custom position and island scale', () => {
     expect(byClass(doc, 'item-avatar-img')).toHaveLength(0)
     const avatars = byClass(doc, 'item-avatar')
     expect(avatars).toHaveLength(4)
-    for (const el of avatars) {
-      expect(el.attrs.style).toBeUndefined()
+    // Emoji avatars carry no attacker-controlled style; brand fallbacks use
+    // only their validated hex brand background.
+    expect(avatars[0].attrs.style).toBeUndefined()
+    expect(avatars[1].attrs.style).toBeUndefined()
+    for (const el of avatars.slice(2)) {
+      expect(el.attrs.style).toMatch(/^background-color:#[0-9A-F]{6}$/)
     }
     // Short markup-like emoji strings stay literal text (escaped in HTML), while
     // invalid emoji fields fall back to the known Coding Agent brand SVG.
@@ -626,7 +634,32 @@ describe('panel Bot avatars, custom position and island scale', () => {
 })
 
 describe('panel incremental skeleton, static agent brand avatars and slider precision', () => {
-  const AGENT_BRAND_AGENTS = ['claude', 'codex', 'antigravity', 'gemini', 'deepseek', 'cursor', 'opencode']
+  const AGENT_BRAND_AGENTS = [
+    'claude',
+    'codex',
+    'antigravity',
+    'gemini',
+    'deepseek',
+    'cursor',
+    'opencode',
+    'hermes',
+    'copilot',
+    'kimi',
+    'qwen'
+  ]
+  const AGENT_BRAND_COLORS: Record<string, string> = {
+    claude: '#D97757',
+    codex: '#10A37F',
+    deepseek: '#4D6BFE',
+    antigravity: '#2563EB',
+    gemini: '#4285F4',
+    cursor: '#18181B',
+    opencode: '#334155',
+    hermes: '#D97706',
+    copilot: '#24292F',
+    kimi: '#0EA5E9',
+    qwen: '#6366F1'
+  }
 
   function relativeState(): IslandStateView {
     const base = stateWithItems([botRow({ id: 'bot:item:writer:9', title: 'Alpha' })], {
@@ -692,11 +725,23 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
       panelSectionSignature('slot-items', itemsHtml.replace('42 秒', '3 分钟').replace('class="item-meta"', 'class="item-meta changed"'))
     )
     const settingsHtml = '<span data-relative-ts="123">5 秒前</span>'
+    expect(normalizePanelSectionHtml('slot-settings', settingsHtml)).toBe(
+      '<span data-relative-ts="·">·</span>'
+    )
+    // Both the relative text and the lastPolledAt timestamp attribute are
+    // normalized: a quiet poll updates the attribute/text in place instead of
+    // rebuilding the settings slot.
     expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
       panelSectionSignature('slot-settings', settingsHtml.replace('5 秒前', '10 分钟前'))
     )
-    expect(panelSectionSignature('slot-settings', settingsHtml)).not.toBe(
+    expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
       panelSectionSignature('slot-settings', settingsHtml.replace('data-relative-ts="123"', 'data-relative-ts="124"'))
+    )
+    expect(panelSectionSignature('slot-settings', settingsHtml)).toBe(
+      panelSectionSignature(
+        'slot-settings',
+        settingsHtml.replace('123', '999').replace('5 秒前', '12 分钟前')
+      )
     )
     expect(normalizePanelSectionHtml('slot-footer', '<span data-elapsed-id="a">42 秒</span>')).toBe(
       '<span data-elapsed-id="a">42 秒</span>'
@@ -710,6 +755,14 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(early['slot-settings']).not.toBe(later['slot-settings'])
     expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
       panelSectionSignature('slot-settings', later['slot-settings'])
+    )
+    const polledLater = renderPanelSections(
+      { ...state, botMonitor: { ...state.botMonitor, lastPolledAt: NOW - 1000 } },
+      { now: NOW + 600_000 }
+    )
+    expect(early['slot-settings']).not.toBe(polledLater['slot-settings'])
+    expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
+      panelSectionSignature('slot-settings', polledLater['slot-settings'])
     )
     // A new elapsedMs from a later snapshot changes items HTML text only; the
     // normalized signature stays equal so the slot is refreshed by tick().
@@ -771,22 +824,151 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(afterDrag.updates[0].html).toContain('value="114"')
   })
 
-  it('drives incremental slot updates and in-place clocks from panel/main.ts', () => {
+  it('drives incremental slot updates, keyed item rows and in-place clocks from panel/main.ts', () => {
     const panelMain = readFileSync(new URL('../src/panel/main.ts', import.meta.url), 'utf8')
     expect(panelMain).toContain('renderPanelSkeleton()')
     expect(panelMain).toContain('planPanelSlotUpdates')
     expect(panelMain).toContain('skipSettings: sliderDragging')
     expect(panelMain).toContain('container.innerHTML = update.html')
+    expect(panelMain).toContain('syncItemsSlot(container, current, update.html)')
+    expect(panelMain).toContain('planKeyedItemRows(keyedItemSnapshots, state)')
+    expect(panelMain).toContain('preserveAvatar')
+    expect(panelMain).toContain('oldAvatar.outerHTML === newAvatar.outerHTML')
+    expect(panelMain).toContain('rowEl.replaceChildren')
+    expect(panelMain).toContain('groupEl.insertBefore(rowEl, anchor)')
+    expect(panelMain).toContain('if (document.activeElement !== el) el.focus({ preventScroll: true })')
     expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-elapsed-id]')")
     expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-relative-ts]')")
+    expect(panelMain).toContain("el.dataset.relativeTs = nextTs")
     expect(panelMain).toContain('el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now))')
     expect(panelMain).toContain('el.textContent = formatRelativeTime(ts, now)')
     expect(panelMain).not.toContain('root.innerHTML = renderView')
     expect(panelMain).not.toContain('renderView(')
     const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
-    expect(panelStyles).toContain('#panel-skeleton')
+    expect(panelStyles).toContain('#panel-skeleton {')
     expect(panelStyles).toContain("[id^='slot-']")
-    expect(panelStyles).toContain('display: contents')
+    expect(panelStyles).toContain('display: flex;')
+    expect(panelStyles).toContain('display: block;')
+    expect(panelStyles).toContain("[id^='slot-']:empty")
+    expect(panelStyles).not.toContain('display: contents')
+  })
+
+  it('plans keyed item DOM updates without replacing unchanged rows or avatars', () => {
+    const baseItems = [
+      botRow({ id: 'item-a', title: 'Alpha', state: 'working', avatarKey: 'mascot:A1', elapsedMs: 1000 }),
+      botRow({ id: 'item-b', title: 'Beta', state: 'blocked', avatarKey: '', elapsedMs: 2000 }),
+      botRow({ id: 'item-c', title: 'Gamma', state: 'done', unread: true, avatarKey: '', elapsedMs: 3000 })
+    ]
+    const stateA = stateWithItems(baseItems, { avatars: { 'mascot:A1': SAFE_PNG_URI } })
+    const groups = panelItemGroups(stateA)
+    expect(groups.map((group) => group.key)).toEqual(['attention', 'working', 'finished'])
+    expect(groups.find((group) => group.key === 'attention')?.items.map((item) => item.id)).toEqual(['item-b'])
+    expect(groups.find((group) => group.key === 'working')?.items.map((item) => item.id)).toEqual(['item-a'])
+    expect(groups.find((group) => group.key === 'finished')?.items.map((item) => item.id)).toEqual(['item-c'])
+    // Group membership lives on rendered rows/groups for keyed DOM lookup.
+    const rendered = renderView(stateA, { now: NOW })
+    expect(rendered).toContain('data-group="attention"')
+    expect(rendered).toContain('data-group="working"')
+    expect(rendered).toContain('data-group="finished"')
+    expect(rendered).toContain('data-item-id="item-a"')
+
+    const snapshotsA = keyedItemRowSnapshots(stateA)
+    expect(snapshotsA.map((row) => [row.id, row.group])).toEqual([
+      ['item-b', 'attention'],
+      ['item-a', 'working'],
+      ['item-c', 'finished']
+    ])
+    const firstPlan = planKeyedItemRows([], stateA)
+    expect(firstPlan.rows.every((row) => row.action === 'create' && row.updateContent)).toBe(true)
+    expect(firstPlan.removeIds).toEqual([])
+
+    // Elapsed clock advances only: every row is keep (zero DOM replacement),
+    // and row signatures stay stable.
+    const elapsedState = stateWithItems(
+      baseItems.map((item) => ({ ...item, elapsedMs: item.elapsedMs + 9000 })),
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    expect(itemRowSignature(baseItems[0], stateA)).toBe(itemRowSignature(elapsedState.items[0], elapsedState))
+    const clockPlan = planKeyedItemRows(snapshotsA, elapsedState)
+    expect(clockPlan.rows.map((row) => row.action)).toEqual(['keep', 'keep', 'keep'])
+    expect(clockPlan.rows.every((row) => !row.updateContent)).toBe(true)
+    expect(clockPlan.removeIds).toEqual([])
+
+    // A title/state change on one row is an in-place update that preserves the
+    // decoded avatar because its key/URI is unchanged; untouched rows stay keep.
+    const updatedState = stateWithItems(
+      baseItems.map((item) => (item.id === 'item-a' ? { ...item, title: 'Alpha 2' } : item)),
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const updatePlan = planKeyedItemRows(snapshotsA, updatedState)
+    const updated = updatePlan.rows.find((row) => row.id === 'item-a')!
+    expect(updated.action).toBe('update')
+    expect(updated.updateContent).toBe(true)
+    expect(updated.preserveAvatar).toBe(true)
+    expect(updatePlan.rows.filter((row) => row.id !== 'item-a').every((row) => row.action === 'keep')).toBe(true)
+    expect(updatePlan.removeIds).toEqual([])
+
+    // Changing state moves a row to another group; it is marked move and keeps
+    // the same identity (so the DOM coordinator reuses the row node).
+    const movedState = stateWithItems(
+      [
+        { ...baseItems[0], state: 'waiting' },
+        baseItems[1],
+        baseItems[2]
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const movePlan = planKeyedItemRows(snapshotsA, movedState)
+    const moved = movePlan.rows.find((row) => row.id === 'item-a')!
+    expect(moved.group).toBe('attention')
+    expect(moved.action).toBe('move')
+    expect(moved.updateContent).toBe(true)
+    expect(moved.preserveAvatar).toBe(true)
+
+    // Reordering within a group marks moved rows without changing ids.
+    const reorderState = stateWithItems(
+      [baseItems[0], baseItems[1], baseItems[2]],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const reorderBase = stateWithItems(
+      [
+        baseItems[0],
+        botRow({ id: 'item-a2', title: 'Alpha 2', state: 'working', avatarKey: '', elapsedMs: 1000 }),
+        baseItems[1],
+        baseItems[2]
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const reordered = stateWithItems(
+      [
+        botRow({ id: 'item-a2', title: 'Alpha 2', state: 'working', avatarKey: '', elapsedMs: 1000 }),
+        baseItems[0],
+        baseItems[1],
+        baseItems[2]
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const reorderPlan = planKeyedItemRows(keyedItemRowSnapshots(reorderBase), reordered)
+    expect(reorderPlan.rows.find((row) => row.id === 'item-a')?.action).toBe('move')
+    expect(reorderPlan.rows.find((row) => row.id === 'item-a2')?.action).toBe('move')
+    expect(reorderPlan.removeIds).toEqual([])
+
+    // Add + delete are represented explicitly.
+    const addDeleteState = stateWithItems(
+      [
+        baseItems[0],
+        baseItems[1],
+        botRow({ id: 'item-new', title: 'New', state: 'done', unread: false, avatarKey: '', elapsedMs: 0 })
+      ],
+      { avatars: { 'mascot:A1': SAFE_PNG_URI } }
+    )
+    const addDeletePlan = planKeyedItemRows(snapshotsA, addDeleteState)
+    expect(addDeletePlan.removeIds).toEqual(['item-c'])
+    const addedRow = addDeletePlan.rows.find((row) => row.id === 'item-new')!
+    expect(addedRow.action).toBe('create')
+    expect(addedRow.updateContent).toBe(true)
+    // Keep an unused variable reference out while documenting order stability.
+    expect(reorderState.items[0].id).toBe('item-a')
   })
 
   it('renders concise static inline SVG brand avatars with no xmlns, links or scripts', () => {
@@ -794,6 +976,7 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
       const svg = renderAgentBrandSvg(agent, '')
       expect(svg, agent).not.toBeNull()
       expect(svg!, agent).toContain('class="item-avatar item-avatar-brand"')
+      expect(svg!, agent).toContain(`style="background-color:${AGENT_BRAND_COLORS[agent]}"`)
       expect(svg!, agent).toContain('<svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24"')
       expect(svg!, agent).not.toContain('xmlns')
       expect(svg!, agent).not.toContain('http://')
@@ -806,24 +989,39 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
       expect(allElements(doc).some((el) => el.tag === 'svg')).toBe(true)
       expect(allElements(doc).some((el) => 'xmlns' in el.attrs)).toBe(false)
     }
-    // DeepSeek shell agent id maps to the same static brand glyph.
+    // Aliases map to the same static brand glyph/background.
     expect(renderAgentBrandSvg('dsh', '')).toBe(renderAgentBrandSvg('deepseek', ''))
+    expect(renderAgentBrandSvg('agy', '')).toBe(renderAgentBrandSvg('antigravity', ''))
     expect(renderAgentBrandSvg('claude-code', '')).toBe(renderAgentBrandSvg('claude', ''))
+    expect(renderAgentBrandSvg('openai', '')).toBe(renderAgentBrandSvg('codex', ''))
+    expect(renderAgentBrandSvg('cursor-agent', '')).toBe(renderAgentBrandSvg('cursor', ''))
+    expect(renderAgentBrandSvg('opencode2', '')).toBe(renderAgentBrandSvg('opencode', ''))
     expect(renderAgentBrandSvg('MysteryAgent', '')).toBeNull()
     expect(renderAgentBrandSvg('', '')).toBeNull()
 
     const html = renderView(
       stateWithItems([
-        botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'dsh' })
+        botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'dsh' }),
+        // A Bot without raster/emoji avatar falls back to its agent brand.
+        botRow({ id: 'bot-brand-row', kind: 'bot', source: 'bot_item', agent: 'hermes', botName: 'Hermes' })
       ]),
       { now: NOW }
     )
     const doc = parseHtml(html)
     assertSafeDom(doc, html)
-    const avatar = byClass(doc, 'item-avatar-brand')[0]
-    expect(avatar).toBeDefined()
-    expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
-    expect(allElements(avatar).some((el) => el.tag === 'img')).toBe(false)
+    const avatars = byClass(doc, 'item-avatar-brand')
+    expect(avatars).toHaveLength(2)
+    for (const avatar of avatars) {
+      expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
+      expect(allElements(avatar).some((el) => el.tag === 'img')).toBe(false)
+    }
+    expect(avatars[0].attrs.style).toBe(`background-color:${AGENT_BRAND_COLORS.deepseek}`)
+    expect(avatars[1].attrs.style).toBe(`background-color:${AGENT_BRAND_COLORS.hermes}`)
+    const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    expect(panelStyles).toContain('color: #ffffff;')
+    expect(panelStyles).not.toContain('color: var(--ai-primary);')
+    expect(panelStyles).toContain('width: 15px;')
+    expect(panelStyles).toContain('height: 15px;')
     // The full HTML uses no external URLs or lazy-loaded data images.
     expect(html).not.toContain('loading="lazy"')
     const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')

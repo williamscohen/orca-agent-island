@@ -2,14 +2,14 @@
 
 :root {
   color-scheme: dark;
-  --bg: rgba(18, 20, 24, 0.82);
-  --bg-strong: rgba(18, 20, 24, 0.92);
+  --bg: rgba(20, 22, 27, 0.92);
+  --bg-strong: rgba(20, 22, 27, 0.96);
   --line: rgba(255, 255, 255, 0.1);
   --line-strong: rgba(255, 255, 255, 0.16);
   --text: #f5f7fa;
   --text-dim: rgba(245, 247, 250, 0.62);
   --text-faint: rgba(245, 247, 250, 0.4);
-  --shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow: 0 3px 10px rgba(0, 0, 0, 0.32), 0 1px 2px rgba(0, 0, 0, 0.22);
   --green: #34d399;
   --green-soft: rgba(52, 211, 153, 0.16);
   --amber: #fbbf24;
@@ -25,14 +25,14 @@
 
 .shell[data-theme="light"] {
   color-scheme: light;
-  --bg: rgba(249, 250, 252, 0.88);
-  --bg-strong: rgba(252, 253, 255, 0.95);
+  --bg: rgba(250, 251, 253, 0.95);
+  --bg-strong: rgba(252, 253, 255, 0.98);
   --line: rgba(15, 23, 42, 0.09);
   --line-strong: rgba(15, 23, 42, 0.16);
   --text: #111827;
   --text-dim: rgba(17, 24, 39, 0.64);
   --text-faint: rgba(17, 24, 39, 0.42);
-  --shadow: 0 12px 30px rgba(15, 23, 42, 0.18), 0 1px 3px rgba(15, 23, 42, 0.12);
+  --shadow: 0 3px 10px rgba(15, 23, 42, 0.14), 0 1px 2px rgba(15, 23, 42, 0.08);
   --green: #059669;
   --green-soft: rgba(5, 150, 105, 0.13);
   --amber: #d97706;
@@ -69,7 +69,7 @@ body {
   display: flex;
   width: 100vw;
   height: 100vh;
-  padding: var(--shadow-pad, 6px);
+  padding: var(--shadow-pad, 16px);
   align-items: center;
   justify-content: center;
   gap: var(--card-gap, 6px);
@@ -146,8 +146,6 @@ body {
   background: var(--bg);
   border: 0;
   box-shadow: inset 0 0 0 1px var(--line), var(--shadow);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  backdrop-filter: blur(18px) saturate(1.5);
   cursor: grab;
   overflow: visible;
 }
@@ -270,8 +268,13 @@ body {
 
 .brand-icon {
   display: block;
-  width: 76%;
-  height: 76%;
+  width: 70%;
+  height: 70%;
+}
+
+.avatar-brand,
+.row-avatar.avatar-brand {
+  color: #ffffff;
 }
 
 .avatar-emoji,
@@ -405,7 +408,7 @@ body {
   width: var(--avatar-size, 28px);
   height: var(--avatar-size, 28px);
   padding: 0;
-  margin: 0;
+  margin: calc((var(--slot-size, 36px) - var(--avatar-size, 28px)) / 2);
   border: 0;
   border-radius: 50%;
   background: var(--chip);
@@ -501,8 +504,6 @@ body {
   background: var(--bg-strong);
   border: 1px solid var(--line);
   box-shadow: var(--shadow);
-  -webkit-backdrop-filter: blur(22px) saturate(1.5);
-  backdrop-filter: blur(22px) saturate(1.5);
   overflow: hidden;
 }
 
@@ -619,8 +620,8 @@ body {
 }
 
 .row-avatar .brand-icon {
-  width: 72%;
-  height: 72%;
+  width: 68%;
+  height: 68%;
 }
 
 .row-avatar .avatar-glyph {

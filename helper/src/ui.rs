@@ -216,6 +216,67 @@ mod tests {
     }
 
     #[test]
+    fn shadow_pad_covers_shadow_and_overflow_aligns_to_slot_box() {
+        assert!(crate::layout::SHADOW_PAD >= 16.0);
+        assert!(STYLES_CSS.contains("padding: var(--shadow-pad, 16px);"));
+        assert!(STYLES_CSS
+            .contains("margin: calc((var(--slot-size, 36px) - var(--avatar-size, 28px)) / 2);"));
+        // No translucent backdrop blur: the webview surface must be opaque
+        // enough that the transparent window edge never shows a clipped strip.
+        assert!(!STYLES_CSS.contains("backdrop-filter"));
+        assert!(!STYLES_CSS.contains("-webkit-backdrop-filter"));
+
+        // Every --shadow layer's max(offset + blur) stays strictly inside
+        // SHADOW_PAD so the native window never clips the CSS shadow.
+        let mut shadow_extents = Vec::new();
+        for line in STYLES_CSS.lines() {
+            let trimmed = line.trim();
+            let Some(value) = trimmed
+                .strip_prefix("--shadow:")
+                .and_then(|rest| rest.strip_suffix(';'))
+            else {
+                continue;
+            };
+            // Split top-level comma-separated layers; commas inside rgba(...)
+            // must stay together.
+            let mut layers = Vec::new();
+            let mut depth = 0i32;
+            let mut start = 0usize;
+            for (index, ch) in value.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    ',' if depth == 0 => {
+                        layers.push(&value[start..index]);
+                        start = index + 1;
+                    }
+                    _ => {}
+                }
+            }
+            layers.push(&value[start..]);
+            for layer in layers {
+                // The first three whitespace tokens are offset-x, offset-y and
+                // blur; rgb/rgba trailing tokens are ignored.
+                let lengths: Vec<f64> = layer
+                    .split_whitespace()
+                    .take(3)
+                    .filter_map(|token| token.trim_end_matches("px").parse::<f64>().ok())
+                    .collect();
+                assert_eq!(lengths.len(), 3, "parse shadow layer {layer:?}");
+                let extent = (lengths[0].abs() + lengths[2]).max(lengths[1].abs() + lengths[2]);
+                shadow_extents.push(extent);
+            }
+        }
+        assert!(shadow_extents.len() >= 4, "dark and light shadows expected");
+        for extent in shadow_extents {
+            assert!(
+                extent < crate::layout::SHADOW_PAD,
+                "shadow extent {extent} must stay below SHADOW_PAD"
+            );
+        }
+    }
+
+    #[test]
     fn drag_ui_uses_threshold_and_pointer_lifecycle_without_race_timer() {
         assert!(APP_JS.contains("var DRAG_START_THRESHOLD_PX = 4;"));
         assert!(APP_JS.contains("addEventListener('pointermove', continueDrag)"));
@@ -309,7 +370,7 @@ mod tests {
         assert_eq!(payload["metrics"]["avatar"], 46);
         assert_eq!(payload["metrics"]["idleSlot"], 49);
         assert_eq!(payload["metrics"]["badge"], 21);
-        assert_eq!(payload["metrics"]["shadowPad"], 6);
+        assert_eq!(payload["metrics"]["shadowPad"], 16);
         assert_eq!(payload["metrics"]["cardGap"], 6);
         assert_eq!(payload["metrics"]["cardWidth"], 386);
         assert_eq!(payload["metrics"]["cardHeight"], 386);
@@ -363,6 +424,11 @@ mod tests {
         // Issue 1: DeepSeek terminal agent id `dsh` maps to the DeepSeek icon and
         // agent rows enriched with a cached Bot avatar prefer botName.
         assert!(APP_JS.contains("normalized === 'dsh'"));
+        // Round 3 #4: brand icons/colors cover aliases and Bot fallback; the
+        // glyph stays inside the circular avatar without clipping.
+        assert!(APP_JS.contains("brandSvgFor(item.agent)"));
+        assert!(STYLES_CSS.contains(".avatar-brand"));
+        assert!(STYLES_CSS.contains("width: 70%;") || STYLES_CSS.contains(".brand-icon"));
         assert!(APP_JS.contains("preferBotName"));
         assert!(APP_JS.contains("hasCachedAvatar(item)"));
         // Issue 2: overflow is a real button with click toggle, dynamic label

@@ -9,37 +9,93 @@
     '</svg>';
 
   var BRAND_ICONS = {
-    claude:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="currentColor" d="M12 2l1.8 6.4L20 6l-4.4 4.3L22 12l-6.4 1.8L20 18l-6.2-2.2L12 22l-1.8-6.2L4 18l4.4-4.2L2 12l6.4-1.7L4 6l6.2 2.4z"/>' +
-      '</svg>',
-    codex:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/>' +
-      '</svg>',
-    antigravity:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="currentColor" d="M12 3l9 16H3z"/><circle fill="#0b1220" cx="12" cy="14" r="2.3"/>' +
-      '</svg>',
-    gemini:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="currentColor" d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10z"/>' +
-      '</svg>',
-    deepseek:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="currentColor" d="M3 14c3-5 7-7 11-6 2-3 5-4 7-4-1 2-1 4-2 5 2 1 3 3 2 6-2 3-6 5-10 4-4-1-7-2-8-5z"/>' +
-      '<circle fill="#0b1220" cx="15.5" cy="9.5" r="1.1"/>' +
-      '</svg>',
-    cursor:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="currentColor" d="M5 3l14 8-6 2-3 6z"/>' +
-      '</svg>',
-    opencode:
-      '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
-      '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M8 6l-5 6 5 6M16 6l5 6-5 6M13 5l-2 14"/>' +
-      '</svg>'
+    claude: {
+      bg: '#D97757',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M12 3v4.6M12 16.4V21M3 12h4.6M16.4 12H21M5.64 5.64l3.25 3.25M15.11 15.11l3.25 3.25M18.36 5.64l-3.25 3.25M8.89 15.11l-3.25 3.25"/>' +
+        '<circle fill="currentColor" cx="12" cy="12" r="2.1"/></svg>'
+    },
+    codex: {
+      bg: '#10A37F',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<g fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round">' +
+        '<ellipse cx="12" cy="7.6" rx="3.2" ry="5"/>' +
+        '<ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(60 12 12)"/>' +
+        '<ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(120 12 12)"/>' +
+        '<ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(180 12 12)"/>' +
+        '<ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(240 12 12)"/>' +
+        '<ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(300 12 12)"/>' +
+        '</g></svg>'
+    },
+    deepseek: {
+      bg: '#4D6BFE',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="currentColor" fill-rule="evenodd" d="M2.7 13.4c2.2-4.2 6.1-6.3 10-5.5 1.8.4 3.3 1.4 4.4 2.9 1.1-1.3 2.2-2 3.2-2.2.3 1.6-.2 2.9-1.4 4 .8 3.6-2.3 6.3-6.6 6.3-4.1 0-8-1.9-9.6-5.5zM15.4 10.9a1.05 1.05 0 1 0 0 2.1 1.05 1.05 0 0 0 0-2.1z"/>' +
+        '</svg>'
+    },
+    antigravity: {
+      bg: '#2563EB',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M4.2 19.3c2.1-5.2 4.7-10.3 7.8-15.5 3.1 5.2 5.7 10.3 7.8 15.5"/>' +
+        '<path fill="currentColor" d="M9.5 15.8h5l1.1 2.6h-7.2z"/></svg>'
+    },
+    gemini: {
+      bg: '#4285F4',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="currentColor" d="M12 2.2c.7 5.1 4.7 9.1 9.8 9.8-5.1.7-9.1 4.7-9.8 9.8-.7-5.1-4.7-9.1-9.8-9.8 5.1-.7 9.1-4.7 9.8-9.8z"/>' +
+        '</svg>'
+    },
+    cursor: {
+      bg: '#18181B',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" d="M12 2.8l7.8 4.5v9.4L12 21.2l-7.8-4.5V7.3z"/>' +
+        '<path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M4.4 7.4L12 11.9l7.6-4.5M12 11.9v9"/>' +
+        '</svg>'
+    },
+    opencode: {
+      bg: '#334155',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.9"/>' +
+        '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M7.4 9.6l3 2.4-3 2.4M12.4 15.1h4.2"/>' +
+        '</svg>'
+    },
+    hermes: {
+      bg: '#D97706',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="currentColor" d="M3 14.2c3.3.1 6.1 1.3 8.2 3.3l1.2 1.2-1.2 1.2-1.2-1.2c-1.7-1.7-3.9-2.7-6.7-3v-1.5zm3.1-4.9c3.5.3 6.5 1.7 8.8 4.2l1 1.1-1.1.9-.9-1c-2-2.2-4.6-3.4-7.8-3.7V9.3zm3.6-4.1c3 .4 5.5 1.7 7.4 4l1 1.2-1.1.8-.9-1c-1.7-1.9-3.9-3-6.4-3.4V5.2zm4.7-2.3c1.8.5 3.4 1.5 4.7 2.9l1 1.1-1.1.8-.9-1c-1.1-1.1-2.3-1.8-3.7-2.2V2.9z"/>' +
+        '</svg>'
+    },
+    copilot: {
+      bg: '#24292F',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M5.2 8.2C6.3 6 8.7 4.6 12 4.6s5.7 1.4 6.8 3.6c1 2.1.4 4.4-.9 6.3l-1.2 2c-.7 1.2-2 1.9-3.4 1.9H10.7c-1.4 0-2.7-.7-3.4-1.9l-1.2-2c-1.3-1.9-1.9-4.2-.9-6.3z"/>' +
+        '<circle fill="currentColor" cx="9.2" cy="11.2" r="1.25"/><circle fill="currentColor" cx="14.8" cy="11.2" r="1.25"/>' +
+        '<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M9.7 15.2c1.5.8 3.1.8 4.6 0"/></svg>'
+    },
+    kimi: {
+      bg: '#0EA5E9',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="currentColor" d="M14.8 3.1a8.8 8.8 0 1 0 6.1 9.5 6.8 6.8 0 0 1-6.1-9.5z"/>' +
+        '<path fill="currentColor" d="M17.4 4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z"/></svg>'
+    },
+    qwen: {
+      bg: '#6366F1',
+      svg:
+        '<svg class="brand-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" d="M18.4 8.2A8 8 0 1 0 19.1 13"/>' +
+        '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" d="M14.1 14.1l5.4 5.4"/></svg>'
+    }
   };
-  var BRAND_KEYS = ['antigravity', 'opencode', 'deepseek', 'gemini', 'claude', 'cursor', 'codex'];
 
   var DEFAULT_AVATAR_BG = '#b3dbf4';
   var MAX_AVATAR_KEY_CHARS = 128;
@@ -56,7 +112,7 @@
     avatar: 28,
     idleSlot: 30,
     badge: 13,
-    shadowPad: 6,
+    shadowPad: 16,
     cardGap: 6,
     edgeMargin: 8,
     cardWidth: 286,
@@ -382,11 +438,21 @@
     if (!normalized) {
       return null;
     }
-    if (normalized === 'dsh') {
+    if (normalized === 'dsh' || normalized === 'reasonix' || normalized.indexOf('deepseek') !== -1) {
       return BRAND_ICONS.deepseek;
     }
-    for (var i = 0; i < BRAND_KEYS.length; i += 1) {
-      var key = BRAND_KEYS[i];
+    if (normalized === 'agy' || normalized.indexOf('antigravity') !== -1) {
+      return BRAND_ICONS.antigravity;
+    }
+    if (normalized === 'openai' || normalized.indexOf('codex') !== -1) {
+      return BRAND_ICONS.codex;
+    }
+    if (normalized.indexOf('claude') !== -1) {
+      return BRAND_ICONS.claude;
+    }
+    var keys = ['gemini', 'cursor', 'opencode', 'hermes', 'copilot', 'kimi', 'qwen'];
+    for (var i = 0; i < keys.length; i += 1) {
+      var key = keys[i];
       if (normalized.indexOf(key) !== -1) {
         return BRAND_ICONS[key];
       }
@@ -410,11 +476,9 @@
     if (isValidAvatarEmoji(item.avatarEmoji)) {
       return { kind: 'emoji', text: item.avatarEmoji };
     }
-    if (item.kind === 'agent') {
-      var svg = brandSvgFor(item.agent);
-      if (svg) {
-        return { kind: 'brand', svg: svg, bg: colorFor(textOr(item.agent, name)) };
-      }
+    var brand = brandSvgFor(item.agent);
+    if (brand) {
+      return { kind: 'brand', svg: brand.svg, bg: brand.bg };
     }
     return { kind: 'initial', text: initialOf(name), bg: colorFor(name) };
   }

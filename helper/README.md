@@ -34,12 +34,12 @@ src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测
 ```bash
 cd helper
 
-cargo test --locked                # 102 个平台无关单测（当前 Windows 本地）
+cargo test --locked                # 103 个平台无关单测（当前 Windows 本地）
 cargo fmt --all -- --check
 cargo build --release --locked     # 当前平台 Release 构建
 ```
 
-Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **620,544 字节（0.592 MiB）**（较上一轮 +6,144 字节，来自 `bottom` 水平停靠、自由拖拽智能定边、溢出按钮点击/滚轮滚动、静态 Agent 品牌图标与延迟头像名称更新）。
+Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **624,128 字节（0.595 MiB）**（较上一轮 +3,584 字节，来自固定 16 逻辑像素阴影安全边距、无 `backdrop-filter` 的实色表面、扩展内联品牌 SVG（Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen，Bot 也回退）及溢出盒对齐）。
 
 跨目标类型检查（本地无 Apple 工具链时）：
 
@@ -87,14 +87,14 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 | `CARD_WIDTH` / `CARD_HEIGHT` | 336 / 336 | 悬停卡片尺寸 |
 | `CARD_GAP` | 6 | 卡片与胶囊间距 |
 | `EDGE_MARGIN` | 10 | 距工作区边缘的边距 |
-| `SHADOW_PAD` | 6 | 窗口四周留给阴影/抗锯齿的透明边距 |
+| `SHADOW_PAD` | 16 | 窗口四周固定留给阴影/抗锯齿的透明边距（逻辑像素，不随 UI 缩放缩小；CSS 阴影 offset+blur 严格小于该值） |
 
-停靠左/右时胶囊垂直居中贴边，顶部/底部停靠时水平居中贴顶/贴底（`bottom` 为默认居底，卡片向上展开）；自由拖拽松手由 `settle_free_drag` 智能定边：落点距顶/底 ≤ 96 px（乘 DPI 缩放）且比左右更近时切为水平 `top`/`bottom`，否则保持垂直 `left`/`right`（按屏幕左右半区）；换向时保留落点水平/垂直中心（贴边时保留侧边位置、切到底部时对齐原底边），绝不回弹居中；窗口大于工作区时钳制到工作区起点；多显示器混合 DPI 通过平台传入的缩放因子换算。
+窗口逻辑尺寸在胶囊/卡片外统一加上固定 16 逻辑像素阴影边距，CSS 阴影传播范围小于该边距，溢出按钮盒与槽位尺寸一致，避免悬停卡片阴影和控件被裁切。停靠左/右时胶囊垂直居中贴边，顶部/底部停靠时水平居中贴顶/贴底（`bottom` 为默认居底，卡片向上展开）；自由拖拽松手由 `settle_free_drag` 智能定边：落点距顶/底 ≤ 96 px（乘 DPI 缩放）且比左右更近时切为水平 `top`/`bottom`，否则保持垂直 `left`/`right`（按屏幕左右半区）；换向时保留落点水平/垂直中心（贴边时保留侧边位置、切到底部时对齐原底边），绝不回弹居中；窗口大于工作区时钳制到工作区起点；多显示器混合 DPI 通过平台传入的缩放因子换算。
 
 ## 安全边界
 
 - 协议输入全部按不可信数据校验：未知字段忽略，非法 JSON / 未知 `type` / 字段不合法 / 超长行丢弃且不退出；不执行任何外部命令或网络请求。
-- 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`，不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns` 外链（`ui.rs` 单测会扫描）。
+- 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`，不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns` 外链（`ui.rs` 单测会扫描）；品牌图标是 `app.js` 内的静态内联 SVG 常量。
 - WebView IPC 命令白名单：`ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息。
 - `stdin` 读到 EOF 立即退出并清理全局钩子；`shutdown` 消息使进程正常退出；WebView 心跳 2 s，8 s 无心跳或 10 s 页面未就绪触发重建（300 ms → 1000 ms 退避，最多连续 4 次后上报 `error { fatal: true }` 并退出）。
 

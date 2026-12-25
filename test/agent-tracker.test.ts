@@ -3,6 +3,7 @@ import {
   AgentTracker,
   countItems,
   deriveAgentState,
+  inferAgentKind,
   isTerminalState,
   itemSortRank,
   nextUnreadFlag,
@@ -335,6 +336,216 @@ describe('AgentTracker snapshot', () => {
   })
 })
 
+describe('Coding Agent name inference, session fallback and async backfill', () => {
+  function workspaceList() {
+    return {
+      workspaces: [
+        {
+          id: 'ws-1',
+          kind: 'worktree',
+          name: 'repo-a',
+          path: '/work/repo-a',
+          branch: 'feat/a',
+          hostId: 'local',
+          status: { state: 'active', unread: false, terminalCount: 1, lastActivityAt: T0 }
+        }
+      ]
+    }
+  }
+
+  it('infers known agent aliases with safe word boundaries and ignores paths/soft substrings', () => {
+    expect(inferAgentKind('Claude Code')).toBe('claude')
+    expect(inferAgentKind('claude-code')).toBe('claude')
+    expect(inferAgentKind('openclaude')).toBe('claude')
+    expect(inferAgentKind('Codex CLI')).toBe('codex')
+    expect(inferAgentKind('openai')).toBe('codex')
+    expect(inferAgentKind('Antigravity')).toBe('antigravity')
+    expect(inferAgentKind('agy')).toBe('antigravity')
+    expect(inferAgentKind('gemini-cli')).toBe('gemini')
+    expect(inferAgentKind('deepseek')).toBe('deepseek')
+    expect(inferAgentKind('dsh')).toBe('deepseek')
+    expect(inferAgentKind('reasonix')).toBe('deepseek')
+    expect(inferAgentKind('cursor-agent')).toBe('cursor')
+    expect(inferAgentKind('opencode2')).toBe('opencode')
+    expect(inferAgentKind('hermes')).toBe('hermes')
+    expect(inferAgentKind('copilot')).toBe('copilot')
+    expect(inferAgentKind('kimi-k2')).toBe('kimi')
+    expect(inferAgentKind('qwen3')).toBe('qwen')
+    expect(inferAgentKind('aider')).toBe('aider')
+    expect(inferAgentKind('cline')).toBe('cline')
+    expect(inferAgentKind('kiro')).toBe('kiro')
+    expect(inferAgentKind('droid')).toBe('droid')
+    expect(inferAgentKind('devin')).toBe('devin')
+    // Path-like project directory names and accidental substrings do not match.
+    expect(inferAgentKind('/work/claude-project')).toBeUndefined()
+    expect(inferAgentKind('C:\\work\\codex-demo')).toBeUndefined()
+    expect(inferAgentKind('strategy')).toBeUndefined()
+    expect(inferAgentKind('repository')).toBeUndefined()
+    expect(inferAgentKind('mystery')).toBeUndefined()
+    expect(inferAgentKind(null, undefined, '')).toBeUndefined()
+  })
+
+  it('reloadSnapshot falls back to session.agent and then safe inference', async () => {
+    const host = new MockHost()
+    const logs: string[] = []
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agents.list', () => ({
+        agents: [
+          { terminalId: 't-session', title: '普通任务', agent: null, state: 'working', stateStartedAt: T0, sessionId: 's-gemini', task: null },
+          { terminalId: 't-title', title: 'Codex CLI', agent: null, state: 'working', stateStartedAt: T0, sessionId: null, task: null },
+          { terminalId: 't-path', title: '/work/claude-project', agent: null, state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+        ]
+      }))
+      .on('agent.listSessions', () => ({
+        sessions: [
+          { sessionId: 's-gemini', agent: 'gemini', title: '会话', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 10, running: true }
+        ]
+      }))
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0, log: (m) => logs.push(m) })
+    await tracker.init()
+    expect(tracker.getEntry('agent:ws-1:t-session')?.agent).toBe('gemini')
+    expect(tracker.getEntry('agent:ws-1:t-title')?.agent).toBe('codex')
+    expect(tracker.getEntry('agent:ws-1:t-path')?.agent).toBeUndefined()
+    expect(logs).toEqual([])
+  })
+
+  it('handleAgentEvent fills agent from cached session or title/pane/terminal inference', async () => {
+    const host = new MockHost()
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agents.list', () => ({ agents: [] }))
+      .on('agent.listSessions', () => ({
+        sessions: [
+          { sessionId: 's-hermes', agent: 'hermes', title: '会话', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 10, running: true }
+        ]
+      }))
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const bySession = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-session',
+      sessionId: 's-hermes',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    expect(bySession.entry.agent).toBe('hermes')
+    const byTitle = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-title',
+      title: 'Antigravity',
+      state: 'working',
+      receivedAt: T0 + 20
+    })
+    expect(byTitle.entry.agent).toBe('antigravity')
+    const byTerminal = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-terminal',
+      terminalId: 'terminal-claude-123',
+      state: 'working',
+      receivedAt: T0 + 30
+    })
+    expect(byTerminal.entry.agent).toBe('claude')
+    const unknown = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-unknown',
+      terminalId: 'term-42',
+      title: '普通窗口',
+      state: 'working',
+      receivedAt: T0 + 40
+    })
+    expect(unknown.entry.agent).toBeUndefined()
+
+    // An existing entry missing agent is filled on a later event too.
+    const existing = tracker.getEntry(unknown.entry.id)!
+    expect(existing.agent).toBeUndefined()
+    const filled = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-unknown',
+      terminalId: 'term-42',
+      title: 'Codex',
+      state: 'working',
+      receivedAt: T0 + 50
+    })
+    expect(filled.entry.agent).toBe('codex')
+  })
+
+  it('backfills missing agent names asynchronously per workspace with debounce and quiet errors', async () => {
+    const host = new MockHost()
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agents.list', () => ({ agents: [] }))
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const changes: string[] = []
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => T0,
+      log: (message) => changes.push(`log:${message}`),
+      onChange: (reason) => changes.push(reason)
+    })
+    await tracker.init()
+    let backfillCalls = 0
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    host.on('agents.list', async (params) => {
+      const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+      if (workspaceId !== 'ws-1') return { agents: [] }
+      backfillCalls += 1
+      await gate
+      return {
+        agents: [
+          { terminalId: 't-new', title: '新终端', agent: 'kimi', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+        ]
+      }
+    })
+    // Two events in the same burst for the same workspace schedule one call.
+    const first = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-new',
+      terminalId: 't-new',
+      title: '新终端',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    const second = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-new-2',
+      terminalId: 't-new-2',
+      title: '另一个新终端',
+      state: 'working',
+      receivedAt: T0 + 11
+    })
+    // Non-blocking: events return before the host read completes.
+    expect(first.entry.agent).toBeUndefined()
+    expect(second.entry.agent).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(backfillCalls).toBe(1)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tracker.getEntry('agent:ws-1:t-new')?.agent).toBe('kimi')
+    expect(tracker.getEntry('agent:ws-1:t-new-2')?.agent).toBeUndefined()
+    expect(changes).toContain('agent-backfill')
+
+    // Failures are swallowed and recorded through the logger only.
+    host.on('agents.list', () => {
+      throw new Error('agents.list denied')
+    })
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-error',
+      terminalId: 't-error',
+      title: '无 agent 终端',
+      state: 'working',
+      receivedAt: T0 + 20
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(changes.some((entry) => entry.startsWith('log:agents.list 回填失败'))).toBe(true)
+    expect(tracker.getEntry('agent:ws-1:t-error')?.agent).toBeUndefined()
+  })
+})
+
 describe('AgentTracker events', () => {
   async function setup() {
     const { host } = makeHost()
@@ -536,5 +747,24 @@ describe('AgentTracker events', () => {
     expect(regular?.target).toEqual({ type: 'terminal', workspaceId: 'ws-1', terminalId: 't1' })
     // The synthesized pane row serializes without the internal path.
     expect(JSON.stringify(tracker.getEntries().find((row) => row.id === transition.entry.id))).not.toContain('/work/repo-a')
+  })
+
+  it('upgrades a pane-only workspace fallback target once terminalId arrives', async () => {
+    const { tracker } = await setup()
+    const paneKey = 'late-terminal-pane'
+    const first = tracker.handleAgentEvent(
+      payload({ workspaceId: 'ws-1', paneKey, terminalId: undefined, title: 'Orca 继续开发', state: 'working', receivedAt: T0 + 10 })
+    )
+    expect(first.entry.target).toEqual({ type: 'workspace', workspaceId: 'ws-1' })
+    const second = tracker.handleAgentEvent(
+      payload({ workspaceId: 'ws-1', paneKey, terminalId: 't-late', title: 'Orca 继续开发', state: 'working', receivedAt: T0 + 20 })
+    )
+    expect(second.entry.id).toBe(first.entry.id)
+    expect(second.entry.terminalId).toBe('t-late')
+    expect(second.entry.target).toEqual({
+      type: 'terminal',
+      workspaceId: 'ws-1',
+      terminalId: 't-late'
+    })
   })
 })

@@ -10,7 +10,7 @@ use crate::protocol::{CustomPosition, DockEdge, MAX_ITEMS_IN_CAPSULE};
 
 /// Base dimensions at the default 0.8 display scale (logical/CSS px).
 pub const DEFAULT_UI_SCALE: f64 = 0.8;
-pub const SHADOW_PAD: f64 = 6.0;
+pub const SHADOW_PAD: f64 = 16.0;
 pub const CAPSULE_THICKNESS_AT_DEFAULT: f64 = 48.0;
 pub const CAPSULE_PAD_AT_DEFAULT: f64 = 8.0;
 pub const SLOT_AT_DEFAULT: f64 = 36.0;
@@ -644,16 +644,16 @@ mod tests {
         assert_eq!(
             right,
             LogicalSize {
-                width: 60.0,
-                height: 136.0
+                width: 80.0,
+                height: 156.0
             }
         );
         let top = logical_window_size(DockEdge::Top, false, 3);
         assert_eq!(
             top,
             LogicalSize {
-                width: 136.0,
-                height: 60.0
+                width: 156.0,
+                height: 80.0
             }
         );
     }
@@ -664,31 +664,31 @@ mod tests {
         assert_eq!(
             right,
             LogicalSize {
-                width: 352.0,
-                height: 298.0
+                width: 372.0,
+                height: 318.0
             }
         );
         let top = logical_window_size(DockEdge::Top, true, 1);
         assert_eq!(
             top,
             LogicalSize {
-                width: 298.0,
-                height: 352.0
+                width: 318.0,
+                height: 372.0
             }
         );
         // Long capsules win over the card height (9 slots at 12 items).
         let tall = logical_window_size(DockEdge::Right, true, 12);
-        assert_eq!(tall.height, 340.0 + 12.0);
+        assert_eq!(tall.height, 340.0 + 32.0);
     }
 
     #[test]
     fn right_dock_is_centered_vertically_and_hugs_right_edge() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let r = place(DockEdge::Right, false, 3, w, 1.0);
-        assert_eq!(r.width, 60);
-        assert_eq!(r.height, 136);
-        assert_eq!(r.x, 1920 - 8 - 60);
-        assert_eq!(r.y, ((1040.0_f64 - 136.0) / 2.0).round() as i32);
+        assert_eq!(r.width, 80);
+        assert_eq!(r.height, 156);
+        assert_eq!(r.x, 1920 - 8 - 80);
+        assert_eq!(r.y, ((1040.0_f64 - 156.0) / 2.0).round() as i32);
     }
 
     #[test]
@@ -696,8 +696,8 @@ mod tests {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let r = place(DockEdge::Left, false, 1, w, 1.0);
         assert_eq!(r.x, 8);
-        assert_eq!(r.width, 60);
-        assert_eq!(r.height, 64);
+        assert_eq!(r.width, 80);
+        assert_eq!(r.height, 84);
     }
 
     #[test]
@@ -705,8 +705,8 @@ mod tests {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let r = place(DockEdge::Top, false, 3, w, 1.0);
         assert_eq!(r.y, 8);
-        assert_eq!(r.height, 60);
-        assert_eq!(r.x, ((1920.0_f64 - 136.0) / 2.0).round() as i32);
+        assert_eq!(r.height, 80);
+        assert_eq!(r.x, ((1920.0_f64 - 156.0) / 2.0).round() as i32);
     }
 
     #[test]
@@ -718,8 +718,8 @@ mod tests {
             expanded.x + expanded.width as i32,
             collapsed.x + collapsed.width as i32
         );
-        assert_eq!(expanded.width, 352);
-        assert_eq!(expanded.height, 298);
+        assert_eq!(expanded.width, 372);
+        assert_eq!(expanded.height, 318);
         assert!(expanded.x < collapsed.x);
     }
 
@@ -735,21 +735,21 @@ mod tests {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let expanded = place(DockEdge::Top, true, 2, w, 1.0);
         assert_eq!(expanded.y, 8);
-        assert_eq!(expanded.height, 352);
+        assert_eq!(expanded.height, 372);
     }
 
     #[test]
     fn mixed_dpi_scales_sizes_and_margins() {
         let w = work(0.0, 0.0, 2560.0, 1400.0);
         let r125 = place(DockEdge::Right, false, 3, w, 1.25);
-        // 60*1.25=75, 136*1.25=170, margin 8*1.25=10
-        assert_eq!(r125.width, 75);
-        assert_eq!(r125.height, 170);
-        assert_eq!(r125.x, 2560 - 10 - 75);
+        // 80*1.25=100, 156*1.25=195, margin 8*1.25=10
+        assert_eq!(r125.width, 100);
+        assert_eq!(r125.height, 195);
+        assert_eq!(r125.x, 2560 - 10 - 100);
         let r150 = place(DockEdge::Top, false, 3, w, 1.5);
-        // 136*1.5=204, 60*1.5=90, margin 8*1.5=12
-        assert_eq!(r150.height, 90);
-        assert_eq!(r150.width, 204);
+        // 156*1.5=234, 80*1.5=120, margin 8*1.5=12
+        assert_eq!(r150.height, 120);
+        assert_eq!(r150.width, 234);
         assert_eq!(r150.y, 12);
     }
 
@@ -759,7 +759,7 @@ mod tests {
         let left = place(DockEdge::Left, false, 1, w, 1.0);
         assert_eq!(left.x, -1912);
         let right = place(DockEdge::Right, false, 1, w, 1.0);
-        assert_eq!(right.x, -8 - 60);
+        assert_eq!(right.x, -8 - 80);
         let top = place(DockEdge::Top, false, 1, w, 1.0);
         assert_eq!(top.y, -192);
         assert!(left.y >= -192);
@@ -805,7 +805,9 @@ mod tests {
         assert_eq!(at80.avatar, 28);
         assert_eq!(at80.idle_slot, 30);
         assert_eq!(at80.badge, 13);
-        assert_eq!(at80.shadow_pad, 6);
+        assert_eq!(at80.shadow_pad, 16);
+        assert!(SHADOW_PAD >= 16.0);
+        assert_eq!(SHADOW_PAD, 16.0);
         assert_eq!(at80.card_gap, 6);
         assert_eq!(at80.edge_margin, 8);
         assert_eq!(at80.card_width, 286);
@@ -897,8 +899,8 @@ mod tests {
         let p = place_detailed(DockEdge::Right, false, 3, w, 1.0, 0.8, Some(pos));
         assert_eq!(p.rect.x, 400);
         assert_eq!(p.rect.y, 300);
-        assert_eq!(p.rect.width, 60);
-        assert_eq!(p.rect.height, 136);
+        assert_eq!(p.rect.width, 80);
+        assert_eq!(p.rect.height, 156);
         assert_eq!(p.card_side, CardSide::Right);
 
         // Out-of-range positions clamp into the work area, not to an edge.
@@ -914,7 +916,7 @@ mod tests {
                 y: -500.0,
             }),
         );
-        assert_eq!(far.rect.x, 1920 - 60);
+        assert_eq!(far.rect.x, 1920 - 80);
         assert_eq!(far.rect.y, 0);
         let neg = place_detailed(
             DockEdge::Right,
@@ -1103,10 +1105,10 @@ mod tests {
     fn bottom_dock_is_horizontal_centered_bottom_with_card_above() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let collapsed = place(DockEdge::Bottom, false, 3, w, 1.0);
-        assert_eq!(collapsed.y, 1040 - 8 - 60);
-        assert_eq!(collapsed.height, 60);
-        assert_eq!(collapsed.width, 136);
-        assert_eq!(collapsed.x, ((1920.0_f64 - 136.0) / 2.0).round() as i32);
+        assert_eq!(collapsed.y, 1040 - 8 - 80);
+        assert_eq!(collapsed.height, 80);
+        assert_eq!(collapsed.width, 156);
+        assert_eq!(collapsed.x, ((1920.0_f64 - 156.0) / 2.0).round() as i32);
         assert_eq!(default_card_side(DockEdge::Bottom), CardSide::Top);
         let p = place_detailed(DockEdge::Bottom, false, 3, w, 1.0, 0.8, None);
         assert_eq!(p.card_side, CardSide::Top);
@@ -1136,8 +1138,8 @@ mod tests {
     fn bottom_dock_supports_negative_origin_and_mixed_dpi() {
         let w = work(-1920.0, -200.0, 1920.0, 1080.0);
         let r = place(DockEdge::Bottom, false, 1, w, 1.0);
-        assert_eq!(r.y, -200 + 1080 - 8 - 60);
-        assert_eq!(r.height, 60);
+        assert_eq!(r.y, -200 + 1080 - 8 - 80);
+        assert_eq!(r.height, 80);
         let dpi = place(
             DockEdge::Bottom,
             false,
@@ -1145,9 +1147,9 @@ mod tests {
             work(0.0, 0.0, 2560.0, 1400.0),
             1.5,
         );
-        assert_eq!(dpi.width, 204);
-        assert_eq!(dpi.height, 90);
-        assert_eq!(dpi.y, 1400 - 12 - 90);
+        assert_eq!(dpi.width, 234);
+        assert_eq!(dpi.height, 120);
+        assert_eq!(dpi.y, 1400 - 12 - 120);
     }
 
     #[test]
@@ -1163,8 +1165,8 @@ mod tests {
         };
         let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8);
         assert_eq!(edge, DockEdge::Top);
-        assert_eq!(pos, CustomPosition { x: 762.0, y: 10.0 });
-        assert_eq!(pos.x + 136.0 / 2.0, 830.0);
+        assert_eq!(pos, CustomPosition { x: 752.0, y: 10.0 });
+        assert_eq!(pos.x + 156.0 / 2.0, 830.0);
         // Exact HORIZONTAL_ZONE_PX boundary counts as horizontal.
         let boundary = PixelRect {
             x: 300,
@@ -1174,7 +1176,7 @@ mod tests {
         };
         let (edge, pos) = settle_free_drag(boundary, w, 1.0, DockEdge::Right, 3, 0.8);
         assert_eq!(edge, DockEdge::Top);
-        assert_eq!(pos, CustomPosition { x: 262.0, y: 96.0 });
+        assert_eq!(pos, CustomPosition { x: 252.0, y: 96.0 });
         // One pixel below the boundary stays vertical with the released top-left.
         let outside = PixelRect {
             x: 300,
@@ -1207,7 +1209,7 @@ mod tests {
             (
                 DockEdge::Right,
                 CustomPosition {
-                    x: 1850.0,
+                    x: 1840.0,
                     y: 400.0
                 }
             )
@@ -1226,9 +1228,9 @@ mod tests {
         };
         let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8);
         assert_eq!(edge, DockEdge::Bottom);
-        assert_eq!(pos, CustomPosition { x: 762.0, y: 960.0 });
-        assert_eq!(pos.y + 60.0, rect.bottom());
-        assert_eq!(pos.x + 136.0 / 2.0, rect.center().0);
+        assert_eq!(pos, CustomPosition { x: 752.0, y: 940.0 });
+        assert_eq!(pos.y + 80.0, rect.bottom());
+        assert_eq!(pos.x + 156.0 / 2.0, rect.center().0);
         // Overshooting the work area clamps the bottom anchor inside work.
         let beyond = PixelRect {
             x: 800,
@@ -1238,7 +1240,7 @@ mod tests {
         };
         let (edge, pos) = settle_free_drag(beyond, w, 1.0, DockEdge::Right, 3, 0.8);
         assert_eq!(edge, DockEdge::Bottom);
-        assert_eq!(pos, CustomPosition { x: 762.0, y: 980.0 });
+        assert_eq!(pos, CustomPosition { x: 752.0, y: 960.0 });
     }
 
     #[test]
@@ -1257,12 +1259,12 @@ mod tests {
         assert_eq!(
             pos,
             CustomPosition {
-                x: 1038.0,
-                y: 462.0
+                x: 1028.0,
+                y: 452.0
             }
         );
-        assert_eq!(pos.x + 30.0, centered.center().0);
-        assert_eq!(pos.y + 68.0, centered.center().1);
+        assert_eq!(pos.x + 40.0, centered.center().0);
+        assert_eq!(pos.y + 78.0, centered.center().1);
         // Near the left edge: keep the 20px left margin instead of recentering.
         let near_left = PixelRect {
             x: 20,
@@ -1272,7 +1274,7 @@ mod tests {
         };
         let (edge, pos) = settle_free_drag(near_left, w, 1.0, DockEdge::Top, 3, 0.8);
         assert_eq!(edge, DockEdge::Left);
-        assert_eq!(pos, CustomPosition { x: 20.0, y: 462.0 });
+        assert_eq!(pos, CustomPosition { x: 20.0, y: 452.0 });
         // Near the right edge: keep the 24px right margin.
         let near_right = PixelRect {
             x: 1760,
@@ -1285,11 +1287,11 @@ mod tests {
         assert_eq!(
             pos,
             CustomPosition {
-                x: 1836.0,
-                y: 462.0
+                x: 1816.0,
+                y: 452.0
             }
         );
-        assert_eq!(w.right() - (pos.x + 60.0), 24.0);
+        assert_eq!(w.right() - (pos.x + 80.0), 24.0);
     }
 
     #[test]
@@ -1328,8 +1330,8 @@ mod tests {
         assert_eq!(
             pos,
             CustomPosition {
-                x: 1920.0 - 136.0,
-                y: 1040.0 - 60.0
+                x: 1920.0 - 156.0,
+                y: 1040.0 - 80.0
             }
         );
     }
@@ -1338,7 +1340,7 @@ mod tests {
     fn settle_free_drag_scales_zone_and_sizes_with_dpi_and_negative_monitor() {
         let w = work(0.0, 0.0, 2400.0, 1300.0);
         // 96 logical px * 1.25 DPI = 120 physical px zone; horizontal size is
-        // 136*1.25=170, vertical 60*1.25=75.
+        // 156*1.25=195, vertical 80*1.25=100.
         let inside = PixelRect {
             x: 1000,
             y: 110,
@@ -1347,8 +1349,8 @@ mod tests {
         };
         let (edge, pos) = settle_free_drag(inside, w, 1.25, DockEdge::Right, 3, 0.8);
         assert_eq!(edge, DockEdge::Top);
-        assert_eq!(pos, CustomPosition { x: 952.5, y: 110.0 });
-        assert_eq!(pos.x + 170.0 / 2.0, inside.center().0);
+        assert_eq!(pos, CustomPosition { x: 940.0, y: 110.0 });
+        assert_eq!(pos.x + 195.0 / 2.0, inside.center().0);
         let outside = PixelRect {
             x: 1000,
             y: 121,
@@ -1377,7 +1379,7 @@ mod tests {
         assert_eq!(
             pos,
             CustomPosition {
-                x: -1038.0,
+                x: -1048.0,
                 y: -175.0
             }
         );

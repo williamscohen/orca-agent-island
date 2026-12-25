@@ -8,12 +8,16 @@ import {
   DEFAULT_MASCOT_BG,
   MAX_BOT_FOLDERS,
   MAX_BOT_JSON_BYTES,
+  MAX_AVAILABLE_MASCOTS,
   MAX_MASCOT_BYTES,
   MAX_UPLOAD_BYTES,
   applyBotAvatarFields,
   hasPngMagic,
   hasWebpMagic,
   isWorkspaceInBotFolder,
+  listAvailableMascots,
+  resetAvailableMascotsCache,
+  resolveAvatarSpec,
   resolveOrcaAssetsDirCandidates
 } from '../src/bot-avatar'
 import type { IslandItemView } from '../src/types'
@@ -520,5 +524,201 @@ describe('bot-avatar workspace folder matching', () => {
       expect(isWorkspaceInBotFolder(folderDir.toUpperCase(), botsRoot, 'alpha')).toBe(true)
       expect(isWorkspaceInBotFolder(path.join(folderDir, 'SUB'), botsRoot, 'ALPHA')).toBe(true)
     }
+  })
+})
+
+describe('resolveAvatarSpec offline resolution', () => {
+  let assetsDir = ''
+
+  beforeEach(async () => {
+    resetAvailableMascotsCache()
+    assetsDir = path.join(root, 'spec-assets')
+    await mkdir(assetsDir, { recursive: true })
+  })
+
+  afterEach(() => {
+    resetAvailableMascotsCache()
+  })
+
+  async function writeSpecAsset(name: string, bytes: Buffer): Promise<string> {
+    const file = path.join(assetsDir, name)
+    await writeFile(file, bytes)
+    return file
+  }
+
+  it('resolves mascot specs to bounded local WebP data with validated background', async () => {
+    const good = webpBytes('mascot-good')
+    await writeSpecAsset('A1-zzzz.webp', good)
+    await writeSpecAsset('B2-cut-aaaa.webp', webpBytes('cut'))
+    await writeSpecAsset('C3-rim-bbbb.webp', webpBytes('rim'))
+    await writeSpecAsset('D4-bad.webp', Buffer.from('RIFF\x10\x00\x00\x00XXXXnot-webp'))
+    const options = { orcaAssetsDir: assetsDir }
+
+    expect(resolveAvatarSpec('mascot:A1', '#AbCd12', options)).toEqual({
+      avatarKey: 'mascot:A1',
+      avatarBg: '#AbCd12',
+      dataUri: `data:image/webp;base64,${good.toString('base64')}`
+    })
+    // Missing or malformed colour falls back to the default mascot background.
+    expect(resolveAvatarSpec('mascot:A1', undefined, options)).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: DEFAULT_MASCOT_BG
+    })
+    expect(resolveAvatarSpec('mascot:A1', 'red;background:url(x)', options)).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: DEFAULT_MASCOT_BG
+    })
+    // Missing local files, variants and bad magic never resolve.
+    for (const spec of ['mascot:Z9', 'mascot:B2', 'mascot:C3', 'mascot:D4', 'mascot:bad id!', 'mascot:']) {
+      expect(resolveAvatarSpec(spec, '#112233', options), spec).toBeNull()
+    }
+  })
+
+  it('sanitizes emoji and rejects URL-like or upload specs without local files', async () => {
+    const options = { orcaAssetsDir: assetsDir }
+    expect(resolveAvatarSpec('🦄', '#112233', options)).toEqual({ avatarEmoji: '🦄' })
+    expect(resolveAvatarSpec(' \u0001A\u0007B ', undefined, options)).toEqual({ avatarEmoji: 'AB' })
+    expect(resolveAvatarSpec('😀'.repeat(10), undefined, options)).toEqual({ avatarEmoji: '😀'.repeat(8) })
+    expect(resolveAvatarSpec('a'.repeat(15) + '😀', undefined, options)).toEqual({
+      avatarEmoji: 'a'.repeat(15)
+    })
+    expect(resolveAvatarSpec('\u0007\u0000', undefined, options)).toBeNull()
+    expect(resolveAvatarSpec('a'.repeat(300), undefined, options)).toBeNull()
+    for (const spec of [
+      'https://example.invalid/a.png',
+      'http://example.invalid/a.png',
+      'data:image/png;base64,AAAA',
+      'upload:v1',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      '//example.invalid/a.png',
+      '  HTTPS://example.invalid/a.png  ',
+      '',
+      '   '
+    ]) {
+      expect(resolveAvatarSpec(spec, undefined, options), spec).toBeNull()
+    }
+    expect(resolveAvatarSpec(null, undefined, options)).toBeNull()
+    expect(resolveAvatarSpec(42, undefined, options)).toBeNull()
+
+    // `upload:` only resolves when a local avatar.png is present and valid PNG.
+    const uploadDir = path.join(root, 'spec-upload')
+    await mkdir(uploadDir, { recursive: true })
+    expect(resolveAvatarSpec('upload:v1', undefined, { ...options, uploadDir })).toBeNull()
+    const png = pngBytes('spec-upload')
+    await writeFile(path.join(uploadDir, 'avatar.png'), png)
+    const resolved = resolveAvatarSpec('upload:v1', undefined, { ...options, uploadDir })
+    expect(resolved?.avatarKey).toMatch(/^upload:v1:/)
+    expect(resolved?.dataUri).toBe(`data:image/png;base64,${png.toString('base64')}`)
+    expect(resolved?.avatarBg).toBeUndefined()
+  })
+})
+
+describe('listAvailableMascots bounded scanning and cache', () => {
+  let dirA = ''
+  let dirB = ''
+
+  beforeEach(async () => {
+    resetAvailableMascotsCache()
+    dirA = path.join(root, 'assets-a')
+    dirB = path.join(root, 'assets-b')
+    await mkdir(dirA, { recursive: true })
+    await mkdir(dirB, { recursive: true })
+  })
+
+  afterEach(() => {
+    resetAvailableMascotsCache()
+  })
+
+  async function writeMascot(dir: string, name: string, bytes: Buffer): Promise<string> {
+    const file = path.join(dir, name)
+    await writeFile(file, bytes)
+    return file
+  }
+
+  it('resolves valid WebPs, skips variants/bad magic/oversize, dedupes and sorts naturally', async () => {
+    const a1 = webpBytes('a1')
+    const a2 = webpBytes('a2')
+    const a10 = webpBytes('a10')
+    const b1 = webpBytes('b1')
+    await writeMascot(dirA, 'A2-first.webp', a2)
+    await writeMascot(dirA, 'A10-ten.webp', a10)
+    await writeMascot(dirA, 'A1-one.webp', a1)
+    await writeMascot(dirA, 'A3-cut-aaaa.webp', webpBytes('cut'))
+    await writeMascot(dirA, 'A4-rim-bbbb.webp', webpBytes('rim'))
+    await writeMascot(dirA, 'A5-bad.webp', Buffer.from('RIFF\x10\x00\x00\x00XXXX'))
+    await writeMascot(
+      dirA,
+      'A6-huge.webp',
+      Buffer.concat([webpBytes('huge'), Buffer.alloc(MAX_MASCOT_BYTES + 4)])
+    )
+    await writeMascot(dirA, 'A7-wrong.png', webpBytes('png-name'))
+    await writeMascot(dirB, 'B1-second.webp', b1)
+    // Duplicate id in a later directory loses to the first candidate directory.
+    await writeMascot(dirB, 'A1-duplicate.webp', webpBytes('a1-duplicate'))
+
+    const mascots = listAvailableMascots({
+      orcaAssetsDir: [dirA, dirB],
+      cacheTtlMs: 0,
+      now: () => 1000
+    })
+    expect(mascots.map((mascot) => mascot.id)).toEqual(['A1', 'A2', 'A10', 'B1'])
+    expect(mascots.map((mascot) => mascot.key)).toEqual([
+      'mascot:A1',
+      'mascot:A2',
+      'mascot:A10',
+      'mascot:B1'
+    ])
+    expect(mascots[0].dataUri).toBe(`data:image/webp;base64,${a1.toString('base64')}`)
+    expect(mascots[1].dataUri).toBe(`data:image/webp;base64,${a2.toString('base64')}`)
+    expect(mascots[2].dataUri).toBe(`data:image/webp;base64,${a10.toString('base64')}`)
+    expect(mascots[3].dataUri).toBe(`data:image/webp;base64,${b1.toString('base64')}`)
+  })
+
+  it('caps the list at 32 and rejects symlinked mascot files and links', async () => {
+    for (let i = 1; i <= 40; i += 1) {
+      await writeMascot(dirA, `A${i}-h.webp`, webpBytes(`m${i}`))
+    }
+    const external = path.join(root, 'external-mascot')
+    await mkdir(external, { recursive: true })
+    await writeMascot(external, 'Z9-real.webp', webpBytes('linked'))
+    const linkDir = path.join(dirA, 'Z1-linked.webp')
+    await symlink(external, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+    const mascots = listAvailableMascots({ orcaAssetsDir: dirA, cacheTtlMs: 0 })
+    expect(mascots.length).toBe(MAX_AVAILABLE_MASCOTS)
+    expect(new Set(mascots.map((mascot) => mascot.id)).size).toBe(MAX_AVAILABLE_MASCOTS)
+    expect(mascots.some((mascot) => mascot.id === 'Z1' || mascot.id === 'Z9')).toBe(false)
+    for (const mascot of mascots) {
+      expect(mascot.key).toMatch(/^mascot:[A-Z][0-9]{1,2}$/)
+      expect(mascot.dataUri).toMatch(/^data:image\/webp;base64,[A-Za-z0-9+/=]+$/)
+    }
+  })
+
+  it('caches results per candidate directory list and resets explicitly', async () => {
+    await writeMascot(dirA, 'A1-one.webp', webpBytes('one'))
+    let now = 10_000
+    const options = { orcaAssetsDir: dirA, cacheTtlMs: 60_000, now: () => now }
+    const first = listAvailableMascots(options)
+    expect(first.map((mascot) => mascot.id)).toEqual(['A1'])
+
+    // External mutation does not leak into the cached copy.
+    first[0].id = 'MUTATED'
+    await writeMascot(dirA, 'B2-new.webp', webpBytes('two'))
+    const cached = listAvailableMascots(options)
+    expect(cached.map((mascot) => mascot.id)).toEqual(['A1'])
+    expect(cached[0].id).toBe('A1')
+
+    // A different candidate directory list never reuses the cache entry.
+    const other = listAvailableMascots({
+      orcaAssetsDir: [dirA, dirB],
+      cacheTtlMs: 60_000,
+      now: () => now
+    })
+    expect(other.map((mascot) => mascot.id)).toEqual(['A1', 'B2'])
+
+    resetAvailableMascotsCache()
+    expect(listAvailableMascots(options).map((mascot) => mascot.id)).toEqual(['A1', 'B2'])
+    now += 60_001
+    expect(listAvailableMascots(options).map((mascot) => mascot.id)).toEqual(['A1', 'B2'])
   })
 })

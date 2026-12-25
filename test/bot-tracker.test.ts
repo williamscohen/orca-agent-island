@@ -1155,3 +1155,68 @@ describe('BotTracker remote target ids and environment resolution (Issue #21)', 
     expect(tracker.getRemoteBotId('runtime:env-a', '')).toBeUndefined()
   })
 })
+describe('BotTracker remote Bot discovery and avatar fields', () => {
+  it('retains avatar/avatarColor in latestBots and exposes only discovered remote Bots', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('local-bot', { avatar: 'mascot:A1', avatarColor: '#112233' }),
+      remoteBot('RemoteAlpha', { name: 'server-a', on: 'server-a' }, {
+        avatar: 'mascot:B2',
+        avatarColor: '#aabbcc'
+      }),
+      remoteBot('RemoteEmoji', { name: 'server-b', on: 'server-b' }, { avatar: '🦄' }),
+      remoteBot('PausedRemote', { name: 'server-a', on: 'server-a' }, {
+        avatar: 'mascot:A1',
+        paused: true
+      }),
+      bot('BadSelector', {
+        remote: true,
+        server: { name: 'bad server!', on: 'bad server!' },
+        avatar: 'mascot:A1'
+      })
+    ]
+    cli.items = { 'local-bot': [], RemoteAlpha: [], RemoteEmoji: [], PausedRemote: [] }
+    cli.chats = { 'local-bot': [], RemoteAlpha: [], RemoteEmoji: [], PausedRemote: [] }
+    const { tracker } = makeTracker(cli)
+    expect(tracker.getRemoteBots()).toEqual([])
+
+    await tracker.pollNow()
+    expect(tracker.getRemoteBots()).toEqual([
+      {
+        id: 'id-RemoteAlpha',
+        name: 'RemoteAlpha',
+        server: { name: 'server-a', on: 'server-a' },
+        selector: 'server-a',
+        avatar: 'mascot:B2',
+        avatarColor: '#aabbcc'
+      },
+      {
+        id: 'id-RemoteEmoji',
+        name: 'RemoteEmoji',
+        server: { name: 'server-b', on: 'server-b' },
+        selector: 'server-b',
+        avatar: '🦄'
+      },
+      {
+        id: 'id-PausedRemote',
+        name: 'PausedRemote',
+        server: { name: 'server-a', on: 'server-a' },
+        selector: 'server-a',
+        avatar: 'mascot:A1'
+      }
+    ])
+    expect(tracker.getRemoteBots().some((entry) => entry.name === 'local-bot')).toBe(false)
+    expect(tracker.getRemoteBots().some((entry) => entry.name === 'BadSelector')).toBe(false)
+
+    // A failed poll keeps the previously discovered remote bots and their avatar fields.
+    cli.bots = async () => {
+      throw new Error('cli failed')
+    }
+    await tracker.pollNow()
+    expect(tracker.getRemoteBots().map((entry) => [entry.name, entry.avatar])).toEqual([
+      ['RemoteAlpha', 'mascot:B2'],
+      ['RemoteEmoji', '🦄'],
+      ['PausedRemote', 'mascot:A1']
+    ])
+  })
+})

@@ -591,7 +591,7 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
       ['kilo', 'kilo']
     ] as const
     const items = brands.map(([agent], index) => makeItem(`brand-${index}`, { kind: 'agent', agent }))
-    // Bots without a raster avatar or emoji fall back to their agent brand too.
+    // Bots never fall back to a Coding Agent brand mark; they get the dedicated Bot glyph.
     items.push(makeItem('brand-bot', { kind: 'bot', source: 'bot_item', agent: 'codex', botName: 'Writer' }))
     items.push(makeItem('unknown-agent', { kind: 'agent', agent: 'mystery' }))
     // PNG-only brands without an avatarKey never use the old hand-drawn glyph.
@@ -621,10 +621,17 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
       expect(glyph?.innerHTML, agent).not.toContain('xmlns')
       expect(glyph?.innerHTML, agent).not.toContain('<script')
     })
-    const botBrand = rowById.get('brand-bot')!.querySelector('.avatar-brand')
-    expect(botBrand).not.toBeNull()
-    expect(botBrand?.style.backgroundColor).toBe('')
-    expect(botBrand?.querySelector('.avatar-glyph')?.innerHTML).toContain('<svg class="brand-icon"')
+    const botRow = rowById.get('brand-bot')!
+    expect(botRow.querySelector('.avatar-brand')).toBeNull()
+    const botAvatar = botRow.querySelector('.row-avatar')!
+    expect(botAvatar.className).toBe('row-avatar avatar-bot-fallback')
+    const botGlyph = botAvatar.querySelector('.avatar-glyph')
+    expect(botGlyph?.innerHTML).toContain('<svg class="bot-fallback-icon"')
+    expect(botGlyph?.innerHTML).not.toContain('brand-icon')
+    expect(botGlyph?.innerHTML).not.toContain('xmlns')
+    expect(botGlyph?.innerHTML).not.toContain('http://')
+    expect(botGlyph?.innerHTML).not.toContain('https://')
+    expect(botGlyph?.innerHTML).not.toMatch(/\son[a-z]+=/i)
     const slots = app.capsule.querySelectorAll('.avatar-brand')
     // The capsule caps visible slots at 8; visible branded slots use the same markup.
     expect(slots.length).toBeGreaterThan(0)
@@ -766,7 +773,13 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
     const hostileAvatar = hostileRow.querySelector('.row-avatar')!
     expect(hostileAvatar.getAttribute('data-avatar-key')).toBe('')
     expect(hostileAvatar.style.backgroundColor).not.toContain('script')
-    expect(hostileRow.querySelector('.avatar-glyph')?.textContent).toBe('H')
+    expect(hostileAvatar.className).toBe('row-avatar avatar-bot-fallback')
+    const hostileGlyph = hostileRow.querySelector('.avatar-glyph')
+    expect(hostileGlyph?.innerHTML).toContain('<svg class="bot-fallback-icon"')
+    expect(hostileGlyph?.innerHTML).not.toContain('brand-icon')
+    expect(hostileGlyph?.innerHTML).not.toContain('script')
+    expect(hostileGlyph?.innerHTML).not.toContain('xmlns')
+    expect(hostileGlyph?.innerHTML).not.toMatch(/\son[a-z]+=/i)
     expect(hostileRow.querySelectorAll('.avatar-img')).toHaveLength(0)
 
     expect(app.window.__agentIsland.setAvatar('upload:v1:deadbeef', SAFE_PNG_URI)).toBe(true)
@@ -1933,5 +1946,89 @@ describe('helper app.js remote Bot title display (Issue #21)', () => {
     const alphaRow = byId.get('remote-bot-alpha')!
     expect(alphaRow.textContent).not.toContain('undefined')
     expect(alphaRow.textContent).not.toContain('null')
+  })
+})
+describe('helper app.js dedicated Bot fallback avatar', () => {
+  it('renders the static Bot glyph for bodiless Bots instead of agent brands, while keeping avatar Bots intact', () => {
+    const app = bootApp()
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', SAFE_PNG_URI)).toBe(true)
+    const items = [
+      makeItem('bot-fallback', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'RemoteAlpha',
+        agent: 'claude',
+        avatarKey: 'mascot:A1',
+        avatarBg: '#aabbcc'
+      }),
+      makeItem('bot-no-avatar', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'RemoteBeta',
+        agent: 'codex'
+      }),
+      makeItem('bot-emoji', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'RemoteGamma',
+        agent: 'claude',
+        avatarEmoji: '🤖'
+      }),
+      makeItem('agent-claude', {
+        kind: 'agent',
+        source: 'terminal',
+        agent: 'claude'
+      })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const rows = app.card.querySelectorAll('.row')
+    const rowFor = (id: string) => rows.find((row) => row.getAttribute('data-id') === id)!
+    const slotFor = (id: string) =>
+      app.capsule.querySelectorAll('.slot').find((slot) => slot.getAttribute('data-id') === id)!
+
+    // Bot with a cached raster avatar keeps the image path and background.
+    const rasterAvatar = rowFor('bot-fallback').querySelector('.row-avatar')!
+    expect(rasterAvatar.getAttribute('data-avatar-key')).toBe('mascot:A1')
+    expect(rasterAvatar.style.backgroundColor).toBe('#aabbcc')
+    expect(rasterAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+
+    // Bot without raster/emoji uses the dedicated Bot glyph in row and capsule.
+    const botAvatar = rowFor('bot-no-avatar').querySelector('.row-avatar')!
+    expect(botAvatar.className).toBe('row-avatar avatar-bot-fallback')
+    expect(botAvatar.getAttribute('data-avatar-key')).toBe('')
+    expect(botAvatar.style.backgroundColor).toBe('')
+    expect(botAvatar.querySelector('.avatar-brand')).toBeNull()
+    expect(botAvatar.querySelector('.avatar-brand-pending')).toBeNull()
+    expect(botAvatar.querySelector('.avatar-img')).toBeNull()
+    const glyph = botAvatar.querySelector('.avatar-glyph')!
+    expect(glyph.innerHTML).toContain('<svg class="bot-fallback-icon"')
+    expect(glyph.innerHTML).not.toContain('brand-icon')
+    expect(glyph.innerHTML).not.toContain('xmlns')
+    expect(glyph.innerHTML).not.toContain('http://')
+    expect(glyph.innerHTML).not.toContain('https://')
+    expect(glyph.innerHTML).not.toMatch(/\son[a-z]+=/i)
+    expect(glyph.innerHTML).toContain('viewBox="0 0 24 24"')
+    const slotAvatar = slotFor('bot-no-avatar').querySelector('.avatar')!
+    expect(slotAvatar.className).toBe('avatar avatar-bot-fallback')
+    expect(slotAvatar.querySelector('.avatar-glyph')?.innerHTML).toContain('<svg class="bot-fallback-icon"')
+
+    // Bot emoji still renders as emoji without brand fallback.
+    const emojiAvatar = rowFor('bot-emoji').querySelector('.row-avatar')!
+    expect(emojiAvatar.className).toBe('row-avatar avatar-emoji')
+    expect(emojiAvatar.querySelector('.avatar-glyph')?.textContent).toBe('🤖')
+
+    // Non-Bot agents keep their original inline brand SVG on the neutral circle.
+    const agentAvatar = rowFor('agent-claude').querySelector('.row-avatar')!
+    expect(agentAvatar.className).toBe('row-avatar avatar-brand')
+    const agentGlyph = agentAvatar.querySelector('.avatar-glyph')!
+    expect(agentGlyph.innerHTML).toContain('<svg class="brand-icon"')
+    expect(agentGlyph.innerHTML).not.toContain('bot-fallback-icon')
+
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    expect(css).toContain('--bot-bg: #2a3140;')
+    expect(css).toContain('--bot-ink: #dbe4f5;')
+    expect(css).toContain('--bot-bg: #eef2f9;')
+    expect(css).toContain('--bot-ink: #334155;')
+    expect(css).toContain('.avatar-bot-fallback,')
   })
 })

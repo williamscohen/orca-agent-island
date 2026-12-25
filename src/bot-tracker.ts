@@ -162,6 +162,17 @@ function remoteSelectorFor(server: BotServerInfo | undefined): string {
   return ''
 }
 
+/** One paired remote Bot discovered by `orca bot list --json`. */
+export interface DiscoveredRemoteBot {
+  id: string
+  name: string
+  server: BotServerInfo
+  /** Validated `--environment` selector used for remote polling. */
+  selector: string
+  avatar?: string | null
+  avatarColor?: string | null
+}
+
 interface BotEntryInternal {
   item: IslandItemView
   /** Fingerprint used to detect a changed question on an existing Needs you item. */
@@ -482,6 +493,26 @@ export class BotTracker {
     } catch {
       return undefined
     }
+  }
+
+  /** Paired remote Bots from the latest `bot list` poll (including avatar
+   *  fields), in discovery order. */
+  getRemoteBots(): DiscoveredRemoteBot[] {
+    const bots: DiscoveredRemoteBot[] = []
+    for (const bot of this.latestBots) {
+      if (!bot.remote || !bot.server) continue
+      const selector = remoteSelectorFor(bot.server)
+      if (!selector) continue
+      bots.push({
+        id: bot.id,
+        name: bot.name,
+        server: { name: bot.server.name || selector, on: selector },
+        selector,
+        ...(bot.avatar !== undefined ? { avatar: bot.avatar } : {}),
+        ...(bot.avatarColor !== undefined ? { avatarColor: bot.avatarColor } : {})
+      })
+    }
+    return bots
   }
 
   /** Updates adaptive inputs and reschedules the timer when necessary. */
@@ -1017,6 +1048,7 @@ export class BotTracker {
       ...(target ? { target } : {}),
       ...(question ? { question } : {}),
       botName: bot.name,
+      ...(bot.id ? { botId: bot.id } : {}),
       itemNumber: item.number,
       ...(environment ? { hostLabel: clipText(serverName, 120) } : {})
     }
@@ -1065,6 +1097,7 @@ export class BotTracker {
         ...(environmentId ? { environmentId } : {})
       },
       botName: bot.name,
+      ...(bot.id ? { botId: bot.id } : {}),
       ...(environment ? { hostLabel: clipText(serverName, 120) } : {})
     }
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot))

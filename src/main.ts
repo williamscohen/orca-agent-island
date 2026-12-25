@@ -21,7 +21,8 @@ import {
   BotTracker,
   type BotAvatarResolver,
   type BotCli,
-  type BotTrackerOptions
+  type BotTrackerOptions,
+  type DiscoveredRemoteBot
 } from './bot-tracker'
 import {
   RemoteTracker,
@@ -30,8 +31,13 @@ import {
 } from './remote-tracker'
 import {
   BotAvatarStore,
+  DEFAULT_MASCOT_BG,
+  MASCOT_ID_PATTERN,
   applyBotAvatarFields,
   isWorkspaceInBotFolder,
+  listAvailableMascots,
+  resolveAvatarSpec,
+  type AvatarSpecOptions,
   type BotAvatarRecord,
   type BotAvatarSnapshot
 } from './bot-avatar'
@@ -51,6 +57,7 @@ import {
   PANEL_STATE_EVENT,
   type IslandDismissInput,
   type IslandJumpInput,
+  type IslandRemoteBotAvatarInput,
   type IslandThemeSyncInput,
   type IslandToggleInput
 } from './panel-contract'
@@ -74,6 +81,7 @@ import {
   isAvatarBg,
   isAvatarEmoji,
   isAvatarKey,
+  type AvailableMascot,
   type HelperPlatform,
   type HelperStatusView,
   type IslandActionResult,
@@ -84,6 +92,8 @@ import {
   type IslandStateView,
   type JumpResponse,
   type JumpTarget,
+  type RemoteBotAvatarOverride,
+  type RemoteBotSummary,
   type ThemeMode
 } from './types'
 
@@ -93,7 +103,372 @@ export const VISIBLE_STORAGE_KEY = 'islandVisible'
 export const HELPER_ENABLED_STORAGE_KEY = 'helperEnabled'
 export const THEME_STORAGE_KEY = 'islandTheme'
 export const POSITION_STORAGE_KEY = 'islandPosition'
+export const REMOTE_BOT_AVATARS_STORAGE_KEY = 'remoteBotAvatars'
+export const MAX_REMOTE_BOT_AVATAR_OVERRIDES = 64
+export const MAX_REMOTE_BOT_AVATAR_KEY_LENGTH = 256
+export const MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS = 128 * 1024
 const NOTIFY_COOLDOWN_MS = 1200
+const REMOTE_BOT_KEY_PATTERN = /^[\p{L}\p{N}:._@+-]+$/u
+const REMOTE_BOT_KEY_INVALID_RUN = /[^\p{L}\p{N}:._@+-]+/gu
+const REMOTE_BOT_KEY_DANGEROUS = new Set(['__proto__', 'prototype', 'constructor'])
+
+function isSafeRemoteBotKeyString(value: string): boolean {
+  if (value.length < 1 || value.length > MAX_REMOTE_BOT_AVATAR_KEY_LENGTH) return false
+  if (value !== value.trim()) return false
+  if (!REMOTE_BOT_KEY_PATTERN.test(value)) return false
+  if (REMOTE_BOT_KEY_DANGEROUS.has(value)) return false
+  return true
+}
+
+/** A storage/request-safe key for one remote Bot. */
+export function isValidRemoteBotAvatarKey(value: unknown): value is string {
+  return typeof value === 'string' && isSafeRemoteBotKeyString(value)
+}
+
+/** Manual overrides only accept a syntactically valid local mascot key. */
+export function isValidRemoteBotOverrideAvatar(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.startsWith('mascot:')) return false
+  return MASCOT_ID_PATTERN.test(value.slice('mascot:'.length))
+}
+
+function sanitizeRemoteKeyPart(value: string): string {
+  return value
+    .replace(REMOTE_BOT_KEY_INVALID_RUN, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH)
+}
+
+/** Stable remote Bot key: `bot:<id>` when a Bot id is available, otherwise
+ *  `remote:<selector>:<name>`, `remote:<hostLabel>:<name>` or a bounded
+ *  `remote:<itemId>` fallback. Always passes `isValidRemoteBotAvatarKey`. */
+export function makeRemoteBotKey(parts: {
+  botId?: string
+  selector?: string
+  hostLabel?: string
+  name?: string
+  itemId?: string
+}): string {
+  const botId = parts.botId ? sanitizeRemoteKeyPart(parts.botId) : ''
+  const name = parts.name ? sanitizeRemoteKeyPart(parts.name) : ''
+  const selector = parts.selector ? sanitizeRemoteKeyPart(parts.selector) : ''
+  const hostLabel = parts.hostLabel ? sanitizeRemoteKeyPart(parts.hostLabel) : ''
+  let key = ''
+  if (botId) key = `bot:${botId}`
+  else if (selector && name) key = `remote:${selector}:${name}`
+  else if (hostLabel && name) key = `remote:${hostLabel}:${name}`
+  else if (name) key = `remote:${name}`
+  else key = `remote:${sanitizeRemoteKeyPart(parts.itemId ?? 'bot') || 'bot'}`
+  if (key.length > MAX_REMOTE_BOT_AVATAR_KEY_LENGTH) {
+    key = key.slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH)
+  }
+  if (!isSafeRemoteBotKeyString(key)) {
+    const cleaned = key
+      .replace(REMOTE_BOT_KEY_INVALID_RUN, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH)
+    key = isSafeRemoteBotKeyString(cleaned) ? cleaned : `remote:${cleaned.length}`
+  }
+  return key
+}
+
+/** Strictly cleans the persisted `remoteBotAvatars` map: <= 64 valid entries,
+ *  safe keys, `mascot:<ID>` avatars and `#rrggbb` optional colours. Corrupt,
+ *  oversized or malformed values are silently dropped. */
+export function sanitizeRemoteBotAvatars(raw: unknown): Record<string, RemoteBotAvatarOverride> {
+  let value = raw
+  if (typeof value === 'string') {
+    if (value.length > MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS) return {}
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return {}
+    }
+  }
+  if (!isRecord(value)) return {}
+  const out: Record<string, RemoteBotAvatarOverride> = {}
+  const keys = Object.keys(value).sort()
+  let count = 0
+  for (const key of keys) {
+    if (count >= MAX_REMOTE_BOT_AVATAR_OVERRIDES) break
+    if (!isValidRemoteBotAvatarKey(key)) continue
+    const entry = value[key]
+    if (!isRecord(entry) || Array.isArray(entry)) continue
+    const avatar = entry.avatar
+    if (!isValidRemoteBotOverrideAvatar(avatar)) continue
+    const rawColor = entry.avatarColor
+    let avatarColor: string | undefined
+    if (rawColor !== undefined && rawColor !== null) {
+      if (!isAvatarBg(rawColor)) continue
+      avatarColor = rawColor
+    }
+    out[key] = avatarColor ? { avatar, avatarColor } : { avatar }
+    count += 1
+  }
+  return out
+}
+
+export interface RemoteBotItemDescriptor {
+  key: string
+  botId?: string
+  name: string
+  serverName: string
+  selector: string
+  meta?: DiscoveredRemoteBot
+}
+
+function stripRemotePrefix(label: string): string {
+  return label.replace(/^远程\s*/, '').trim()
+}
+
+function parseStructuredRemoteBotId(id: string): { selector: string; botName?: string } | null {
+  const parts = id.split(':')
+  if (parts[0] === 'remote' && parts.length >= 4 && (parts[1] === 'bot' || parts[1] === 'bot_home')) {
+    const selector = parts[2]
+    if (!isValidEnvironmentSelector(selector)) return null
+    const botName = parts.slice(3).join(':')
+    return { selector, ...(botName ? { botName } : {}) }
+  }
+  if (parts[0] !== 'bot') return null
+  if (parts[1] === 'home') {
+    if (parts.length < 4) return null
+    const selector = parts[2]
+    if (!isValidEnvironmentSelector(selector)) return null
+    const botName = parts.slice(3).join(':')
+    return { selector, ...(botName ? { botName } : {}) }
+  }
+  if (parts[1] !== 'item' && parts[1] !== 'chat') return null
+  if (parts.length < 5) return null
+  const selector = parts[2]
+  if (!isValidEnvironmentSelector(selector)) return null
+  const botName = parts.slice(3, parts.length - 1).join(':')
+  return { selector, ...(botName ? { botName } : {}) }
+}
+
+/** True for bot rows that belong to a paired Remote Orca Server. */
+export function isRemoteBotItem(item: IslandItemView): boolean {
+  if (item.kind !== 'bot') return false
+  if (typeof item.hostLabel === 'string' && item.hostLabel.trim()) return true
+  const target = item.target
+  if (
+    target &&
+    'environment' in target &&
+    typeof target.environment === 'string' &&
+    target.environment.trim()
+  ) {
+    return true
+  }
+  if (item.id.startsWith('remote:')) return true
+  return parseStructuredRemoteBotId(item.id) !== null
+}
+
+/** Reads the optional `botId` that PR #23's RemoteTracker `botHome` rows put
+ *  on their `bot_chat` target. Strictly cleaned: string, no control characters,
+ *  trimmed, non-empty and bounded like a remote Bot key. */
+function readRemoteBotTargetBotId(item: IslandItemView): string | undefined {
+  const target = item.target
+  if (!target || target.type !== 'bot_chat') return undefined
+  if (!('botId' in target)) return undefined
+  const raw = (target as { botId?: unknown }).botId
+  if (typeof raw !== 'string') return undefined
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  return trimmed.slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH)
+}
+
+function matchRemoteBotMeta(
+  item: IslandItemView,
+  fields: { botId?: string; name: string; selector: string; serverName: string },
+  metas: readonly DiscoveredRemoteBot[]
+): DiscoveredRemoteBot | undefined {
+  const itemBotId = typeof item.botId === 'string' ? item.botId.trim() : ''
+  const botId = itemBotId || readRemoteBotTargetBotId(item) || fields.botId || ''
+  if (botId) {
+    const match = metas.find((meta) => meta.id && meta.id === botId)
+    if (match) return match
+  }
+  const name = fields.name.trim().toLowerCase()
+  if (!name) return undefined
+  if (fields.selector) {
+    const match = metas.find(
+      (meta) => meta.name.trim().toLowerCase() === name && meta.selector === fields.selector
+    )
+    if (match) return match
+  }
+  if (fields.serverName) {
+    const server = fields.serverName.trim().toLowerCase()
+    const match = metas.find(
+      (meta) =>
+        meta.name.trim().toLowerCase() === name &&
+        (meta.server.name || meta.selector).trim().toLowerCase() === server
+    )
+    if (match) return match
+  }
+  const byName = metas.filter((meta) => meta.name.trim().toLowerCase() === name)
+  return byName.length === 1 ? byName[0] : undefined
+}
+
+/** Derives the stable key and display metadata for one remote Bot row. */
+export function describeRemoteBotItem(
+  item: IslandItemView,
+  metas: readonly DiscoveredRemoteBot[] = []
+): RemoteBotItemDescriptor {
+  const parsed = parseStructuredRemoteBotId(item.id)
+  const target = item.target
+  const targetSelector =
+    target &&
+    'environment' in target &&
+    typeof target.environment === 'string' &&
+    isValidEnvironmentSelector(target.environment.trim())
+      ? target.environment.trim()
+      : ''
+  const hostLabel = typeof item.hostLabel === 'string' ? item.hostLabel.trim() : ''
+  const strippedHostLabel = stripRemotePrefix(hostLabel)
+  const selector =
+    targetSelector ||
+    parsed?.selector ||
+    (strippedHostLabel && isValidEnvironmentSelector(strippedHostLabel)
+      ? strippedHostLabel
+      : '')
+  const botName =
+    (typeof item.botName === 'string' ? item.botName.trim() : '') ||
+    (parsed?.botName ? parsed.botName.trim() : '') ||
+    (item.title ? item.title.trim() : '') ||
+    'Bot'
+  const rawServerName = strippedHostLabel || selector
+  const botId =
+    (typeof item.botId === 'string' ? item.botId.trim() : '') ||
+    readRemoteBotTargetBotId(item) ||
+    undefined
+  const meta = matchRemoteBotMeta(
+    item,
+    { ...(botId ? { botId } : {}), name: botName, selector, serverName: rawServerName },
+    metas
+  )
+  const finalName = meta?.name?.trim() || botName
+  const finalSelector = meta?.selector || selector
+  const finalServerName =
+    (meta ? meta.server.name || meta.selector : '') || rawServerName || finalSelector || ''
+  const finalBotId = meta?.id?.trim() || botId
+  const key = meta
+    ? makeRemoteBotKey({
+        ...(meta.id ? { botId: meta.id } : {}),
+        selector: meta.selector,
+        name: meta.name,
+        hostLabel: meta.server.name || meta.selector
+      })
+    : makeRemoteBotKey({
+        ...(finalBotId ? { botId: finalBotId } : {}),
+        selector: finalSelector,
+        hostLabel: strippedHostLabel || hostLabel,
+        name: finalName,
+        itemId: item.id
+      })
+  return {
+    key,
+    ...(finalBotId ? { botId: finalBotId } : {}),
+    name: finalName,
+    serverName: finalServerName,
+    selector: finalSelector,
+    ...(meta ? { meta } : {})
+  }
+}
+
+interface RemoteBotVisual {
+  avatarKey?: string
+  avatarBg?: string
+  avatarEmoji?: string
+  dataUri?: string
+  hasOverride: boolean
+}
+
+function resolveRemoteBotVisual(
+  key: string,
+  autoAvatar: unknown,
+  autoAvatarColor: unknown,
+  overrides: Readonly<Record<string, RemoteBotAvatarOverride>>,
+  options: AvatarSpecOptions
+): RemoteBotVisual {
+  const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key)
+  const override = hasOverride ? overrides[key] : undefined
+  if (override && isValidRemoteBotOverrideAvatar(override.avatar)) {
+    const resolved = resolveAvatarSpec(override.avatar, override.avatarColor ?? undefined, options)
+    if (resolved?.avatarKey && resolved.dataUri) {
+      return {
+        avatarKey: resolved.avatarKey,
+        avatarBg: isAvatarBg(resolved.avatarBg) ? resolved.avatarBg : DEFAULT_MASCOT_BG,
+        dataUri: resolved.dataUri,
+        hasOverride
+      }
+    }
+    // A manual override wins even if its local mascot asset is missing: the
+    // row falls back to the dedicated Bot glyph instead of silently switching
+    // to the auto avatar.
+    return { hasOverride }
+  }
+  if (typeof autoAvatar === 'string' && autoAvatar.trim()) {
+    const resolved = resolveAvatarSpec(autoAvatar, autoAvatarColor ?? undefined, options)
+    if (resolved?.avatarKey && resolved.dataUri) {
+      return {
+        avatarKey: resolved.avatarKey,
+        ...(isAvatarBg(resolved.avatarBg) ? { avatarBg: resolved.avatarBg } : {}),
+        dataUri: resolved.dataUri,
+        hasOverride
+      }
+    }
+    if (resolved?.avatarEmoji) {
+      return { avatarEmoji: resolved.avatarEmoji, hasOverride }
+    }
+  }
+  return { hasOverride }
+}
+
+function applyRemoteBotVisual(item: IslandItemView, visual: RemoteBotVisual): IslandItemView {
+  const existingNonBrandKey =
+    item.avatarKey && !item.avatarKey.startsWith('brand:') ? item.avatarKey : ''
+  if (!visual.avatarKey && !visual.avatarEmoji && existingNonBrandKey) return item
+  const next: IslandItemView = { ...item }
+  delete next.avatarKey
+  delete next.avatarBg
+  delete next.avatarEmoji
+  if (visual.avatarKey) {
+    next.avatarKey = visual.avatarKey
+    if (isAvatarBg(visual.avatarBg)) next.avatarBg = visual.avatarBg
+  } else if (visual.avatarEmoji) {
+    next.avatarEmoji = visual.avatarEmoji
+  }
+  return next
+}
+
+function remoteBotSummary(
+  descriptor: {
+    key: string
+    botId?: string
+    name: string
+    serverName: string
+    selector: string
+    meta?: DiscoveredRemoteBot
+  },
+  visual: RemoteBotVisual
+): RemoteBotSummary {
+  return {
+    key: descriptor.key,
+    ...(descriptor.botId ? { botId: descriptor.botId } : {}),
+    name: descriptor.name,
+    serverName: descriptor.serverName,
+    selector: descriptor.selector,
+    ...(descriptor.meta
+      ? {
+          autoAvatar: descriptor.meta.avatar ?? null,
+          autoAvatarColor: descriptor.meta.avatarColor ?? null
+        }
+      : {}),
+    ...(visual.avatarKey ? { effectiveAvatarKey: visual.avatarKey } : {}),
+    ...(visual.avatarKey && isAvatarBg(visual.avatarBg) ? { effectiveAvatarBg: visual.avatarBg } : {}),
+    ...(visual.avatarEmoji ? { effectiveAvatarEmoji: visual.avatarEmoji } : {}),
+    hasOverride: visual.hasOverride
+  }
+}
 
 const BOT_CHAT_PANE_PATTERN = /^structured-agent-session-([0-9a-f-]{36}):/i
 
@@ -185,6 +560,10 @@ export function panelStateSignature(state: IslandStateView): string {
         }))
       }
     : undefined
+  const remoteBots = state.remoteBots ?? []
+  const availableMascots = (state.availableMascots ?? [])
+    .map((mascot) => mascot.key)
+    .sort()
   return JSON.stringify({
     settings: state.settings,
     islandVisible: state.islandVisible,
@@ -193,6 +572,8 @@ export function panelStateSignature(state: IslandStateView): string {
     helper: state.helper,
     botMonitor,
     remoteMonitor,
+    remoteBots,
+    availableMascots,
     degraded: state.degraded,
     degradedReason: state.degradedReason,
     protocolVersion: state.protocolVersion,
@@ -283,9 +664,12 @@ function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): Isl
   }
 }
 
-/** Agents and Bots without a local avatar/emoji get their original PNG brand
- *  mark (SVG brand marks are rendered inline by the panel/helper). */
-function withBrandAvatarFallback(item: IslandItemView): IslandItemView {
+/** Agents without a local avatar/emoji get their original PNG brand mark
+ *  (SVG brand marks are rendered inline by the panel/helper). Bot rows never
+ *  receive a Coding Agent brand icon: they resolve remote/manual avatars
+ *  separately or fall back to the dedicated Bot glyph in the panel/helper. */
+export function withBrandAvatarFallback(item: IslandItemView): IslandItemView {
+  if (item.kind === 'bot') return item
   if (item.avatarKey || item.avatarEmoji) return item
   const brand = agentBrandIconFor(item.agent)
   if (!brand || brand.kind !== 'png') return item
@@ -502,6 +886,8 @@ export interface RuntimeOverrides {
   remoteTrackerOptions?: Partial<RemoteTrackerOptions>
   /** Local Bot avatar resolver override (tests); defaults to BotAvatarStore. */
   avatarResolver?: BotAvatarResolver
+  /** Explicit Orca assets dir(s) for local mascot lookup in tests. */
+  avatarAssetsDir?: string | string[]
 }
 
 function describeError(error: unknown): string {
@@ -655,6 +1041,7 @@ export class AgentIslandRuntime {
   private adaptiveChanged = false
   private settings: IslandSettings = { ...DEFAULT_SETTINGS }
   private customPosition: IslandPosition | null = null
+  private remoteBotAvatars: Record<string, RemoteBotAvatarOverride> = {}
   private islandVisible = true
   private helperEnabled = false
   private theme: ThemeMode = 'dark'
@@ -731,6 +1118,9 @@ export class AgentIslandRuntime {
         ...(overrides.homeDir !== undefined ? { homeDir: overrides.homeDir } : {}),
         ...(overrides.env ? { env: overrides.env } : {}),
         ...(overrides.nodePlatform ? { platform: overrides.nodePlatform } : {}),
+        ...(overrides.avatarAssetsDir !== undefined
+          ? { orcaAssetsDir: overrides.avatarAssetsDir }
+          : {}),
         log: (message) => log(message)
       })
     const cliBridge: BotCli = {
@@ -980,6 +1370,38 @@ export class AgentIslandRuntime {
       this.customPosition = sanitizeStoredPosition(position)
     } catch (error) {
       this.log(`读取 islandPosition 失败：${describeError(error)}`)
+    }
+    try {
+      const remoteBotAvatars = await this.orca.storage.get(REMOTE_BOT_AVATARS_STORAGE_KEY)
+      this.remoteBotAvatars = sanitizeRemoteBotAvatars(remoteBotAvatars)
+    } catch (error) {
+      this.log(`读取 ${REMOTE_BOT_AVATARS_STORAGE_KEY} 失败：${describeError(error)}`)
+    }
+  }
+
+  /** Local mascot/asset options shared by the resolver and picker cache. */
+  private avatarSpecOptions(): AvatarSpecOptions {
+    const overrides = this.overrides
+    return {
+      ...(overrides.homeDir !== undefined ? { homeDir: overrides.homeDir } : {}),
+      ...(overrides.env ? { env: overrides.env } : {}),
+      ...(overrides.nodePlatform ? { platform: overrides.nodePlatform } : {}),
+      ...(overrides.avatarAssetsDir !== undefined
+        ? { orcaAssetsDir: overrides.avatarAssetsDir }
+        : {})
+    }
+  }
+
+  private async persistRemoteBotAvatars(): Promise<void> {
+    try {
+      const safe = sanitizeRemoteBotAvatars(this.remoteBotAvatars)
+      this.remoteBotAvatars = safe
+      await this.orca.storage.set(
+        REMOTE_BOT_AVATARS_STORAGE_KEY,
+        safe as unknown as JsonValue
+      )
+    } catch (error) {
+      this.log(`写入 ${REMOTE_BOT_AVATARS_STORAGE_KEY} 失败：${describeError(error)}`)
     }
   }
 
@@ -1428,11 +1850,85 @@ export class AgentIslandRuntime {
   /** Builds the state view shown in the panel. */
   getState(): IslandStateView {
     const avatarSnapshot = this.currentAvatarSnapshot()
+    const avatarOptions = this.avatarSpecOptions()
+    const overrides = this.remoteBotAvatars
+    const remoteBotMetas = this.botTracker.getRemoteBots()
+    const visualByKey = new Map<string, RemoteBotVisual>()
+    const remoteAvatarDataUris: Record<string, string> = {}
+    const summaries = new Map<string, RemoteBotSummary>()
+
+    const visualFor = (
+      key: string,
+      autoAvatar: unknown,
+      autoAvatarColor: unknown
+    ): RemoteBotVisual => {
+      const cached = visualByKey.get(key)
+      if (cached) return cached
+      const visual = resolveRemoteBotVisual(
+        key,
+        autoAvatar,
+        autoAvatarColor,
+        overrides,
+        avatarOptions
+      )
+      visualByKey.set(key, visual)
+      if (visual.avatarKey && visual.dataUri) {
+        remoteAvatarDataUris[visual.avatarKey] = visual.dataUri
+      }
+      return visual
+    }
+
+    for (const meta of remoteBotMetas) {
+      const key = makeRemoteBotKey({
+        ...(meta.id ? { botId: meta.id } : {}),
+        selector: meta.selector,
+        name: meta.name,
+        hostLabel: meta.server.name || meta.selector
+      })
+      if (summaries.has(key)) continue
+      const visual = visualFor(key, meta.avatar, meta.avatarColor)
+      summaries.set(
+        key,
+        remoteBotSummary(
+          {
+            key,
+            ...(meta.id ? { botId: meta.id } : {}),
+            name: meta.name,
+            serverName: (meta.server.name || meta.selector || '').trim() || meta.selector || '',
+            selector: meta.selector,
+            meta
+          },
+          visual
+        )
+      )
+    }
+
+    const enrichRemoteBot = (item: IslandItemView): IslandItemView => {
+      if (!isRemoteBotItem(item)) return item
+      const descriptor = describeRemoteBotItem(item, remoteBotMetas)
+      const meta = descriptor.meta
+      const visual = visualFor(
+        descriptor.key,
+        meta ? meta.avatar : undefined,
+        meta ? meta.avatarColor : undefined
+      )
+      if (!summaries.has(descriptor.key)) {
+        summaries.set(descriptor.key, remoteBotSummary(descriptor, visual))
+      }
+      return applyRemoteBotVisual(item, visual)
+    }
+
     const agentItems = this.tracker
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
-    const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback)
-    const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback)
+    const botItems = this.botTracker
+      .getEntries()
+      .map(enrichRemoteBot)
+      .map(withBrandAvatarFallback)
+    const remoteItems = this.remoteTracker
+      .getEntries()
+      .map(enrichRemoteBot)
+      .map(withBrandAvatarFallback)
     const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode)
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(
@@ -1443,9 +1939,11 @@ export class AgentIslandRuntime {
     const avatarSource = avatarSnapshot?.dataUris ?? this.botTracker.getAvatarDataUris()
     const avatars: Record<string, string> = {}
     for (const key of [...referencedAvatarKeys].sort()) {
-      const uri = brandAvatarDataUri(key) ?? avatarSource[key]
+      const uri = brandAvatarDataUri(key) ?? remoteAvatarDataUris[key] ?? avatarSource[key]
       if (typeof uri === 'string' && uri.length > 0) avatars[key] = uri
     }
+    const remoteBots = [...summaries.values()]
+    const availableMascots = listAvailableMascots(avatarOptions)
     const helper = this.helper.getStatus()
     const botMonitor = this.botTracker.getStatus()
     const remoteMonitor = this.remoteTracker.getStatus()
@@ -1465,6 +1963,8 @@ export class AgentIslandRuntime {
       helper,
       botMonitor,
       remoteMonitor,
+      remoteBots,
+      availableMascots,
       degraded,
       degradedReason,
       protocolVersion: PROTOCOL_VERSION,
@@ -1577,7 +2077,8 @@ export class AgentIslandRuntime {
       'island.theme.sync': (input) => this.handleThemeSyncRequest(input),
       'island.helper.download': () => this.handleHelperDownloadRequest(),
       'island.helper.restart': () => this.handleHelperRestartRequest(),
-      'island.position.reset': () => this.handlePositionResetRequest()
+      'island.position.reset': () => this.handlePositionResetRequest(),
+      'island.remoteBotAvatar.set': (input) => this.handleRemoteBotAvatarSetRequest(input)
     }
     for (const name of PANEL_REQUEST_NAMES) {
       try {
@@ -1759,6 +2260,67 @@ export class AgentIslandRuntime {
     this.customPosition = null
     await this.persistPosition(null)
     this.pushState('position-reset')
+    return { ok: true, state: this.getState() }
+  }
+
+  private async handleRemoteBotAvatarSetRequest(input: unknown): Promise<IslandActionResult> {
+    if (!isRecord(input)) {
+      return { ok: false, error: 'invalid_input: 参数格式无效。', state: this.getState() }
+    }
+    const rawKey = (input as Partial<IslandRemoteBotAvatarInput>).key
+    if (!isValidRemoteBotAvatarKey(rawKey)) {
+      return { ok: false, error: 'invalid_key: 远程 Bot 标识无效。', state: this.getState() }
+    }
+    const key = rawKey
+    if (!Object.prototype.hasOwnProperty.call(input, 'avatar')) {
+      return { ok: false, error: 'invalid_avatar: 缺少 avatar 参数。', state: this.getState() }
+    }
+    const typed = input as Partial<IslandRemoteBotAvatarInput>
+    const rawColor = typed.avatarColor
+    let avatarColor: string | undefined
+    if (rawColor !== undefined && rawColor !== null) {
+      if (!isAvatarBg(rawColor)) {
+        return {
+          ok: false,
+          error: 'invalid_avatar_color: 背景色必须为 #rrggbb 格式或 null。',
+          state: this.getState()
+        }
+      }
+      avatarColor = rawColor
+    }
+    const rawAvatar = typed.avatar
+    if (rawAvatar === null) {
+      if (Object.prototype.hasOwnProperty.call(this.remoteBotAvatars, key)) {
+        const next = { ...this.remoteBotAvatars }
+        delete next[key]
+        this.remoteBotAvatars = next
+        await this.persistRemoteBotAvatars()
+        this.pushState('remote-bot-avatar')
+      }
+      return { ok: true, state: this.getState() }
+    }
+    if (!isValidRemoteBotOverrideAvatar(rawAvatar)) {
+      return {
+        ok: false,
+        error: 'invalid_avatar: 头像必须为合法的本地吉祥物（mascot:<ID>）。',
+        state: this.getState()
+      }
+    }
+    if (
+      !Object.prototype.hasOwnProperty.call(this.remoteBotAvatars, key) &&
+      Object.keys(this.remoteBotAvatars).length >= MAX_REMOTE_BOT_AVATAR_OVERRIDES
+    ) {
+      return {
+        ok: false,
+        error: `too_many_overrides: 远程 Bot 头像覆盖数量已达上限（${MAX_REMOTE_BOT_AVATAR_OVERRIDES}）。`,
+        state: this.getState()
+      }
+    }
+    const next = { ...this.remoteBotAvatars }
+    next[key] = avatarColor ? { avatar: rawAvatar, avatarColor } : { avatar: rawAvatar }
+    this.remoteBotAvatars = sanitizeRemoteBotAvatars(next)
+    await this.persistRemoteBotAvatars()
+    this.pushState('remote-bot-avatar')
     return { ok: true, state: this.getState() }
   }
 

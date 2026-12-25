@@ -12,6 +12,7 @@
 // helper's initial/emoji fallback; only a short generic log line is emitted.
 
 import { createHash } from 'node:crypto'
+import { lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { lstat, readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import * as path from 'node:path'
@@ -19,6 +20,7 @@ import {
   AVATAR_BG_PATTERN,
   isAvatarBg,
   isAvatarKey,
+  type AvailableMascot,
   type IslandItemView
 } from './types'
 
@@ -26,15 +28,45 @@ export const MAX_BOT_FOLDERS = 64
 export const MAX_BOT_JSON_BYTES = 64 * 1024
 export const MAX_MASCOT_BYTES = 64 * 1024
 export const MAX_UPLOAD_BYTES = 160 * 1024
+export const MAX_AVAILABLE_MASCOTS = 32
+export const MAX_MASCOT_SCAN_ENTRIES = 512
+export const DEFAULT_MASCOT_LIST_CACHE_TTL_MS = 60_000
 export const DEFAULT_MASCOT_BG = '#b3dbf4'
+export const MAX_BOT_AVATAR_SPEC_CHARS = 256
 export const MASCOT_ID_PATTERN = /^[A-Z][0-9]{1,2}$/
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/g
+// Broader control-character class used when validating forward-compatible
+// avatar specs (C0, DEL and C1).
+const SPEC_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
+const SPEC_CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f-\u009f]/g
+const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i
 
 export type BotAvatarFields = Pick<
   IslandItemView,
   'avatarKey' | 'avatarBg' | 'avatarEmoji'
 >
+
+/** Offline result of resolving one `avatar` / `avatarColor` spec. Mascot
+ *  results carry the local WebP data URI and background; emoji results only
+ *  carry the sanitized emoji. Invalid or remote-looking specs return null. */
+export interface ResolvedAvatarSpec {
+  avatarKey?: string
+  avatarBg?: string
+  avatarEmoji?: string
+  dataUri?: string
+}
+
+export interface AvatarSpecOptions extends BotAvatarOptions {
+  /** Optional local Bot folder containing `avatar.png` for `upload:` specs. */
+  uploadDir?: string
+}
+
+export interface MascotListOptions extends BotAvatarOptions {
+  /** Cache lifetime in ms; `0` disables reading/writing the cache. */
+  cacheTtlMs?: number
+  now?: () => number
+}
 
 export interface BotAvatarRecord extends BotAvatarFields {
   id: string
@@ -113,6 +145,27 @@ export function hasWebpMagic(bytes: Buffer): boolean {
 
 export function hasPngMagic(bytes: Buffer): boolean {
   return bytesEndWith(bytes, PNG_MAGIC)
+}
+
+/** Returns the mascot id for a valid `<ID>-<hash>.webp` asset file name, or
+ *  null for variant (`-rim-`/`-cut-`), non-WebP and malformed names. */
+export function parseMascotFileName(name: string): string | null {
+  if (typeof name !== 'string') return null
+  if (name.includes('-rim-') || name.includes('-cut-')) return null
+  const match = /^([A-Z][0-9]{1,2})-[A-Za-z0-9_-]+\.webp$/.exec(name)
+  return match ? match[1] : null
+}
+
+function compareMascotIds(a: string, b: string): number {
+  const letterA = a.slice(0, 1)
+  const letterB = b.slice(0, 1)
+  if (letterA !== letterB) return letterA < letterB ? -1 : 1
+  const numberA = Number(a.slice(1))
+  const numberB = Number(b.slice(1))
+  if (Number.isFinite(numberA) && Number.isFinite(numberB) && numberA !== numberB) {
+    return numberA - numberB
+  }
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 function assetDirForResources(resourcesDir: string): string {
@@ -276,7 +329,6 @@ export class BotAvatarStore {
 
   private async findMascotFile(id: string): Promise<{ filePath: string; sig: string } | null> {
     const candidates = resolveOrcaAssetsDirCandidates(this.options)
-    const pattern = new RegExp(`^${id}-[A-Za-z0-9_-]+\\.webp$`)
     for (const assetsDir of candidates) {
       let entries: string[]
       try {
@@ -285,8 +337,7 @@ export class BotAvatarStore {
         continue
       }
       for (const name of entries) {
-        if (!pattern.test(name)) continue
-        if (name.includes('-rim-') || name.includes('-cut-')) continue
+        if (parseMascotFileName(name) !== id) continue
         const filePath = path.join(assetsDir, name)
         if (!isWithin(assetsDir, filePath)) continue
         try {
@@ -556,6 +607,183 @@ export function isWorkspaceInBotFolder(
   const rel = path.relative(base, target)
   if (rel === '') return true
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
+// ---------------------------------------------------------------------------
+// Synchronous, offline resolution for remote Bot avatar specs and the
+// console mascot picker. Everything stays local: no network, bounded scans,
+// symlink/path containment checks, WebP magic validation and small caches.
+// ---------------------------------------------------------------------------
+
+function readBoundedRegularSync(
+  filePath: string,
+  maxBytes: number,
+  parentDir: string
+): Buffer | null {
+  if (!isWithin(parentDir, filePath)) return null
+  try {
+    const info = lstatSync(filePath)
+    if (!info.isFile() || info.isSymbolicLink()) return null
+    if (info.size > maxBytes) return null
+    const bytes = readFileSync(filePath)
+    if (bytes.length > maxBytes) return null
+    return bytes
+  } catch {
+    return null
+  }
+}
+
+function loadMascotSpecSync(
+  mascotId: string,
+  avatarColor: unknown,
+  options: BotAvatarOptions
+): ResolvedAvatarSpec | null {
+  if (!MASCOT_ID_PATTERN.test(mascotId)) return null
+  const candidates = resolveOrcaAssetsDirCandidates(options)
+  for (const assetsDir of candidates) {
+    let entries: string[]
+    try {
+      entries = readdirSync(assetsDir).sort()
+    } catch {
+      continue
+    }
+    const limited = entries.slice(0, MAX_MASCOT_SCAN_ENTRIES)
+    for (const name of limited) {
+      if (parseMascotFileName(name) !== mascotId) continue
+      const filePath = path.join(assetsDir, name)
+      const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir)
+      if (!bytes || !hasWebpMagic(bytes)) continue
+      return {
+        avatarKey: `mascot:${mascotId}`,
+        avatarBg: isAvatarBg(avatarColor) ? avatarColor : DEFAULT_MASCOT_BG,
+        dataUri: `data:image/webp;base64,${bytes.toString('base64')}`
+      }
+    }
+  }
+  return null
+}
+
+function loadUploadSpecSync(version: string, uploadDir: string | undefined): ResolvedAvatarSpec | null {
+  if (!uploadDir) return null
+  const uploadPath = path.join(uploadDir, 'avatar.png')
+  const bytes = readBoundedRegularSync(uploadPath, MAX_UPLOAD_BYTES, uploadDir)
+  if (!bytes || !hasPngMagic(bytes)) return null
+  return {
+    avatarKey: uploadKey(version, bytes),
+    dataUri: `data:image/png;base64,${bytes.toString('base64')}`
+  }
+}
+
+/**
+ * Resolves an `avatar` spec from `orca bot list --json` (or a stored override)
+ * entirely offline into either a local mascot WebP spec or a sanitized emoji.
+ * Network/data URLs and `upload:` specs without a local file are rejected.
+ */
+export function resolveAvatarSpec(
+  avatar: unknown,
+  avatarColor?: unknown,
+  options: AvatarSpecOptions = {}
+): ResolvedAvatarSpec | null {
+  if (typeof avatar !== 'string') return null
+  const trimmed = avatar.trim()
+  if (!trimmed || trimmed.length > MAX_BOT_AVATAR_SPEC_CHARS) return null
+  if (trimmed.startsWith('mascot:')) {
+    return loadMascotSpecSync(trimmed.slice('mascot:'.length), avatarColor, options)
+  }
+  if (trimmed.startsWith('upload:')) {
+    return loadUploadSpecSync(trimmed.slice('upload:'.length), options.uploadDir)
+  }
+  if (
+    URL_SCHEME_PATTERN.test(trimmed) ||
+    trimmed.startsWith('//') ||
+    SPEC_CONTROL_CHARS.test(trimmed)
+  ) {
+    // `http:`, `https:`, `data:` and any other URL-like scheme are rejected;
+    // control characters never reach the emoji fallback.
+    if (!SPEC_CONTROL_CHARS.test(trimmed)) return null
+    const controlStripped = trimmed.replace(SPEC_CONTROL_CHARS_GLOBAL, '')
+    if (URL_SCHEME_PATTERN.test(controlStripped) || controlStripped.startsWith('//')) return null
+    const emoji = sanitizeEmoji(controlStripped)
+    return emoji ? { avatarEmoji: emoji } : null
+  }
+  const emoji = sanitizeEmoji(trimmed)
+  return emoji ? { avatarEmoji: emoji } : null
+}
+
+interface MascotListCacheEntry {
+  key: string
+  at: number
+  items: AvailableMascot[]
+}
+
+let mascotListCache: MascotListCacheEntry | null = null
+
+/** Clears the process-wide available-mascot cache (tests / asset changes). */
+export function resetAvailableMascotsCache(): void {
+  mascotListCache = null
+}
+
+/**
+ * Scans the locally installed Orca mascot asset directories and returns up to
+ * 32 validated WebP thumbnails sorted by mascot id. The result is cached per
+ * resolved candidate-directory list so repeated panel state builds do not
+ * rescan disk; callers receive fresh copies and can never mutate the cache.
+ */
+export function listAvailableMascots(options: MascotListOptions = {}): AvailableMascot[] {
+  const candidates = resolveOrcaAssetsDirCandidates(options)
+  const cacheKey = candidates.map((dir) => path.resolve(dir)).join('\n')
+  const ttl =
+    typeof options.cacheTtlMs === 'number' && Number.isFinite(options.cacheTtlMs)
+      ? Math.max(0, Math.trunc(options.cacheTtlMs))
+      : DEFAULT_MASCOT_LIST_CACHE_TTL_MS
+  if (ttl === 0) mascotListCache = null
+  const now = options.now ? options.now() : Date.now()
+  if (
+    ttl > 0 &&
+    mascotListCache &&
+    mascotListCache.key === cacheKey &&
+    now - mascotListCache.at >= 0 &&
+    now - mascotListCache.at < ttl &&
+    mascotListCache.items.length <= MAX_AVAILABLE_MASCOTS
+  ) {
+    return mascotListCache.items.map((item) => ({ ...item }))
+  }
+
+  const byId = new Map<string, AvailableMascot>()
+  for (const assetsDir of candidates) {
+    if (byId.size >= MAX_AVAILABLE_MASCOTS) break
+    let entries: string[]
+    try {
+      entries = readdirSync(assetsDir).sort()
+    } catch {
+      continue
+    }
+    const limited = entries.slice(0, MAX_MASCOT_SCAN_ENTRIES)
+    for (const name of limited) {
+      if (byId.size >= MAX_AVAILABLE_MASCOTS) break
+      const id = parseMascotFileName(name)
+      if (!id || byId.has(id)) continue
+      const filePath = path.join(assetsDir, name)
+      const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir)
+      if (!bytes || !hasWebpMagic(bytes)) continue
+      const key = `mascot:${id}`
+      if (!isAvatarKey(key)) continue
+      byId.set(id, {
+        id,
+        key,
+        dataUri: `data:image/webp;base64,${bytes.toString('base64')}`
+      })
+    }
+  }
+  const items = [...byId.values()].sort((a, b) => compareMascotIds(a.id, b.id))
+  if (ttl > 0) {
+    mascotListCache = {
+      key: cacheKey,
+      at: now,
+      items: items.map((item) => Object.freeze({ ...item }))
+    }
+  }
+  return items.map((item) => ({ ...item }))
 }
 
 /** Copies only validated avatar fields from a record onto an item view. */

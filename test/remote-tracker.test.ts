@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER,
   DEFAULT_REMOTE_POLL_INTERVAL_MS,
   DEFAULT_REMOTE_THROTTLED_INTERVAL_MS,
   RemoteBackoffTracker,
@@ -612,12 +613,13 @@ describe('RemoteTracker unread completion and lifecycle', () => {
     const cli = makeCli()
     cli.environments = [env('env-a', 'remote-a')]
     let agentState = 'working'
+    let agentUpdatedAt = T0
     cli.worktrees = {
       'remote-a': () => [
         worktree({
           worktreeId: 'wt-1',
           lastActivityAt: T0,
-          agents: [agent({ paneKey: 'pane-1', state: agentState })]
+          agents: [agent({ paneKey: 'pane-1', state: agentState, updatedAt: agentUpdatedAt })]
         })
       ]
     }
@@ -628,6 +630,7 @@ describe('RemoteTracker unread completion and lifecycle', () => {
 
     // working -> done: unread + one notification.
     agentState = 'done'
+    agentUpdatedAt = T0 + 15_000
     nowRef.value = T0 + 15_000
     await tracker.pollNow()
     let row = tracker.getEntries()[0]
@@ -651,8 +654,9 @@ describe('RemoteTracker unread completion and lifecycle', () => {
     expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
     expect(notified).toHaveLength(1)
 
-    // done -> failed is a new terminal transition: unread + notify.
+    // done -> failed with a newer Agent-level timestamp: new completion + notify.
     agentState = 'failed'
+    agentUpdatedAt = T0 + 60_000
     nowRef.value = T0 + 60_000
     await tracker.pollNow()
     row = tracker.getEntries()[0]
@@ -950,16 +954,107 @@ describe('P1 regressions — failure outcomes, recovery, generation and backoff 
     expect(notified).toHaveLength(1)
   })
 
-  it('P1-2 still notifies when a visible terminal row gets a newer updatedAt', async () => {
+  it('P1-1 multi-agent active worktree: worktree lastActivityAt advances never flip read done Agent A or re-notify', async () => {
     const cli = makeCli()
     cli.environments = [env('env-a', 'remote-a')]
+    let lastActivity = T0
+    let agentAState = 'working'
+    let agentAUpdatedAt = T0
+    let agentBUpdatedAt = T0
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          sidebarStatus: 'active',
+          lastActivityAt: lastActivity,
+          agents: [
+            agent({
+              paneKey: 'pane-a',
+              address: 'term_a',
+              state: agentAState,
+              updatedAt: agentAUpdatedAt
+            }),
+            agent({
+              paneKey: 'pane-b',
+              address: 'term_b',
+              state: 'working',
+              updatedAt: agentBUpdatedAt
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(notified).toEqual([])
+
+    // Agent A working -> done (real transition): one completion notification.
+    agentAState = 'done'
+    agentAUpdatedAt = T0 + 1_000
+    lastActivity = T0 + 1_000
+    agentBUpdatedAt = T0 + 1_000
+    nowRef.value = T0 + 1_000
+    await tracker.pollNow()
+    const agentARow = () => tracker.getEntries().find((row) => row.id === 'remote:agent:remote-a:pane-a')!
+    expect(agentARow()).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(1)
+    expect(tracker.markRead(agentARow().id)).toBe(true)
+
+    // Agent B keeps working and advances the worktree lastActivityAt twice
+    // while Agent A's own timestamp stays unchanged: Agent A stays read.
+    agentBUpdatedAt = T0 + 2_000
+    lastActivity = T0 + 2_000
+    nowRef.value = T0 +2_000
+    await tracker.pollNow()
+    expect(agentARow()).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toHaveLength(1)
+
+    agentBUpdatedAt = T0 + 3_000
+    lastActivity = T0 + 3_000
+    nowRef.value = T0 + 3_000
+    await tracker.pollNow()
+    expect(agentARow()).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toHaveLength(1)
+
+    // Agent A's own updatedAt genuinely advances while read -> one new notify.
+    agentAUpdatedAt = T0 + 5_000
+    lastActivity = T0 + 4_000
+    agentBUpdatedAt = T0 + 4_000
+    nowRef.value = T0 + 4_000
+    await tracker.pollNow()
+    expect(agentARow()).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(2)
+
+    // Already unread: another Agent-level advance keeps unread without re-notifying.
+    agentAUpdatedAt = T0 + 6_000
+    lastActivity = T0 + 5_000
+    agentBUpdatedAt = T0 + 5_000
+    nowRef.value = T0 + 5_000
+    await tracker.pollNow()
+    expect(agentARow()).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(2)
+  })
+
+  it('P1-1 treats mainAgent.stateStartedAt advancement as a real completion, notifying only when read', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let mainStartedAt = T0
     let lastActivity = T0
     cli.worktrees = {
       'remote-a': () => [
         worktree({
           worktreeId: 'wt-1',
+          status: 'working',
           lastActivityAt: lastActivity,
-          agents: [agent({ paneKey: 'pane-1', state: 'done' })]
+          agents: [
+            agent({
+              paneKey: 'pane-1',
+              state: 'done',
+              mainAgentState: 'done',
+              mainAgentStateStartedAt: mainStartedAt
+            })
+          ]
         })
       ]
     }
@@ -968,15 +1063,60 @@ describe('P1 regressions — failure outcomes, recovery, generation and backoff 
     expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
     expect(notified).toEqual([])
 
+    // Worktree lastActivityAt alone does not count as an Agent completion.
+    lastActivity = T0 + 500
+    nowRef.value = T0 + 500
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0].unread).toBe(false)
+    expect(notified).toEqual([])
+
+    // mainAgent.stateStartedAt really advances -> one notification.
+    mainStartedAt = T0 + 1_000
     lastActivity = T0 + 1_000
-    nowRef.value = T0 + 15_000
+    nowRef.value = T0 + 1_000
     await tracker.pollNow()
     expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
     expect(notified).toHaveLength(1)
 
-    nowRef.value = T0 + 30_000
+    // Another advance while still unread keeps unread but does not re-notify.
+    mainStartedAt = T0 + 2_000
+    lastActivity = T0 + 2_000
+    nowRef.value = T0 + 2_000
     await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
     expect(notified).toHaveLength(1)
+
+    expect(tracker.markRead('remote:agent:remote-a:pane-1')).toBe(true)
+    mainStartedAt = T0 + 3_000
+    lastActivity = T0 + 3_000
+    nowRef.value = T0 + 3_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(2)
+  })
+
+  it('P1-1 worktree lastActivityAt advancing alone never notifies a terminal Agent', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let lastActivity = T0
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: lastActivity,
+          agents: [agent({ paneKey: 'pane-1', state: 'done', updatedAt: T0 })]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    lastActivity = T0 + 1_000
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toEqual([])
   })
 
   it('P1-3 discards an in-flight poll when disabled or stopped mid-flight', async () => {
@@ -1157,5 +1297,268 @@ describe('P1 regressions — failure outcomes, recovery, generation and backoff 
     expect(status.lastError).not.toContain('\u0000')
     expect(status.lastError).toContain('bad')
     expect(status.lastError).toContain('code')
+  })
+})
+
+
+describe('P2-a, P2-b and Low-2 regressions', () => {
+  it('P2-a prefers mainAgentState over child state and maps folded done+failure to failed', async () => {
+    const failed = projectRemoteWorktree(
+      worktree({
+        status: 'active',
+        lastActivityAt: T0,
+        agents: [agent({ state: 'working', mainAgentState: 'done', outcome: 'failure', updatedAt: T0 })]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(failed[0].state).toBe('failed')
+
+    const stillWorking = projectRemoteWorktree(
+      worktree({
+        status: 'active',
+        lastActivityAt: T0,
+        agents: [agent({ state: 'done', mainAgentState: 'working', updatedAt: T0 })]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(stillWorking[0].state).toBe('working')
+
+    // End-to-end: child state stays 'working' while folded mainAgent finishes with failure.
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let mainAgentState = 'working'
+    let outcome: string | undefined
+    let updatedAt = T0
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: updatedAt,
+          agents: [
+            agent({
+              paneKey: 'pane-1',
+              state: 'working',
+              mainAgentState,
+              ...(outcome ? { outcome } : {}),
+              updatedAt
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0].state).toBe('working')
+
+    mainAgentState = 'done'
+    outcome = 'failure'
+    updatedAt = T0 + 1_000
+    nowRef.value = T0 + 1_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'failed', unread: true })
+    expect(notified).toHaveLength(1)
+    expect(notified[0][0].state).toBe('failed')
+  })
+
+  it('P2-b freezes real elapsedMs from active previous.startedAt / stateStartedAt and persists', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let state = 'working'
+    let stateStartedAt: number | null = T0
+    let updatedAt = T0
+    let lastActivity = T0
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: lastActivity,
+          agents: [
+            agent({
+              paneKey: 'pane-1',
+              state,
+              ...(stateStartedAt !== null ? { stateStartedAt } : {}),
+              updatedAt
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'working', startedAt: T0 })
+
+    state = 'done'
+    stateStartedAt = T0 + 4_000
+    updatedAt = T0 + 5_000
+    lastActivity = T0 + 5_000
+    nowRef.value = T0 + 5_000
+    await tracker.pollNow()
+    let row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'done', elapsedMs: 5_000, finishedAt: T0 + 5_000 })
+
+    // Later polls (even with worktree lastActivityAt moving) keep the frozen duration.
+    lastActivity = T0 + 60_000
+    nowRef.value = T0 + 60_000
+    await tracker.pollNow()
+    row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'done', elapsedMs: 5_000, finishedAt: T0 + 5_000 })
+
+    // A terminal row first seen with Agent stateStartedAt/updatedAt computes elapsed directly.
+    const baselineCli = makeCli()
+    baselineCli.environments = [env('env-a', 'remote-a')]
+    baselineCli.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-b',
+          status: 'working',
+          lastActivityAt: T0 + 3_000,
+          agents: [
+            agent({
+              paneKey: 'pane-base',
+              state: 'done',
+              stateStartedAt: T0,
+              updatedAt: T0 + 3_000
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker: baseline } = makeTracker(baselineCli)
+    await baseline.pollNow()
+    expect(baseline.getEntries()[0]).toMatchObject({ state: 'done', elapsedMs: 3_000, startedAt: T0 })
+
+    // finishedAt earlier than startedAt clamps elapsedMs to 0.
+    const clampCli = makeCli()
+    clampCli.environments = [env('env-a', 'remote-a')]
+    let clampState = 'working'
+    let clampStartedAt: number | null = T0 + 10_000
+    let clampUpdatedAt = T0 + 10_000
+    clampCli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-c',
+          status: 'working',
+          lastActivityAt: clampUpdatedAt,
+          agents: [
+            agent({
+              paneKey: 'pane-clamp',
+              state: clampState,
+              ...(clampStartedAt !== null ? { stateStartedAt: clampStartedAt } : {}),
+              updatedAt: clampUpdatedAt
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker: clampTracker, nowRef: clampNow } = makeTracker(clampCli)
+    await clampTracker.pollNow()
+    clampState = 'done'
+    clampStartedAt = null
+    clampUpdatedAt = T0 + 5_000
+    clampNow.value = T0 + 12_000
+    await clampTracker.pollNow()
+    expect(clampTracker.getEntries()[0]).toMatchObject({ state: 'done', elapsedMs: 0 })
+  })
+
+  it('Low-2 caps per-server rows by priority (blocked/waiting > working > unread > newest updatedAt)', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let phase = 1
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'working',
+          lastActivityAt: phase === 1 ? T0 : T0 + 1_000,
+          agents:
+            phase === 1
+              ? [
+                  agent({ paneKey: 'pane-a', state: 'working', updatedAt: T0 }),
+                  agent({ paneKey: 'pane-b', state: 'working', updatedAt: T0 }),
+                  agent({ paneKey: 'pane-c', state: 'working', updatedAt: T0 }),
+                  agent({ paneKey: 'pane-d', state: 'done', updatedAt: T0 }),
+                  agent({ paneKey: 'pane-e', state: 'done', updatedAt: T0 })
+                ]
+              : [
+                  agent({ paneKey: 'pane-a', state: 'blocked', updatedAt: T0 + 1_000 }),
+                  agent({ paneKey: 'pane-b', state: 'working', updatedAt: T0 + 1_000 }),
+                  agent({ paneKey: 'pane-c', state: 'done', updatedAt: T0 + 1_000 }),
+                  agent({ paneKey: 'pane-d', state: 'done', updatedAt: T0 }),
+                  agent({ paneKey: 'pane-e', state: 'done', updatedAt: T0 })
+                ]
+        })
+      ]
+    }
+    const { tracker, nowRef } = makeTracker(cli, { maxEntriesPerServer: 3 })
+    await tracker.pollNow()
+    phase = 2
+    nowRef.value = T0 + 1_000
+    await tracker.pollNow()
+    const rows = tracker.getEntries()
+    expect(rows.map((row) => row.terminalId)).toEqual(['term_1', 'term_1', 'term_1'])
+    const byId = new Map(rows.map((row) => [row.id, row]))
+    expect([...byId.keys()].sort()).toEqual([
+      'remote:agent:remote-a:pane-a',
+      'remote:agent:remote-a:pane-b',
+      'remote:agent:remote-a:pane-c'
+    ])
+    expect(byId.get('remote:agent:remote-a:pane-a')).toMatchObject({ state: 'blocked' })
+    expect(byId.get('remote:agent:remote-a:pane-b')).toMatchObject({ state: 'working' })
+    expect(byId.get('remote:agent:remote-a:pane-c')).toMatchObject({ state: 'done', unread: true })
+  })
+
+  it('Low-2 defaults to 64 rows per server and keeps the newest updatedAt under equal priority', async () => {
+    expect(DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER).toBe(64)
+
+    const many = makeCli()
+    many.environments = [env('env-a', 'remote-a')]
+    many.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-many',
+          status: 'working',
+          lastActivityAt: T0 + 100,
+          agents: Array.from({ length: 70 }, (_, index) =>
+            agent({ paneKey: `pane-${index}`, state: 'working', updatedAt: T0 + index })
+          )
+        })
+      ]
+    }
+    const { tracker } = makeTracker(many)
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toHaveLength(64)
+    const ids = new Set(tracker.getEntries().map((row) => row.id))
+    expect(ids.has('remote:agent:remote-a:pane-69')).toBe(true)
+    expect(ids.has('remote:agent:remote-a:pane-0')).toBe(false)
+    expect(tracker.getStatus().agents).toBe(64)
+
+    const tie = makeCli()
+    tie.environments = [env('env-a', 'remote-a')]
+    tie.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-tie',
+          status: 'working',
+          lastActivityAt: T0,
+          agents: [
+            agent({ paneKey: 'pane-old', state: 'working', updatedAt: T0 + 10 }),
+            agent({ paneKey: 'pane-newest', state: 'working', updatedAt: T0 + 30 }),
+            agent({ paneKey: 'pane-mid', state: 'working', updatedAt: T0 + 20 })
+          ]
+        })
+      ]
+    }
+    const { tracker: tieTracker } = makeTracker(tie, { maxEntriesPerServer: 2 })
+    await tieTracker.pollNow()
+    expect(tieTracker.getEntries().map((row) => row.id).sort()).toEqual([
+      'remote:agent:remote-a:pane-mid',
+      'remote:agent:remote-a:pane-newest'
+    ])
   })
 })

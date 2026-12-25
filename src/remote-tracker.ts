@@ -55,6 +55,7 @@ export const DEFAULT_REMOTE_BACKOFF_BASE_MS = 30_000
 export const DEFAULT_REMOTE_BACKOFF_MAX_MS = 120_000
 export const DEFAULT_REMOTE_MAX_SERVERS = 8
 export const DEFAULT_REMOTE_CONCURRENCY = 3
+export const DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER = 64
 
 const FUTURE_ACTIVITY_SKEW_MS = 60_000
 const MAX_PREVIOUS_STATES = 1000
@@ -201,7 +202,34 @@ export interface RemoteProjectedItem {
   hostLabel: string
   startedAt: number
   updatedAt: number
+  /** Agent-level timestamp (never mixed with worktree lastActivityAt). */
+  agentTimestamp: number | null
+  /** Agent-level state start timestamp, when the host provides it. */
+  agentStartedAt: number | null
   target: JumpTarget
+}
+
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** Max of the Agent's own timestamps only; never includes worktree lastActivityAt. */
+export function remoteAgentTimestamp(agent: OrcaRemoteAgent): number | null {
+  const values = [
+    finiteNumber(agent.updatedAt),
+    finiteNumber(agent.mainAgentStateStartedAt),
+    finiteNumber(agent.stateStartedAt)
+  ].filter((value): value is number => value !== null)
+  return values.length > 0 ? Math.max(...values) : null
+}
+
+/** Agent-level start timestamp from stateStartedAt / mainAgentStateStartedAt. */
+export function remoteAgentStartedAt(agent: OrcaRemoteAgent): number | null {
+  const values = [
+    finiteNumber(agent.mainAgentStateStartedAt),
+    finiteNumber(agent.stateStartedAt)
+  ].filter((value): value is number => value !== null)
+  return values.length > 0 ? Math.max(...values) : null
 }
 
 function normalized(value: unknown): string {
@@ -214,6 +242,10 @@ function normalized(value: unknown): string {
  * is `failure` becomes `failed`.
  */
 export function mapRemoteAgentState(state: unknown, outcome?: unknown): AgentState | null {
+  if (state !== null && typeof state === 'object' && !Array.isArray(state)) {
+    const agent = state as { state?: unknown; mainAgentState?: unknown; outcome?: unknown }
+    return mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome)
+  }
   const value = normalized(state).replace(/-/g, '_')
   const outcomeValue = normalized(outcome).replace(/-/g, '_')
   switch (value) {
@@ -320,7 +352,13 @@ export function projectRemoteWorktree(
 
   const items: RemoteProjectedItem[] = []
   agents.forEach((agent, index) => {
-    let state = mapRemoteAgentState(agent.state, agent.outcome)
+    const agentTimestamp = remoteAgentTimestamp(agent)
+    const agentStartedAt = remoteAgentStartedAt(agent)
+    const agentRecent =
+      agentTimestamp !== null &&
+      now - agentTimestamp >= -FUTURE_ACTIVITY_SKEW_MS &&
+      now - agentTimestamp <= Math.max(0, recentWindowMs)
+    let state = mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome)
     if (
       alert !== null &&
       state !== 'blocked' &&
@@ -332,7 +370,7 @@ export function projectRemoteWorktree(
     }
     if (!state) return
     const terminal = state === 'done' || state === 'failed'
-    if (terminal && !unread && !recent && !working) return
+    if (terminal && !unread && !recent && !working && !agentRecent) return
     const terminalId = clipText(agent.address || agent.paneKey, 500)
     const workspaceId = clipText(worktree.worktreeId, 500)
     if (!terminalId || !workspaceId) return
@@ -351,7 +389,11 @@ export function projectRemoteWorktree(
       ...(agent.orcaSessionId ? { sessionId: clipText(agent.orcaSessionId, 500) } : {}),
       hostLabel: clipText(label, 120),
       startedAt,
-      updatedAt,
+      // Display may fall back to worktree lastActivityAt, but completion
+      // detection only ever compares agentTimestamp.
+      updatedAt: agentTimestamp ?? updatedAt,
+      agentTimestamp,
+      agentStartedAt,
       target: {
         type: 'terminal',
         terminalId,
@@ -380,6 +422,8 @@ export function projectRemoteWorktree(
       hostLabel: clipText(label, 120),
       startedAt,
       updatedAt,
+      agentTimestamp: null,
+      agentStartedAt: null,
       target: {
         type: 'workspace',
         workspaceId,
@@ -417,9 +461,28 @@ interface PreviousState {
   state: AgentState
   unread: boolean
   updatedAt: number
+  /** Agent-level timestamp used for terminal-to-terminal completion checks. */
+  agentTimestamp: number | null
+  /** Real start time recorded during the active phase (or Agent state start). */
+  startedAt: number | null
+  /** Frozen completion time for terminal rows. */
+  finishedAt: number | null
+  /** Frozen elapsed duration for terminal rows. */
+  elapsedMs: number | null
   serverKey: string
   /** Whether the row was present in the server's previous successful poll. */
   visible: boolean
+}
+
+interface ServerCandidate {
+  row: RemoteProjectedItem
+  terminal: boolean
+  unread: boolean
+  freshUnread: boolean
+  newCompletion: boolean
+  startedAt: number | null
+  finishedAt: number | null
+  elapsedMs: number | null
 }
 
 interface RemoteEntryInternal {
@@ -440,6 +503,8 @@ export interface RemoteTrackerOptions {
   throttledIntervalMs?: number
   recentWindowMs?: number
   maxServers?: number
+  /** Per-server projected row cap (priority: blocked/waiting > working > unread > newest). */
+  maxEntriesPerServer?: number
   backoffBaseMs?: number
   backoffMaxMs?: number
   maxConcurrency?: number
@@ -463,6 +528,7 @@ export class RemoteTracker {
   private readonly throttledIntervalMs: number
   private readonly recentWindowMs: number
   private readonly maxServers: number
+  private readonly maxEntriesPerServer: number
   private readonly maxConcurrency: number
   private readonly discoverBotServers: (() => Promise<Array<{ name: string; on: string }>>) | undefined
   private readonly getRemoteBotCount: (() => number) | undefined
@@ -503,6 +569,10 @@ export class RemoteTracker {
     this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_REMOTE_THROTTLED_INTERVAL_MS
     this.recentWindowMs = options.recentWindowMs ?? DEFAULT_REMOTE_RECENT_WINDOW_MS
     this.maxServers = Math.max(1, Math.trunc(options.maxServers ?? DEFAULT_REMOTE_MAX_SERVERS))
+    this.maxEntriesPerServer = Math.max(
+      1,
+      Math.trunc(options.maxEntriesPerServer ?? DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER)
+    )
     this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY))
     this.discoverBotServers = options.discoverBotServers
     this.getRemoteBotCount = options.getRemoteBotCount
@@ -781,9 +851,8 @@ export class RemoteTracker {
           const worktrees = await this.cli.listWorktreePs(server.selector)
           if (!this.isPollValid(generation)) return
           const completedAt = this.now()
-          const recovered = (this.backoff.get(server.selector)?.consecutiveFailures ?? 0) > 0
           this.backoff.recordSuccess(server.selector, completedAt)
-          this.applyServerSuccess(generation, server, worktrees, completedAt, recovered)
+          this.applyServerSuccess(generation, server, worktrees, completedAt)
         } catch (caught) {
           if (!this.isPollValid(generation)) return
           const completedAt = this.now()
@@ -806,8 +875,7 @@ export class RemoteTracker {
     generation: number,
     server: ServerMeta,
     worktrees: OrcaRemoteWorktree[],
-    completedAt: number,
-    recovered: boolean
+    completedAt: number
   ): void {
     if (!this.isPollValid(generation)) return
     const wasInitialized = this.initializedServers.has(server.selector)
@@ -818,9 +886,8 @@ export class RemoteTracker {
         nextPrevious.set(id, { ...state, visible: false })
       }
     }
-    const nextEntries: RemoteEntryInternal[] = []
-    const fresh: IslandItemView[] = []
 
+    const candidates: ServerCandidate[] = []
     for (const worktree of worktrees) {
       const projected = projectRemoteWorktree(
         worktree,
@@ -830,75 +897,54 @@ export class RemoteTracker {
         this.recentWindowMs
       )
       for (const row of projected) {
-        const terminal = isTerminalState(row.state)
-        const previous = previousMap.get(row.id)
-        let unread = false
-        let freshUnread = false
-        if (terminal) {
-          if (!wasInitialized) {
-            // First successful poll of this server: quiet baseline from source.
-            unread = row.unreadFromSource
-          } else if (previous) {
-            const previousTerminal = isTerminalState(previous.state)
-            if (!previousTerminal) {
-              unread = true
-              freshUnread = true
-            } else if (previous.state !== row.state) {
-              unread = true
-              freshUnread = true
-            } else if (row.updatedAt > previous.updatedAt && !recovered) {
-              // A newer updatedAt counts as a real completion only while the
-              // row stayed visible; rows reappearing after being filtered out
-              // (e.g. an inactive worktree becoming active again) or returning
-              // from a failed/backoff server must not resurrect read history.
-              if (previous.visible) {
-                unread = true
-                freshUnread = true
-              } else {
-                unread = previous.unread
-              }
-            } else {
-              unread = previous.unread
-            }
-          } else {
-            // Historical terminal rows observed for the first time on an
-            // already-initialized server must not resurrect as unread/notify.
-            unread = false
-          }
-        }
-        const item: IslandItemView = {
-          id: row.id,
-          kind: 'agent',
-          source: 'terminal',
-          state: row.state,
-          unread,
-          title: row.title,
-          subtitle: row.subtitle,
-          ...(row.agent ? { agent: row.agent } : {}),
-          ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
-          ...(row.workspaceName ? { workspaceName: row.workspaceName } : {}),
-          ...(row.terminalId ? { terminalId: row.terminalId } : {}),
-          ...(row.sessionId ? { sessionId: row.sessionId } : {}),
-          hostLabel: row.hostLabel,
-          startedAt: row.startedAt,
-          updatedAt: row.updatedAt,
-          elapsedMs: 0,
-          target: row.target
-        }
-        nextPrevious.set(item.id, {
-          state: item.state,
-          unread,
-          updatedAt: row.updatedAt,
-          serverKey: server.selector,
-          visible: true
-        })
-        nextEntries.push({
-          item,
-          serverKey: server.selector,
-          fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
-        })
-        if (terminal && freshUnread) fresh.push(item)
+        candidates.push(
+          this.evaluateCandidate(row, previousMap.get(row.id), wasInitialized, completedAt)
+        )
       }
+    }
+
+    const kept = this.capServerCandidates(candidates)
+    const nextEntries: RemoteEntryInternal[] = []
+    const fresh: IslandItemView[] = []
+    for (const candidate of kept) {
+      const { row, terminal, unread, freshUnread } = candidate
+      const item: IslandItemView = {
+        id: row.id,
+        kind: 'agent',
+        source: 'terminal',
+        state: row.state,
+        unread,
+        title: row.title,
+        subtitle: row.subtitle,
+        ...(row.agent ? { agent: row.agent } : {}),
+        ...(row.workspaceId ? { workspaceId: row.workspaceId } : {}),
+        ...(row.workspaceName ? { workspaceName: row.workspaceName } : {}),
+        ...(row.terminalId ? { terminalId: row.terminalId } : {}),
+        ...(row.sessionId ? { sessionId: row.sessionId } : {}),
+        hostLabel: row.hostLabel,
+        startedAt: candidate.startedAt ?? row.startedAt,
+        updatedAt: row.updatedAt,
+        elapsedMs: candidate.elapsedMs ?? 0,
+        ...(terminal && candidate.finishedAt !== null ? { finishedAt: candidate.finishedAt } : {}),
+        target: row.target
+      }
+      nextPrevious.set(item.id, {
+        state: item.state,
+        unread,
+        updatedAt: row.updatedAt,
+        agentTimestamp: row.agentTimestamp,
+        startedAt: candidate.startedAt,
+        finishedAt: candidate.finishedAt,
+        elapsedMs: candidate.elapsedMs,
+        serverKey: server.selector,
+        visible: true
+      })
+      nextEntries.push({
+        item,
+        serverKey: server.selector,
+        fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
+      })
+      if (terminal && freshUnread) fresh.push(item)
     }
 
     this.initializedServers.add(server.selector)
@@ -916,6 +962,99 @@ export class RemoteTracker {
         // Notification hooks must never break polling.
       }
     }
+  }
+
+  private evaluateCandidate(
+    row: RemoteProjectedItem,
+    previous: PreviousState | undefined,
+    wasInitialized: boolean,
+    completedAt: number
+  ): ServerCandidate {
+    const terminal = isTerminalState(row.state)
+    let unread = false
+    let freshUnread = false
+    let newCompletion = false
+    if (terminal) {
+      if (!wasInitialized) {
+        // First successful poll of this server: quiet baseline from source.
+        unread = row.unreadFromSource
+      } else if (previous) {
+        const previousTerminal = isTerminalState(previous.state)
+        if (!previousTerminal) {
+          // Real active -> terminal transition: unread + one notification.
+          unread = true
+          freshUnread = true
+          newCompletion = true
+        } else if (
+          row.agentTimestamp !== null &&
+          previous.agentTimestamp !== null &&
+          row.agentTimestamp > previous.agentTimestamp
+        ) {
+          // A real new completion requires the Agent's own timestamp to move
+          // forward; worktree-level lastActivityAt advances alone never count.
+          newCompletion = true
+          unread = true
+          freshUnread = !previous.unread
+        } else {
+          unread = previous.unread
+        }
+      } else {
+        // Historical terminal rows observed for the first time on an
+        // already-initialized server must not resurrect as unread/notify.
+        unread = false
+      }
+    }
+
+    let startedAt: number | null
+    let finishedAt: number | null = null
+    let elapsedMs: number | null = null
+    if (!terminal) {
+      const previousActive = previous !== undefined && !isTerminalState(previous.state)
+      startedAt = (previousActive ? previous.startedAt : null) ?? row.agentStartedAt ?? null
+    } else {
+      const preserve =
+        previous !== undefined && isTerminalState(previous.state) && !newCompletion
+      if (preserve) {
+        startedAt = previous.startedAt ?? row.agentStartedAt ?? null
+        finishedAt = previous.finishedAt ?? row.agentTimestamp ?? null
+        elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt)
+      } else {
+        const previousActive = previous !== undefined && !isTerminalState(previous.state)
+        startedAt = previousActive
+          ? previous.startedAt ?? row.agentStartedAt ?? null
+          : row.agentStartedAt ?? previous?.startedAt ?? null
+        finishedAt = row.agentTimestamp ?? completedAt
+        elapsedMs = computeElapsedMs(startedAt, finishedAt)
+      }
+    }
+
+    return {
+      row,
+      terminal,
+      unread,
+      freshUnread,
+      newCompletion,
+      startedAt,
+      finishedAt,
+      elapsedMs
+    }
+  }
+
+  private capServerCandidates(candidates: ServerCandidate[]): ServerCandidate[] {
+    if (candidates.length <= this.maxEntriesPerServer) return candidates
+    const rank = (candidate: ServerCandidate): number => {
+      if (candidate.row.state === 'blocked' || candidate.row.state === 'waiting') return 0
+      if (candidate.row.state === 'working') return 1
+      return candidate.unread ? 2 : 3
+    }
+    return [...candidates]
+      .sort((a, b) => {
+        const rankDiff = rank(a) - rank(b)
+        if (rankDiff !== 0) return rankDiff
+        if (a.row.updatedAt !== b.row.updatedAt) return b.row.updatedAt - a.row.updatedAt
+        return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0
+      })
+      .slice(0, this.maxEntriesPerServer)
   }
 
   private applyServerFailure(generation: number, server: ServerMeta, completedAt: number): void {
@@ -1050,6 +1189,12 @@ export class RemoteTracker {
       // Listener errors must never break polling.
     }
   }
+}
+
+function computeElapsedMs(startedAt: number | null, finishedAt: number | null): number | null {
+  if (startedAt === null || finishedAt === null) return null
+  if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt)) return null
+  return finishedAt >= startedAt ? finishedAt - startedAt : 0
 }
 
 function sortEntries(entries: RemoteEntryInternal[]): RemoteEntryInternal[] {

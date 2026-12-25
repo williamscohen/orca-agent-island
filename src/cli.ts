@@ -95,6 +95,14 @@ export interface OrcaRemoteAgent {
   conversationName: string | null
   taskTitle: string | null
   orcaSessionId: string | null
+  /** Agent-level `updatedAt` from `worktree ps`, when the host provides it. */
+  updatedAt?: number | null
+  /** Agent-level `stateStartedAt` from `worktree ps`, when provided. */
+  stateStartedAt?: number | null
+  /** Folded `mainAgent.state` (preferred over the child `state` when present). */
+  mainAgentState?: string | null
+  /** Folded `mainAgent.stateStartedAt`, when provided. */
+  mainAgentStateStartedAt?: number | null
   /** `mainAgent.outcome` (e.g. `failure`); used to map failed completions. */
   outcome?: string | null
 }
@@ -129,21 +137,18 @@ export type CliErrorCode =
 export const MAX_ENVIRONMENT_SELECTOR_LENGTH = 128
 
 /**
- * Strictly validates an `--environment <selector>` value. Rejects:
- *   * non-strings, empty strings and values longer than 128 characters;
- *   * a leading `-` (would be parsed as a CLI flag);
- *   * control characters (C0/C1, DEL, U+2028/U+2029);
- *   * any whitespace (spaces, tabs, newlines, Unicode spaces);
- *   * path separators (`/` and `\`).
+ * Strictly validates an `--environment <selector>` value using an allowlist:
+ *   * 1..128 characters from `A-Za-z0-9._:@+-`;
+ *   * the first character must not be `-` (would be parsed as a CLI flag).
+ * This rejects commas, semicolons, `=`, `!`, parentheses, quotes, whitespace,
+ * path separators and all control characters (defense in depth for Windows
+ * `.cmd` shim command lines).
  */
 export function isValidEnvironmentSelector(value: unknown): value is string {
   if (typeof value !== 'string') return false
   if (value.length === 0 || value.length > MAX_ENVIRONMENT_SELECTOR_LENGTH) return false
   if (value.startsWith('-')) return false
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return false
-  if (/\s/.test(value)) return false
-  if (/[\\/]/.test(value)) return false
-  return true
+  return !/[^A-Za-z0-9._:@+-]/.test(value)
 }
 
 function assertEnvironmentSelector(environment: unknown): string | undefined {
@@ -290,7 +295,7 @@ export function sanitizeCliText(input: unknown, maxLength = 300): string {
 }
 
 /** Characters that force double quoting on a `cmd.exe /c` command line. */
-const CMD_QUOTE_TRIGGER = /[\s"&|<>^]/
+const CMD_QUOTE_TRIGGER = /[\s"&|<>^,;=!()]/
 
 /**
  * Neutralizes and quotes one dynamic value for a `cmd.exe /d /s /c` line.
@@ -475,6 +480,10 @@ function toRemoteAgent(raw: unknown): OrcaRemoteAgent | null {
   if (!paneKey && !address) return null
   const mainAgent = isRecord(raw.mainAgent) ? raw.mainAgent : null
   const outcome = mainAgent ? optionalText(mainAgent.outcome, 64) : null
+  const updatedAt = asNullableNumber(raw.updatedAt)
+  const stateStartedAt = asNullableNumber(raw.stateStartedAt)
+  const mainAgentState = mainAgent ? optionalText(mainAgent.state, 64) : null
+  const mainAgentStateStartedAt = mainAgent ? asNullableNumber(mainAgent.stateStartedAt) : null
   return {
     paneKey,
     address,
@@ -484,6 +493,10 @@ function toRemoteAgent(raw: unknown): OrcaRemoteAgent | null {
     conversationName: optionalText(raw.conversationName, 300),
     taskTitle: optionalText(raw.taskTitle, 300),
     orcaSessionId: optionalText(raw.orcaSessionId, 256),
+    ...(updatedAt !== null ? { updatedAt } : {}),
+    ...(stateStartedAt !== null ? { stateStartedAt } : {}),
+    ...(mainAgentState ? { mainAgentState } : {}),
+    ...(mainAgentStateStartedAt !== null ? { mainAgentStateStartedAt } : {}),
     ...(outcome ? { outcome } : {})
   }
 }

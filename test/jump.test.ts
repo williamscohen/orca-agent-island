@@ -419,3 +419,29 @@ describe('executeJump — remote targets', () => {
     expect(h.calls).toEqual([{ name: 'focusWindow', args: [] }])
   })
 })
+
+describe('executeJump — sanitized error codes', () => {
+  it('strips ANSI/control characters and bounds error codes in bot_chat_failed', async () => {
+    const h = makeHarness()
+    h.failBot(Object.assign(new Error('chat failed'), { code: 'bad\u001b[31m\u0000\ncode: ' + 'x'.repeat(120) }))
+    const result = await executeJump(h.deps, { type: 'bot_chat', bot: 'b', chatId: 'c' })
+    expect(result.ok).toBe(false)
+    expect(result.error?.code.startsWith('bot_chat_failed:')).toBe(true)
+    expect(result.error?.code).not.toContain('\u001b')
+    expect(result.error?.code).not.toContain('\u0000')
+    expect(result.error?.code).not.toContain('\n')
+    expect(result.error?.code.length).toBeLessThanOrEqual('bot_chat_failed:'.length + 80)
+    expect(result.error?.code).toContain('bad')
+  })
+
+  it('strips ANSI/control characters in host_call_failed codes', async () => {
+    const h = makeHarness()
+    h.failHost(
+      'terminal.focus',
+      Object.assign(new Error('focus failed'), { code: 'host\u001b[1m\u0007error' })
+    )
+    const result = await executeJump(h.deps, { type: 'terminal', terminalId: 't1' })
+    expect(result.ok).toBe(false)
+    expect(result.error?.code).toBe('host_call_failed:host error')
+  })
+})

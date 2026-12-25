@@ -787,7 +787,23 @@ describe('remote environment and hostLabel protocol support', () => {
   })
 
   it('rejects invalid environment selectors on targets and preserves valid bot_chat ones', () => {
-    for (const environment of ['', 'bad/path', 'bad path', '-flag', 'a'.repeat(129), 42]) {
+    for (const environment of [
+      '',
+      'bad/path',
+      'bad path',
+      '-flag',
+      'x,--all',
+      'x;y',
+      'x=y',
+      'x!y',
+      'x(y)',
+      'x,y',
+      'x"y',
+      "x'y",
+      'x%y',
+      'a'.repeat(129),
+      42
+    ]) {
       const bad = {
         ...SNAPSHOT,
         items: [remoteItem({ target: { type: 'terminal', terminalId: 't1', environment: environment as string } })]
@@ -795,6 +811,10 @@ describe('remote environment and hostLabel protocol support', () => {
       const result = decodeWorkerLine(JSON.stringify(bad))
       expect(result.ok, JSON.stringify(environment)).toBe(false)
     }
+    const allowed = remoteItem({
+      target: { type: 'terminal', terminalId: 't1', environment: 'remote+a@hub:6768' }
+    })
+    expect(decodeWorkerLine(JSON.stringify({ ...SNAPSHOT, items: [allowed] })).ok).toBe(true)
     const botItem = remoteItem({
       kind: 'bot',
       source: 'bot_item',

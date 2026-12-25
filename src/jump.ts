@@ -71,10 +71,25 @@ function safeLog(deps: JumpDeps, message: string): void {
   }
 }
 
+const MAX_ERROR_CODE_CHARS = 80
+
+function sanitizeErrorCode(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const cleaned = value
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return ''
+  return cleaned.length > MAX_ERROR_CODE_CHARS
+    ? `${cleaned.slice(0, MAX_ERROR_CODE_CHARS - 1)}…`
+    : cleaned
+}
+
 function asErrorCode(error: unknown, fallback: string): string {
   if (error && typeof error === 'object') {
-    const code = (error as { code?: unknown }).code
-    if (typeof code === 'string' && code.trim()) return code.trim()
+    const code = sanitizeErrorCode((error as { code?: unknown }).code)
+    if (code) return code
   }
   return fallback
 }

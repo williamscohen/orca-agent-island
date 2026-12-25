@@ -235,18 +235,16 @@ function isOptionalText(value: unknown, max = 2048): value is string | undefined
   return value === undefined || isText(value, 0, max)
 }
 
-/** Mirrors `isValidEnvironmentSelector` without pulling Node-only CLI code
- *  into the panel/helper bundle: no leading `-`, control chars, whitespace or
- *  path separators; 1..128 chars. */
+/** Mirrors `isValidEnvironmentSelector` (allowlist) without pulling Node-only
+ *  CLI code into the panel/helper bundle: 1..128 chars from `A-Za-z0-9._:@+-`
+ *  and the first character must not be `-`. */
 function isEnvironmentSelector(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length >= 1 &&
     value.length <= 128 &&
     !value.startsWith('-') &&
-    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value) &&
-    !/\s/.test(value) &&
-    !/[\\/]/.test(value)
+    !/[^A-Za-z0-9._:@+-]/.test(value)
   )
 }
 

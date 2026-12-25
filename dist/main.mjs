@@ -418,7 +418,7 @@ function isOptionalText(value, max = 2048) {
   return value === void 0 || isText(value, 0, max);
 }
 function isEnvironmentSelector(value) {
-  return typeof value === "string" && value.length >= 1 && value.length <= 128 && !value.startsWith("-") && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value) && !/\s/.test(value) && !/[\\/]/.test(value);
+  return typeof value === "string" && value.length >= 1 && value.length <= 128 && !value.startsWith("-") && !/[^A-Za-z0-9._:@+-]/.test(value);
 }
 function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
@@ -1786,10 +1786,7 @@ function isValidEnvironmentSelector(value) {
   if (typeof value !== "string") return false;
   if (value.length === 0 || value.length > MAX_ENVIRONMENT_SELECTOR_LENGTH) return false;
   if (value.startsWith("-")) return false;
-  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return false;
-  if (/\s/.test(value)) return false;
-  if (/[\\/]/.test(value)) return false;
-  return true;
+  return !/[^A-Za-z0-9._:@+-]/.test(value);
 }
 function assertEnvironmentSelector(environment) {
   if (environment === void 0) return void 0;
@@ -1879,7 +1876,7 @@ function sanitizeCliText(input, maxLength = 300) {
   const cleaned = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
   return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength)}…` : cleaned;
 }
-var CMD_QUOTE_TRIGGER = /[\s"&|<>^]/;
+var CMD_QUOTE_TRIGGER = /[\s"&|<>^,;=!()]/;
 function quoteCmdArgument(value) {
   const cleaned = value.replace(/[\u0000\r\n]/g, "");
   if (!CMD_QUOTE_TRIGGER.test(cleaned)) return cleaned.replace(/%/g, "^%");
@@ -2024,6 +2021,10 @@ function toRemoteAgent(raw) {
   if (!paneKey && !address) return null;
   const mainAgent = isRecord3(raw.mainAgent) ? raw.mainAgent : null;
   const outcome = mainAgent ? optionalText(mainAgent.outcome, 64) : null;
+  const updatedAt = asNullableNumber(raw.updatedAt);
+  const stateStartedAt = asNullableNumber(raw.stateStartedAt);
+  const mainAgentState = mainAgent ? optionalText(mainAgent.state, 64) : null;
+  const mainAgentStateStartedAt = mainAgent ? asNullableNumber(mainAgent.stateStartedAt) : null;
   return {
     paneKey,
     address,
@@ -2033,6 +2034,10 @@ function toRemoteAgent(raw) {
     conversationName: optionalText(raw.conversationName, 300),
     taskTitle: optionalText(raw.taskTitle, 300),
     orcaSessionId: optionalText(raw.orcaSessionId, 256),
+    ...updatedAt !== null ? { updatedAt } : {},
+    ...stateStartedAt !== null ? { stateStartedAt } : {},
+    ...mainAgentState ? { mainAgentState } : {},
+    ...mainAgentStateStartedAt !== null ? { mainAgentStateStartedAt } : {},
     ...outcome ? { outcome } : {}
   };
 }
@@ -2330,6 +2335,7 @@ var DEFAULT_REMOTE_BACKOFF_BASE_MS = 3e4;
 var DEFAULT_REMOTE_BACKOFF_MAX_MS = 12e4;
 var DEFAULT_REMOTE_MAX_SERVERS = 8;
 var DEFAULT_REMOTE_CONCURRENCY = 3;
+var DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER = 64;
 var FUTURE_ACTIVITY_SKEW_MS = 6e4;
 var MAX_PREVIOUS_STATES = 1e3;
 function computeRemotePollDelay(state, baseIntervalMs = DEFAULT_REMOTE_POLL_INTERVAL_MS, throttledIntervalMs = DEFAULT_REMOTE_THROTTLED_INTERVAL_MS) {
@@ -2397,10 +2403,32 @@ var RemoteBackoffTracker = class {
     this.records.clear();
   }
 };
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function remoteAgentTimestamp(agent) {
+  const values = [
+    finiteNumber(agent.updatedAt),
+    finiteNumber(agent.mainAgentStateStartedAt),
+    finiteNumber(agent.stateStartedAt)
+  ].filter((value) => value !== null);
+  return values.length > 0 ? Math.max(...values) : null;
+}
+function remoteAgentStartedAt(agent) {
+  const values = [
+    finiteNumber(agent.mainAgentStateStartedAt),
+    finiteNumber(agent.stateStartedAt)
+  ].filter((value) => value !== null);
+  return values.length > 0 ? Math.max(...values) : null;
+}
 function normalized(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 function mapRemoteAgentState(state, outcome) {
+  if (state !== null && typeof state === "object" && !Array.isArray(state)) {
+    const agent = state;
+    return mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome);
+  }
   const value = normalized(state).replace(/-/g, "_");
   const outcomeValue = normalized(outcome).replace(/-/g, "_");
   switch (value) {
@@ -2464,13 +2492,16 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
   }
   const items = [];
   agents.forEach((agent, index) => {
-    let state = mapRemoteAgentState(agent.state, agent.outcome);
+    const agentTimestamp = remoteAgentTimestamp(agent);
+    const agentStartedAt = remoteAgentStartedAt(agent);
+    const agentRecent = agentTimestamp !== null && now - agentTimestamp >= -FUTURE_ACTIVITY_SKEW_MS && now - agentTimestamp <= Math.max(0, recentWindowMs);
+    let state = mapRemoteAgentState(agent.mainAgentState ?? agent.state, agent.outcome);
     if (alert !== null && state !== "blocked" && state !== "waiting" && state !== "failed" && (state === "working" || state === "done" || state === null)) {
       state = alert;
     }
     if (!state) return;
     const terminal = state === "done" || state === "failed";
-    if (terminal && !unread && !recent && !working) return;
+    if (terminal && !unread && !recent && !working && !agentRecent) return;
     const terminalId = clipText(agent.address || agent.paneKey, 500);
     const workspaceId = clipText(worktree.worktreeId, 500);
     if (!terminalId || !workspaceId) return;
@@ -2489,7 +2520,11 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
       ...agent.orcaSessionId ? { sessionId: clipText(agent.orcaSessionId, 500) } : {},
       hostLabel: clipText(label, 120),
       startedAt,
-      updatedAt,
+      // Display may fall back to worktree lastActivityAt, but completion
+      // detection only ever compares agentTimestamp.
+      updatedAt: agentTimestamp ?? updatedAt,
+      agentTimestamp,
+      agentStartedAt,
       target: {
         type: "terminal",
         terminalId,
@@ -2517,6 +2552,8 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
       hostLabel: clipText(label, 120),
       startedAt,
       updatedAt,
+      agentTimestamp: null,
+      agentStartedAt: null,
       target: {
         type: "workspace",
         workspaceId,
@@ -2550,6 +2587,7 @@ var RemoteTracker = class {
   throttledIntervalMs;
   recentWindowMs;
   maxServers;
+  maxEntriesPerServer;
   maxConcurrency;
   discoverBotServers;
   getRemoteBotCount;
@@ -2588,6 +2626,10 @@ var RemoteTracker = class {
     this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_REMOTE_THROTTLED_INTERVAL_MS;
     this.recentWindowMs = options.recentWindowMs ?? DEFAULT_REMOTE_RECENT_WINDOW_MS;
     this.maxServers = Math.max(1, Math.trunc(options.maxServers ?? DEFAULT_REMOTE_MAX_SERVERS));
+    this.maxEntriesPerServer = Math.max(
+      1,
+      Math.trunc(options.maxEntriesPerServer ?? DEFAULT_REMOTE_MAX_ENTRIES_PER_SERVER)
+    );
     this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY));
     this.discoverBotServers = options.discoverBotServers;
     this.getRemoteBotCount = options.getRemoteBotCount;
@@ -2812,9 +2854,8 @@ var RemoteTracker = class {
           const worktrees = await this.cli.listWorktreePs(server.selector);
           if (!this.isPollValid(generation)) return;
           const completedAt = this.now();
-          const recovered = (this.backoff.get(server.selector)?.consecutiveFailures ?? 0) > 0;
           this.backoff.recordSuccess(server.selector, completedAt);
-          this.applyServerSuccess(generation, server, worktrees, completedAt, recovered);
+          this.applyServerSuccess(generation, server, worktrees, completedAt);
         } catch (caught) {
           if (!this.isPollValid(generation)) return;
           const completedAt = this.now();
@@ -2832,7 +2873,7 @@ var RemoteTracker = class {
     );
     if (this.isPollValid(generation)) this.refreshAggregate(generation, this.now());
   }
-  applyServerSuccess(generation, server, worktrees, completedAt, recovered) {
+  applyServerSuccess(generation, server, worktrees, completedAt) {
     if (!this.isPollValid(generation)) return;
     const wasInitialized = this.initializedServers.has(server.selector);
     const previousMap = this.previousStates;
@@ -2842,8 +2883,7 @@ var RemoteTracker = class {
         nextPrevious.set(id, { ...state, visible: false });
       }
     }
-    const nextEntries = [];
-    const fresh = [];
+    const candidates = [];
     for (const worktree of worktrees) {
       const projected = projectRemoteWorktree(
         worktree,
@@ -2853,68 +2893,53 @@ var RemoteTracker = class {
         this.recentWindowMs
       );
       for (const row of projected) {
-        const terminal = isTerminalState(row.state);
-        const previous = previousMap.get(row.id);
-        let unread = false;
-        let freshUnread = false;
-        if (terminal) {
-          if (!wasInitialized) {
-            unread = row.unreadFromSource;
-          } else if (previous) {
-            const previousTerminal = isTerminalState(previous.state);
-            if (!previousTerminal) {
-              unread = true;
-              freshUnread = true;
-            } else if (previous.state !== row.state) {
-              unread = true;
-              freshUnread = true;
-            } else if (row.updatedAt > previous.updatedAt && !recovered) {
-              if (previous.visible) {
-                unread = true;
-                freshUnread = true;
-              } else {
-                unread = previous.unread;
-              }
-            } else {
-              unread = previous.unread;
-            }
-          } else {
-            unread = false;
-          }
-        }
-        const item = {
-          id: row.id,
-          kind: "agent",
-          source: "terminal",
-          state: row.state,
-          unread,
-          title: row.title,
-          subtitle: row.subtitle,
-          ...row.agent ? { agent: row.agent } : {},
-          ...row.workspaceId ? { workspaceId: row.workspaceId } : {},
-          ...row.workspaceName ? { workspaceName: row.workspaceName } : {},
-          ...row.terminalId ? { terminalId: row.terminalId } : {},
-          ...row.sessionId ? { sessionId: row.sessionId } : {},
-          hostLabel: row.hostLabel,
-          startedAt: row.startedAt,
-          updatedAt: row.updatedAt,
-          elapsedMs: 0,
-          target: row.target
-        };
-        nextPrevious.set(item.id, {
-          state: item.state,
-          unread,
-          updatedAt: row.updatedAt,
-          serverKey: server.selector,
-          visible: true
-        });
-        nextEntries.push({
-          item,
-          serverKey: server.selector,
-          fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
-        });
-        if (terminal && freshUnread) fresh.push(item);
+        candidates.push(
+          this.evaluateCandidate(row, previousMap.get(row.id), wasInitialized, completedAt)
+        );
       }
+    }
+    const kept = this.capServerCandidates(candidates);
+    const nextEntries = [];
+    const fresh = [];
+    for (const candidate of kept) {
+      const { row, terminal, unread, freshUnread } = candidate;
+      const item = {
+        id: row.id,
+        kind: "agent",
+        source: "terminal",
+        state: row.state,
+        unread,
+        title: row.title,
+        subtitle: row.subtitle,
+        ...row.agent ? { agent: row.agent } : {},
+        ...row.workspaceId ? { workspaceId: row.workspaceId } : {},
+        ...row.workspaceName ? { workspaceName: row.workspaceName } : {},
+        ...row.terminalId ? { terminalId: row.terminalId } : {},
+        ...row.sessionId ? { sessionId: row.sessionId } : {},
+        hostLabel: row.hostLabel,
+        startedAt: candidate.startedAt ?? row.startedAt,
+        updatedAt: row.updatedAt,
+        elapsedMs: candidate.elapsedMs ?? 0,
+        ...terminal && candidate.finishedAt !== null ? { finishedAt: candidate.finishedAt } : {},
+        target: row.target
+      };
+      nextPrevious.set(item.id, {
+        state: item.state,
+        unread,
+        updatedAt: row.updatedAt,
+        agentTimestamp: row.agentTimestamp,
+        startedAt: candidate.startedAt,
+        finishedAt: candidate.finishedAt,
+        elapsedMs: candidate.elapsedMs,
+        serverKey: server.selector,
+        visible: true
+      });
+      nextEntries.push({
+        item,
+        serverKey: server.selector,
+        fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
+      });
+      if (terminal && freshUnread) fresh.push(item);
     }
     this.initializedServers.add(server.selector);
     this.previousStates = capPreviousStates(nextPrevious);
@@ -2930,6 +2955,75 @@ var RemoteTracker = class {
       } catch {
       }
     }
+  }
+  evaluateCandidate(row, previous, wasInitialized, completedAt) {
+    const terminal = isTerminalState(row.state);
+    let unread = false;
+    let freshUnread = false;
+    let newCompletion = false;
+    if (terminal) {
+      if (!wasInitialized) {
+        unread = row.unreadFromSource;
+      } else if (previous) {
+        const previousTerminal = isTerminalState(previous.state);
+        if (!previousTerminal) {
+          unread = true;
+          freshUnread = true;
+          newCompletion = true;
+        } else if (row.agentTimestamp !== null && previous.agentTimestamp !== null && row.agentTimestamp > previous.agentTimestamp) {
+          newCompletion = true;
+          unread = true;
+          freshUnread = !previous.unread;
+        } else {
+          unread = previous.unread;
+        }
+      } else {
+        unread = false;
+      }
+    }
+    let startedAt;
+    let finishedAt = null;
+    let elapsedMs = null;
+    if (!terminal) {
+      const previousActive = previous !== void 0 && !isTerminalState(previous.state);
+      startedAt = (previousActive ? previous.startedAt : null) ?? row.agentStartedAt ?? null;
+    } else {
+      const preserve = previous !== void 0 && isTerminalState(previous.state) && !newCompletion;
+      if (preserve) {
+        startedAt = previous.startedAt ?? row.agentStartedAt ?? null;
+        finishedAt = previous.finishedAt ?? row.agentTimestamp ?? null;
+        elapsedMs = previous.elapsedMs ?? computeElapsedMs(startedAt, finishedAt);
+      } else {
+        const previousActive = previous !== void 0 && !isTerminalState(previous.state);
+        startedAt = previousActive ? previous.startedAt ?? row.agentStartedAt ?? null : row.agentStartedAt ?? previous?.startedAt ?? null;
+        finishedAt = row.agentTimestamp ?? completedAt;
+        elapsedMs = computeElapsedMs(startedAt, finishedAt);
+      }
+    }
+    return {
+      row,
+      terminal,
+      unread,
+      freshUnread,
+      newCompletion,
+      startedAt,
+      finishedAt,
+      elapsedMs
+    };
+  }
+  capServerCandidates(candidates) {
+    if (candidates.length <= this.maxEntriesPerServer) return candidates;
+    const rank = (candidate) => {
+      if (candidate.row.state === "blocked" || candidate.row.state === "waiting") return 0;
+      if (candidate.row.state === "working") return 1;
+      return candidate.unread ? 2 : 3;
+    };
+    return [...candidates].sort((a, b) => {
+      const rankDiff = rank(a) - rank(b);
+      if (rankDiff !== 0) return rankDiff;
+      if (a.row.updatedAt !== b.row.updatedAt) return b.row.updatedAt - a.row.updatedAt;
+      return a.row.id < b.row.id ? -1 : a.row.id > b.row.id ? 1 : 0;
+    }).slice(0, this.maxEntriesPerServer);
   }
   applyServerFailure(generation, server, completedAt) {
     if (!this.isPollValid(generation)) return;
@@ -3048,6 +3142,11 @@ ${lastError ?? ""}`;
     }
   }
 };
+function computeElapsedMs(startedAt, finishedAt) {
+  if (startedAt === null || finishedAt === null) return null;
+  if (!Number.isFinite(startedAt) || !Number.isFinite(finishedAt)) return null;
+  return finishedAt >= startedAt ? finishedAt - startedAt : 0;
+}
 function sortEntries(entries) {
   return entries.sort((a, b) => {
     const rank = itemSortRank(a.item) - itemSortRank(b.item);
@@ -6191,10 +6290,17 @@ function safeLog(deps, message) {
   } catch {
   }
 }
+var MAX_ERROR_CODE_CHARS = 80;
+function sanitizeErrorCode(value) {
+  if (typeof value !== "string") return "";
+  const cleaned = value.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned.length > MAX_ERROR_CODE_CHARS ? `${cleaned.slice(0, MAX_ERROR_CODE_CHARS - 1)}…` : cleaned;
+}
 function asErrorCode(error, fallback) {
   if (error && typeof error === "object") {
-    const code = error.code;
-    if (typeof code === "string" && code.trim()) return code.trim();
+    const code = sanitizeErrorCode(error.code);
+    if (code) return code;
   }
   return fallback;
 }

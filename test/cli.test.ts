@@ -142,6 +142,11 @@ describe('CLI argument escaping', () => {
     expect(quoteCmdArgument('50% done')).toBe('"50 done"')
     expect(quoteCmdArgument('say "hi"')).toBe('"say ""hi"""')
     expect(quoteCmdArgument('pipe^caret')).toBe('"pipe^caret"')
+    expect(quoteCmdArgument('x,y')).toBe('"x,y"')
+    expect(quoteCmdArgument('x;y')).toBe('"x;y"')
+    expect(quoteCmdArgument('x=y')).toBe('"x=y"')
+    expect(quoteCmdArgument('x!y')).toBe('"x!y"')
+    expect(quoteCmdArgument('x(y)')).toBe('"x(y)"')
     expect(quoteCmdArgument('C:\\dir\\')).toBe('C:\\dir\\')
     expect(quoteCmdArgument('C:\\dir with space\\')).toBe('"C:\\dir with space\\\\"')
     expect(quoteCmdArgument('line1\r\nline2\u0000')).toBe('line1line2')
@@ -526,6 +531,23 @@ describe('remote server CLI wrappers and --environment validation', () => {
       'remote\\path',
       'a/b',
       'a\\b',
+      'x,--all',
+      'x;y',
+      'x=y',
+      'x!y',
+      'x(y)',
+      'x,y',
+      'x"y',
+      "x'y",
+      'x$y',
+      'x%y',
+      'x#y',
+      'x&y',
+      'x|y',
+      'x<y',
+      'x>y',
+      'x^y',
+      'x*y',
       'a'.repeat(MAX_ENVIRONMENT_SELECTOR_LENGTH + 1)
     ]
     for (const value of bad) {
@@ -752,14 +774,19 @@ describe('remote server CLI wrappers and --environment validation', () => {
       env: WIN_ENV,
       exec
     })
-    await cli.listWorktreePs('remote%a')
+    await cli.listWorktreePs('remote-a')
     expect(calls[0].file).toBe(WIN_ENV.ComSpec)
     expect(calls[0].options.shell).toBe(false)
     expect(calls[0].options.windowsVerbatimArguments).toBe(true)
     expect(calls[0].args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
     const line = calls[0].args[3]
-    expect(line).toContain('worktree ps --environment remote^%a --json')
+    expect(line).toContain('worktree ps --environment remote-a --json')
     expect(line.startsWith('"') && line.endsWith('"')).toBe(true)
+    // The allowlist rejects characters that need cmd metacharacter quoting
+    // before any .cmd shim could see them.
+    await expect(cli.listWorktreePs('x,--all')).rejects.toMatchObject({ code: 'invalid_environment' })
+    await expect(cli.listWorktreePs('x;y')).rejects.toMatchObject({ code: 'invalid_environment' })
+    expect(calls).toHaveLength(1)
   })
 })
 
@@ -820,5 +847,67 @@ describe('remote failure outcome, fallback ids and sanitized error codes', () =>
     expect(error.code).toContain('bad')
     expect(error.code).toContain('code')
     expect(error.message).not.toContain('\u001b')
+  })
+})
+
+
+describe('agent-level remote timestamps and mainAgent fields', () => {
+  it('parses updatedAt, stateStartedAt, mainAgent.state and mainAgent.stateStartedAt', async () => {
+    const { exec } = fakeExec({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            worktreeId: 'wt-1',
+            displayName: 'app',
+            repo: 'app',
+            status: 'working',
+            sidebarStatus: 'active',
+            unread: false,
+            lastActivityAt: 1_700_000_010_000,
+            liveTerminalCount: 1,
+            environment: { id: 'env-a', name: 'remote-a' },
+            agents: [
+              {
+                paneKey: 'pane-1',
+                address: 'term_1',
+                state: 'working',
+                agentType: 'claude',
+                updatedAt: 1_700_000_020_000,
+                stateStartedAt: 1_700_000_000_000,
+                mainAgent: {
+                  state: 'done',
+                  outcome: 'failure',
+                  stateStartedAt: 1_700_000_015_000
+                }
+              },
+              {
+                paneKey: 'pane-2',
+                address: 'term_2',
+                state: 'working',
+                agentType: 'claude',
+                updatedAt: 'not-a-number',
+                mainAgent: { state: '' }
+              }
+            ]
+          }
+        ]
+      }
+    })
+    const trees = await makeCli(exec).listWorktreePs('remote-a')
+    expect(trees[0].agents[0]).toMatchObject({
+      paneKey: 'pane-1',
+      updatedAt: 1_700_000_020_000,
+      stateStartedAt: 1_700_000_000_000,
+      mainAgentState: 'done',
+      mainAgentStateStartedAt: 1_700_000_015_000,
+      outcome: 'failure'
+    })
+    // Missing/invalid fields are safely omitted for older hosts.
+    expect(trees[0].agents[1].updatedAt).toBeUndefined()
+    expect(trees[0].agents[1].stateStartedAt).toBeUndefined()
+    expect(trees[0].agents[1].mainAgentState).toBeUndefined()
+    expect(trees[0].agents[1].mainAgentStateStartedAt).toBeUndefined()
+    expect(trees[0].agents[1].outcome).toBeUndefined()
   })
 })

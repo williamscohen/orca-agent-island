@@ -132,6 +132,13 @@ fn work_area_for_point(screens: &[ScreenInfo], primary_height: f64, x: f64, y: f
         .unwrap_or_else(|| WorkArea::new(0.0, 0.0, 1024.0, 768.0))
 }
 
+fn point_inside_frame(point: NSPoint, frame: NSRect) -> bool {
+    point.x >= frame.origin.x
+        && point.x <= frame.origin.x + frame.size.width
+        && point.y >= frame.origin.y
+        && point.y <= frame.origin.y + frame.size.height
+}
+
 fn app_snapshot(app: &NSRunningApplication) -> MacRunningApp {
     MacRunningApp {
         pid: app.processIdentifier(),
@@ -323,6 +330,24 @@ impl MacApp {
         }
     }
 
+    /// WebKit does not reliably deliver DOM pointer-enter events while this
+    /// nonactivating panel is behind the active application. Use AppKit's
+    /// global cursor location as the native hover source so click and hover
+    /// have the same hit area without activating the helper.
+    fn sync_native_hover(&mut self) {
+        if self.drag.is_some() || !self.shown {
+            if self.engine.state.expanded {
+                self.engine.state.set_expanded(false);
+                self.last_rect = None;
+            }
+            return;
+        }
+        let inside = point_inside_frame(NSEvent::mouseLocation(), self.panel.frame());
+        if self.engine.state.set_expanded(inside) {
+            self.last_rect = None;
+        }
+    }
+
     fn rebuild_webview(&mut self, now: f64, host: &PanelHost) {
         self.webview = None;
         match build_webview(host, self.proxy.clone()) {
@@ -455,6 +480,7 @@ impl MacApp {
                 if fx.rebuild {
                     self.rebuild_webview(now, host);
                 }
+                self.sync_native_hover();
                 self.sync_window(now);
             }
             UserEvent::WebViewFailed(message) => {
@@ -663,4 +689,27 @@ pub fn run() -> ! {
             ControlFlow::Wait
         };
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::point_inside_frame;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[test]
+    fn cursor_hit_test_accepts_inside_and_edges() {
+        let frame = NSRect::new(NSPoint::new(100.0, 200.0), NSSize::new(90.0, 277.0));
+        assert!(point_inside_frame(NSPoint::new(145.0, 338.0), frame));
+        assert!(point_inside_frame(NSPoint::new(100.0, 200.0), frame));
+        assert!(point_inside_frame(NSPoint::new(190.0, 477.0), frame));
+    }
+
+    #[test]
+    fn cursor_hit_test_rejects_outside_without_coordinate_flip() {
+        let frame = NSRect::new(NSPoint::new(100.0, 200.0), NSSize::new(90.0, 277.0));
+        assert!(!point_inside_frame(NSPoint::new(99.0, 338.0), frame));
+        assert!(!point_inside_frame(NSPoint::new(191.0, 338.0), frame));
+        assert!(!point_inside_frame(NSPoint::new(145.0, 199.0), frame));
+        assert!(!point_inside_frame(NSPoint::new(145.0, 478.0), frame));
+    }
 }

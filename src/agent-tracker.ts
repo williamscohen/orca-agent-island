@@ -365,7 +365,8 @@ export class AgentTracker {
   private readonly workspaceAliases = new Map<string, string>()
   /** Latest `agent.listSessions` index used by event-time agent inference. */
   private sessionsById = new Map<string, SessionRow>()
-  private readonly agentBackfillQueued = new Set<string>()
+  private readonly agentBackfillInFlight = new Set<string>()
+  private readonly agentBackfillDirty = new Set<string>()
   private focusedWorkspaceId: string | null = null
   private initialized = false
 
@@ -613,19 +614,38 @@ export class AgentTracker {
 
   /** Schedules one debounced read-only `agents.list({ workspaceId })` backfill
    *  for event-only entries that still lack an agent name. Never blocks the
-   *  event loop and never throws; failures are logged quietly. */
+   *  event loop and never throws; failures are logged quietly. If another
+   *  backfill need arrives while a request is in flight, a `dirty` flag makes
+   *  the in-flight request run one coalesced follow-up round instead of
+   *  dropping the newer entries. */
   private scheduleAgentBackfill(workspaceId: string): void {
     if (!this.host.has('agents.list')) return
-    if (this.agentBackfillQueued.has(workspaceId)) return
-    this.agentBackfillQueued.add(workspaceId)
-    void Promise.resolve()
-      .then(() => this.backfillWorkspaceAgents(workspaceId))
-      .catch((error) => {
-        this.log(`agents.list 回填失败：${describeError(error)}`)
-      })
-      .finally(() => {
-        this.agentBackfillQueued.delete(workspaceId)
-      })
+    if (this.agentBackfillInFlight.has(workspaceId)) {
+      this.agentBackfillDirty.add(workspaceId)
+      return
+    }
+    this.agentBackfillInFlight.add(workspaceId)
+    void Promise.resolve().then(() => this.drainAgentBackfill(workspaceId))
+  }
+
+  private async drainAgentBackfill(workspaceId: string): Promise<void> {
+    try {
+      let firstRound = true
+      for (;;) {
+        // Keep a dirty mark that arrived before this round started (or while
+        // the previous request was in flight) so one follow-up round runs.
+        if (!firstRound) this.agentBackfillDirty.delete(workspaceId)
+        firstRound = false
+        try {
+          await this.backfillWorkspaceAgents(workspaceId)
+        } catch (error) {
+          this.log(`agents.list 回填失败：${describeError(error)}`)
+        }
+        if (!this.agentBackfillDirty.has(workspaceId)) break
+      }
+    } finally {
+      this.agentBackfillInFlight.delete(workspaceId)
+    }
   }
 
   private async backfillWorkspaceAgents(workspaceId: string): Promise<void> {
@@ -735,10 +755,17 @@ export class AgentTracker {
       }
       if (workspace?.path) entry.workspacePath = workspace.path
       if (payload.terminalId) {
+        const previousTerminalId = entry.terminalId
         entry.terminalId = payload.terminalId
         // Pane-only events may have created a workspace fallback target before
-        // the terminal id arrived; upgrade it to the real terminal target.
-        if (!entry.target || entry.target.type === 'workspace') {
+        // the terminal id arrived; upgrade it to the real terminal target. If
+        // the terminal id changes later, refresh the terminal target as well
+        // while preserving other target kinds (e.g. bot_chat).
+        const targetIsStaleTerminal =
+          entry.target?.type === 'terminal' &&
+          (entry.target.terminalId !== payload.terminalId ||
+            previousTerminalId !== payload.terminalId)
+        if (!entry.target || entry.target.type === 'workspace' || targetIsStaleTerminal) {
           entry.target = this.targetFor(entry.workspaceId, payload.terminalId)
         }
       }

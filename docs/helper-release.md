@@ -110,12 +110,23 @@ Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.
 
      文件内容应为三行 `<64位小写hex>  <资产名>`，顺序与上面一致；
    - `Create or update draft release` step（`shell: bash`，`set -euo pipefail`，`GH_TOKEN` 已配置）执行：
-     - 从 `GITHUB_REF_NAME` 剥离 `helper-` 前缀：`RELEASE_TAG="${GITHUB_REF_NAME#helper-}"`；
-     - 严格正则校验 tag：`if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then ... exit 1; fi`；
-     - 用 `gh release view "$RELEASE_TAG" --json isDraft -q .isDraft` 查询已有 Release：
-       - 若 `IS_DRAFT == "true"`（仍是 draft）：仅执行 `gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber`；
-       - 若 `IS_DRAFT != "true"`（已公开正式版）：输出 `::error::Release ${RELEASE_TAG} is already published; refusing to overwrite assets.` 并 `exit 1`，**绝不覆盖已公开资产**；
-       - 若 Release 尚不存在（`gh release view` 失败）：执行 `gh release create "$RELEASE_TAG" "${ASSETS[@]}" --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes`。
+     - 从 `GITHUB_REF_NAME` 剥离 `helper-` 前缀：`RELEASE_TAG="${GITHUB_REF_NAME#helper-}"`（缺失 `helper-` 前缀同样拒绝）；
+     - **严格 SemVer 2.0.0 校验**（`v` 前缀后）：
+
+       ```bash
+       SEMVER_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?([+]([0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*))?$'
+       if [[ "$RELEASE_TAG" == "$GITHUB_REF_NAME" || ! "$RELEASE_TAG" =~ $SEMVER_TAG_RE ]]; then
+         echo "::error::Invalid release tag after stripping helper- prefix: ${RELEASE_TAG}" >&2
+         exit 1
+       fi
+       ```
+
+       该正则遵循 SemVer 2.0.0 官方语法：主/次/修订号数字标识无前导零（`0` 除外）；可选预发布 `-alpha.1` 的点分标识中，纯数字标识无前导零，含字母/连字符的字母数字标识允许（如 `0a`、`01a`）；可选构建元数据 `+build.5` 接受但构建标识不受前导零限制。会拒绝 `v1.2.3.4`、`v01.2.3`、`v1.02.3`、`v1.2.03`、`v1.2.3-`、`v1.2.3-.`、`v1.2.3+`、`v1.2.3-01`、`v1.2.3-alpha.01`、`v1.2.3+build..5`、`v1.2.3+build_5` 等非法形式；接受 `v1.2.3`、`v0.0.0`、`v1.2.3-rc.1`、`v1.2.3+build.5`、`v1.2.3-rc.1+build.5` 等合法形式。注意 workflow 全局仅接受 `helper-v*` 触发，因此任何经此步骤的 tag 都必须先成功剥离 `helper-` 再通过该正则；
+     - 用 `gh release view "$RELEASE_TAG" --json isDraft -q .isDraft` 查询已有 Release，并**明确区分 not found 与其它错误**（捕获 stdout、stderr 与退出码）：
+       - 退出码 0 且 `IS_DRAFT == "true"`（仍是 draft）：仅执行 `gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber`；
+       - 退出码 0 且 `IS_DRAFT != "true"`（已公开正式版）：输出 `::error::Release ${RELEASE_TAG} is already published; refusing to overwrite assets.` 并 `exit 1`，**绝不覆盖已公开资产**；
+       - 退出码非 0 且 stderr 匹配 `release not found` 或 `HTTP 404`（Release 尚不存在）：执行 `gh release create "$RELEASE_TAG" "${ASSETS[@]}" --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes`；
+       - 退出码非 0 且为其它错误（鉴权失败如 `HTTP 401: Bad credentials`、网络/DNS 错误、API 报错/空错误等）：输出 `::error::Failed to query release ${RELEASE_TAG} (exit N): <stderr>` 并 `exit 1`，不创建、不上传、不覆盖任何 Release。
 3. **不会自动公开发布**：workflow 只创建/更新 draft 且拒绝覆盖已公开 Release；维护者确认资产完整后手动点击 Publish。
 
 ### v0.1.0 已完成 / 待完成清单

@@ -111,7 +111,14 @@ jobs:
         run: |
           set -euo pipefail
           RELEASE_TAG="${GITHUB_REF_NAME#helper-}"
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          # Strict SemVer 2.0.0 (https://semver.org) with a leading `v`:
+          # major.minor.patch have no leading zeros; optional prerelease
+          # identifiers are dot-separated (numeric identifiers have no leading
+          # zeros, alphanumeric identifiers must contain a letter or hyphen);
+          # optional build metadata is dot-separated alphanumerics/hyphens.
+          # Rejects v1.2.3.4, v01.2.3, v1.2.3-, v1.2.3-., v1.2.3+, v1.2.3-01.
+          SEMVER_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?([+]([0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*))?$'
+          if [[ "$RELEASE_TAG" == "$GITHUB_REF_NAME" || ! "$RELEASE_TAG" =~ $SEMVER_TAG_RE ]]; then
             echo "::error::Invalid release tag after stripping helper- prefix: ${RELEASE_TAG}" >&2
             exit 1
           fi
@@ -121,16 +128,28 @@ jobs:
             dist-assets/orca-agent-island-helper-darwin-x64
             dist-assets/SHA256SUMS.txt
           )
-          if IS_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft 2>/dev/null)"; then
+          VIEW_ERR_FILE="$(mktemp)"
+          trap 'rm -f "$VIEW_ERR_FILE"' EXIT
+          set +e
+          IS_DRAFT="$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft 2>"$VIEW_ERR_FILE")"
+          VIEW_STATUS=$?
+          set -e
+          if [ "$VIEW_STATUS" -eq 0 ]; then
             if [ "$IS_DRAFT" != "true" ]; then
               echo "::error::Release ${RELEASE_TAG} is already published; refusing to overwrite assets." >&2
               exit 1
             fi
             gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
           else
-            gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
-              --draft \
-              --target main \
-              --title "Agent Island ${RELEASE_TAG}" \
-              --generate-notes
+            VIEW_ERROR="$(cat "$VIEW_ERR_FILE" 2>/dev/null || true)"
+            if printf '%s\n' "$VIEW_ERROR" | grep -qiE 'release not found|HTTP 404'; then
+              gh release create "$RELEASE_TAG" "${ASSETS[@]}" \
+                --draft \
+                --target main \
+                --title "Agent Island ${RELEASE_TAG}" \
+                --generate-notes
+            else
+              echo "::error::Failed to query release ${RELEASE_TAG} (exit ${VIEW_STATUS}): ${VIEW_ERROR:-unknown gh error}" >&2
+              exit 1
+            fi
           fi

@@ -1157,7 +1157,8 @@ var AgentTracker = class {
   workspaceAliases = /* @__PURE__ */ new Map();
   /** Latest `agent.listSessions` index used by event-time agent inference. */
   sessionsById = /* @__PURE__ */ new Map();
-  agentBackfillQueued = /* @__PURE__ */ new Set();
+  agentBackfillInFlight = /* @__PURE__ */ new Set();
+  agentBackfillDirty = /* @__PURE__ */ new Set();
   focusedWorkspaceId = null;
   initialized = false;
   constructor(options) {
@@ -1369,16 +1370,35 @@ var AgentTracker = class {
   }
   /** Schedules one debounced read-only `agents.list({ workspaceId })` backfill
    *  for event-only entries that still lack an agent name. Never blocks the
-   *  event loop and never throws; failures are logged quietly. */
+   *  event loop and never throws; failures are logged quietly. If another
+   *  backfill need arrives while a request is in flight, a `dirty` flag makes
+   *  the in-flight request run one coalesced follow-up round instead of
+   *  dropping the newer entries. */
   scheduleAgentBackfill(workspaceId) {
     if (!this.host.has("agents.list")) return;
-    if (this.agentBackfillQueued.has(workspaceId)) return;
-    this.agentBackfillQueued.add(workspaceId);
-    void Promise.resolve().then(() => this.backfillWorkspaceAgents(workspaceId)).catch((error) => {
-      this.log(`agents.list 回填失败：${describeError(error)}`);
-    }).finally(() => {
-      this.agentBackfillQueued.delete(workspaceId);
-    });
+    if (this.agentBackfillInFlight.has(workspaceId)) {
+      this.agentBackfillDirty.add(workspaceId);
+      return;
+    }
+    this.agentBackfillInFlight.add(workspaceId);
+    void Promise.resolve().then(() => this.drainAgentBackfill(workspaceId));
+  }
+  async drainAgentBackfill(workspaceId) {
+    try {
+      let firstRound = true;
+      for (; ; ) {
+        if (!firstRound) this.agentBackfillDirty.delete(workspaceId);
+        firstRound = false;
+        try {
+          await this.backfillWorkspaceAgents(workspaceId);
+        } catch (error) {
+          this.log(`agents.list 回填失败：${describeError(error)}`);
+        }
+        if (!this.agentBackfillDirty.has(workspaceId)) break;
+      }
+    } finally {
+      this.agentBackfillInFlight.delete(workspaceId);
+    }
   }
   async backfillWorkspaceAgents(workspaceId) {
     if (!this.host.has("agents.list")) return;
@@ -1476,8 +1496,10 @@ var AgentTracker = class {
       }
       if (workspace?.path) entry.workspacePath = workspace.path;
       if (payload.terminalId) {
+        const previousTerminalId = entry.terminalId;
         entry.terminalId = payload.terminalId;
-        if (!entry.target || entry.target.type === "workspace") {
+        const targetIsStaleTerminal = entry.target?.type === "terminal" && (entry.target.terminalId !== payload.terminalId || previousTerminalId !== payload.terminalId);
+        if (!entry.target || entry.target.type === "workspace" || targetIsStaleTerminal) {
           entry.target = this.targetFor(entry.workspaceId, payload.terminalId);
         }
       }

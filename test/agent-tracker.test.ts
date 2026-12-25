@@ -575,12 +575,16 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
       const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
       if (workspaceId !== 'ws-1') return { agents: [] }
       backfillCalls += 1
+      const call = backfillCalls
       await gate
-      return {
-        agents: [
-          { terminalId: 't-new', title: '新终端', agent: 'kimi', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
-        ]
+      const rows = [
+        { terminalId: 't-new', title: '新终端', agent: 'kimi', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+      ]
+      // A newer entry only becomes visible on the coalesced follow-up round.
+      if (call >= 2) {
+        rows.push({ terminalId: 't-new-2', title: '另一个新终端', agent: 'qoder', state: 'working', stateStartedAt: T0, sessionId: null, task: null })
       }
+      return { agents: rows }
     })
     // Two events in the same burst for the same workspace schedule one call.
     const first = tracker.handleAgentEvent({
@@ -606,8 +610,12 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     expect(backfillCalls).toBe(1)
     release()
     await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // The second event arrived while the first read was in flight: the dirty
+    // flag runs one coalesced follow-up round instead of dropping it.
+    expect(backfillCalls).toBe(2)
     expect(tracker.getEntry('agent:ws-1:t-new')?.agent).toBe('kimi')
-    expect(tracker.getEntry('agent:ws-1:t-new-2')?.agent).toBeUndefined()
+    expect(tracker.getEntry('agent:ws-1:t-new-2')?.agent).toBe('qoder')
     expect(changes).toContain('agent-backfill')
 
     // Failures are swallowed and recorded through the logger only.
@@ -623,8 +631,148 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
       receivedAt: T0 + 20
     })
     await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     expect(changes.some((entry) => entry.startsWith('log:agents.list 回填失败'))).toBe(true)
     expect(tracker.getEntry('agent:ws-1:t-error')?.agent).toBeUndefined()
+  })
+
+  it('coalesces dirty backfill rounds without concurrent storms and recovers after failures', async () => {
+    const host = new MockHost()
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const logs: string[] = []
+    const changes: string[] = []
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => T0,
+      log: (message) => logs.push(message),
+      onChange: (reason) => changes.push(reason)
+    })
+    await tracker.init()
+    type Gate = { resolve: (value: unknown) => void; reject: (error: unknown) => void }
+    const gates: Gate[] = []
+    let calls = 0
+    let active = 0
+    let maxActive = 0
+    host.on('agents.list', (params) => {
+      const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+      if (workspaceId !== 'ws-1') return { agents: [] }
+      calls += 1
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      const call = calls
+      return new Promise((resolve, reject) => {
+        gates.push({
+          resolve: (rows) => {
+            active -= 1
+            resolve({ agents: rows })
+          },
+          reject: (error) => {
+            active -= 1
+            reject(error)
+          }
+        })
+        void call
+      })
+    })
+    const flush = async (): Promise<void> => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-d1',
+      terminalId: 'td1',
+      title: '无 agent 终端 1',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-d2',
+      terminalId: 'td2',
+      title: '无 agent 终端 2',
+      state: 'working',
+      receivedAt: T0 + 11
+    })
+    await flush()
+    expect(calls).toBe(1)
+    expect(active).toBe(1)
+    expect(maxActive).toBe(1)
+
+    // A third entry arrives while call 1 is in flight; dirty coalesces it.
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-d3',
+      terminalId: 'td3',
+      title: '无 agent 终端 3',
+      state: 'working',
+      receivedAt: T0 + 12
+    })
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-d4',
+      terminalId: 'td4',
+      title: '无 agent 终端 4',
+      state: 'working',
+      receivedAt: T0 + 13
+    })
+    await flush()
+    expect(calls).toBe(1)
+    expect(maxActive).toBe(1)
+    gates[0].resolve([
+      { terminalId: 'td1', title: '无 agent 终端 1', agent: 'kimi', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+    ])
+    await flush()
+    // Exactly one follow-up round covers both dirty entries; still one at a time.
+    expect(calls).toBe(2)
+    expect(maxActive).toBe(1)
+    gates[1].resolve([
+      { terminalId: 'td1', title: '无 agent 终端 1', agent: 'kimi', state: 'working', stateStartedAt: T0, sessionId: null, task: null },
+      { terminalId: 'td3', title: '无 agent 终端 3', agent: 'cline', state: 'working', stateStartedAt: T0, sessionId: null, task: null },
+      { terminalId: 'td4', title: '无 agent 终端 4', agent: 'trae', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+    ])
+    await flush()
+    expect(calls).toBe(2)
+    expect(maxActive).toBe(1)
+    expect(tracker.getEntry('agent:ws-1:td1')?.agent).toBe('kimi')
+    expect(tracker.getEntry('agent:ws-1:td2')?.agent).toBeUndefined()
+    expect(tracker.getEntry('agent:ws-1:td3')?.agent).toBe('cline')
+    expect(tracker.getEntry('agent:ws-1:td4')?.agent).toBe('trae')
+
+    // A failing round logs quietly and leaves the workspace usable for later needs.
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-d5',
+      terminalId: 'td5',
+      title: '无 agent 终端 5',
+      state: 'working',
+      receivedAt: T0 + 14
+    })
+    await flush()
+    expect(calls).toBe(3)
+    gates[2].reject(new Error('agents.list denied'))
+    await flush()
+    expect(logs.some((line) => line.startsWith('agents.list 回填失败'))).toBe(true)
+    expect(calls).toBe(3)
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-d6',
+      terminalId: 'td6',
+      title: '无 agent 终端 6',
+      state: 'working',
+      receivedAt: T0 + 15
+    })
+    await flush()
+    expect(calls).toBe(4)
+    gates[3].resolve([
+      { terminalId: 'td5', title: '无 agent 终端 5', agent: 'kiro', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+    ])
+    await flush()
+    expect(tracker.getEntry('agent:ws-1:td5')?.agent).toBe('kiro')
+    expect(changes).toContain('agent-backfill')
   })
 })
 
@@ -847,6 +995,38 @@ describe('AgentTracker events', () => {
       type: 'terminal',
       workspaceId: 'ws-1',
       terminalId: 't-late'
+    })
+  })
+
+  it('refreshes a terminal target when a later event reports a new terminalId', async () => {
+    const { tracker } = await setup()
+    const paneKey = 'rotating-terminal-pane'
+    const first = tracker.handleAgentEvent(
+      payload({ workspaceId: 'ws-1', paneKey, terminalId: 't-old', title: '任务', state: 'working', receivedAt: T0 + 10 })
+    )
+    expect(first.entry.target).toEqual({
+      type: 'terminal',
+      workspaceId: 'ws-1',
+      terminalId: 't-old'
+    })
+    const second = tracker.handleAgentEvent(
+      payload({ workspaceId: 'ws-1', paneKey, terminalId: 't-new', title: '任务', state: 'working', receivedAt: T0 + 20 })
+    )
+    expect(second.entry.id).toBe(first.entry.id)
+    expect(second.entry.terminalId).toBe('t-new')
+    expect(second.entry.target).toEqual({
+      type: 'terminal',
+      workspaceId: 'ws-1',
+      terminalId: 't-new'
+    })
+    // Repeating the same terminalId keeps the target stable.
+    const third = tracker.handleAgentEvent(
+      payload({ workspaceId: 'ws-1', paneKey, terminalId: 't-new', title: '任务', state: 'blocked', receivedAt: T0 + 30 })
+    )
+    expect(third.entry.target).toEqual({
+      type: 'terminal',
+      workspaceId: 'ws-1',
+      terminalId: 't-new'
     })
   })
 })

@@ -4,7 +4,7 @@ Agent Island 的原生桌面悬浮岛 Helper（Rust 2021，crate 版本 `0.1.0`�
 
 - **不打包 Chromium**：Windows 使用系统 WebView2，macOS 使用 WKWebView。
 - **零网络**：不监听端口、不发起请求；UI 资源在编译期经 `include_str!` 内嵌，页面本身也无外链。
-- **二进制不提交**：`target/` 已忽略；发布资产由 `.github/workflows/release.yml` 在 `v*` tag 上构建。
+- **二进制不提交**：`target/` 已忽略；发布资产由 `.github/workflows/release.yml` 在 `helper-v*` tag 上构建。
 - **不自动启动**：只有 Worker 收到用户操作后才会启动 Helper。
 
 ## 目录

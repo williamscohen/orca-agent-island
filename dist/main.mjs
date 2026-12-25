@@ -315,9 +315,9 @@ function resolveAgentBrandToken(token) {
 }
 function resolveAgentBrandKey(value) {
   if (typeof value !== "string") return null;
-  const normalized = normalizeAgentId(value);
-  if (!normalized) return null;
-  const direct = AGENT_BRAND_ALIASES[normalized];
+  const normalized2 = normalizeAgentId(value);
+  if (!normalized2) return null;
+  const direct = AGENT_BRAND_ALIASES[normalized2];
   if (direct) return direct;
   const tokens = value.toLowerCase().split(/[^a-z0-9]+/);
   for (let index = 0; index < tokens.length; index += 1) {
@@ -417,6 +417,9 @@ function isText(value, min = 0, max = 2048) {
 function isOptionalText(value, max = 2048) {
   return value === void 0 || isText(value, 0, max);
 }
+function isEnvironmentSelector(value) {
+  return typeof value === "string" && value.length >= 1 && value.length <= 128 && !value.startsWith("-") && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value) && !/\s/.test(value) && !/[\\/]/.test(value);
+}
 function isFiniteNumber(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -440,6 +443,7 @@ function isHelperPlatform(value) {
 }
 function isJumpTarget(value) {
   if (!isRecord(value)) return false;
+  if (value.environment !== void 0 && !isEnvironmentSelector(value.environment)) return false;
   if (value.type === "terminal") {
     return isText(value.terminalId, 1, 512) && (value.workspaceId === void 0 || isText(value.workspaceId, 1, 512));
   }
@@ -474,6 +478,7 @@ function isIslandItem(value) {
   if (!isOptionalText(value.question, 4e3)) return false;
   if (!isOptionalText(value.botName, 256)) return false;
   if (value.itemNumber !== void 0 && !isFiniteNumber(value.itemNumber)) return false;
+  if (!isOptionalText(value.hostLabel, 256)) return false;
   if (value.avatarKey !== void 0 && !isAvatarKey(value.avatarKey)) return false;
   if (value.avatarBg !== void 0 && !isAvatarBg(value.avatarBg)) return false;
   if (value.avatarEmoji !== void 0 && !isAvatarEmoji(value.avatarEmoji)) return false;
@@ -789,12 +794,12 @@ function createHelperMessageDecoder(options) {
 }
 function clipText(value, max) {
   if (typeof value !== "string") return "";
-  const normalized = value.replace(/\s+/g, " ").trim();
-  if (normalized.length <= max) return normalized;
+  const normalized2 = value.replace(/\s+/g, " ").trim();
+  if (normalized2.length <= max) return normalized2;
   let end = max - 1;
-  const code = normalized.charCodeAt(end - 1);
+  const code = normalized2.charCodeAt(end - 1);
   if (code >= 55296 && code <= 56319) end -= 1;
-  return `${normalized.slice(0, Math.max(0, end))}…`;
+  return `${normalized2.slice(0, Math.max(0, end))}…`;
 }
 function jsonByteLength(value) {
   return Buffer.byteLength(JSON.stringify(value), "utf8");
@@ -812,23 +817,25 @@ function finiteOr(value, fallback) {
 }
 function sanitizeSnapshotTarget(target) {
   if (!target || typeof target !== "object") return void 0;
+  const environment = target.environment !== void 0 && isEnvironmentSelector(target.environment) ? target.environment : void 0;
+  const withEnvironment = (next) => environment ? { ...next, environment } : next;
   if (target.type === "terminal") {
     const terminalId = clipRawText(target.terminalId ?? "", 512);
     if (!terminalId.trim()) return void 0;
     const workspaceId = target.workspaceId === void 0 ? void 0 : clipRawText(target.workspaceId, 512);
     if (workspaceId !== void 0) {
-      return workspaceId.trim() ? { type: "terminal", terminalId, workspaceId } : { type: "terminal", terminalId };
+      return workspaceId.trim() ? withEnvironment({ type: "terminal", terminalId, workspaceId }) : withEnvironment({ type: "terminal", terminalId });
     }
-    return { type: "terminal", terminalId };
+    return withEnvironment({ type: "terminal", terminalId });
   }
   if (target.type === "workspace") {
     const workspaceId = clipRawText(target.workspaceId ?? "", 512);
-    return workspaceId.trim() ? { type: "workspace", workspaceId } : void 0;
+    return workspaceId.trim() ? withEnvironment({ type: "workspace", workspaceId }) : void 0;
   }
   if (target.type === "bot_chat") {
     const bot = clipRawText(target.bot ?? "", 256);
     const chatId = clipRawText(target.chatId ?? "", 512);
-    return bot.trim() && chatId.trim() ? { type: "bot_chat", bot, chatId } : void 0;
+    return bot.trim() && chatId.trim() ? withEnvironment({ type: "bot_chat", bot, chatId }) : void 0;
   }
   return void 0;
 }
@@ -850,18 +857,19 @@ function sanitizeSnapshotItem(item) {
     updatedAt: finiteOr(item.updatedAt, 0),
     elapsedMs: finiteOr(item.elapsedMs, 0)
   };
-  const optionalText = (key, max) => {
+  const optionalText2 = (key, max) => {
     const value = item[key];
     if (value !== void 0) out[key] = clipRawText(value, max);
   };
-  optionalText("subtitle", 2e3);
-  optionalText("agent", 256);
-  optionalText("workspaceId", 512);
-  optionalText("workspaceName", 512);
-  optionalText("terminalId", 512);
-  optionalText("sessionId", 512);
-  optionalText("question", 4e3);
-  optionalText("botName", 256);
+  optionalText2("subtitle", 2e3);
+  optionalText2("agent", 256);
+  optionalText2("workspaceId", 512);
+  optionalText2("workspaceName", 512);
+  optionalText2("terminalId", 512);
+  optionalText2("sessionId", 512);
+  optionalText2("question", 4e3);
+  optionalText2("botName", 256);
+  optionalText2("hostLabel", 256);
   if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey;
   if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg;
   if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji;
@@ -1031,9 +1039,9 @@ function resolveInferAgentToken(token) {
   return resolveAgentBrandToken(token);
 }
 function resolveInferAgentKey(value) {
-  const normalized = normalizeAgentId(value);
-  if (!normalized) return null;
-  const direct = AGENT_BRAND_ALIASES[normalized];
+  const normalized2 = normalizeAgentId(value);
+  if (!normalized2) return null;
+  const direct = AGENT_BRAND_ALIASES[normalized2];
   if (direct) return direct;
   const tokens = value.toLowerCase().split(/[^a-z0-9]+/);
   for (let index = 0; index < tokens.length; index += 1) {
@@ -1773,6 +1781,26 @@ function describeError(error) {
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 as winPath } from "node:path";
+var MAX_ENVIRONMENT_SELECTOR_LENGTH = 128;
+function isValidEnvironmentSelector(value) {
+  if (typeof value !== "string") return false;
+  if (value.length === 0 || value.length > MAX_ENVIRONMENT_SELECTOR_LENGTH) return false;
+  if (value.startsWith("-")) return false;
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return false;
+  if (/\s/.test(value)) return false;
+  if (/[\\/]/.test(value)) return false;
+  return true;
+}
+function assertEnvironmentSelector(environment) {
+  if (environment === void 0) return void 0;
+  if (!isValidEnvironmentSelector(environment)) {
+    throw new OrcaCliError(
+      "invalid_environment",
+      "远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。"
+    );
+  }
+  return environment;
+}
 var OrcaCliError = class extends Error {
   constructor(code, message) {
     super(message);
@@ -1955,6 +1983,90 @@ function toChat(raw) {
     closed: raw.closed === true
   };
 }
+function optionalText(value, max = 512) {
+  if (typeof value !== "string") return null;
+  const cleaned = sanitizeCliText(value, max);
+  return cleaned ? cleaned : null;
+}
+function textField(value, max = 512) {
+  return sanitizeCliText(value, max);
+}
+function toEnvironment(raw) {
+  if (!isRecord3(raw)) return null;
+  const id = textField(raw.id, 200);
+  const name = textField(raw.name, 200);
+  if (!id && !name) return null;
+  const endpoints = Array.isArray(raw.endpoints) ? raw.endpoints.flatMap((entry) => {
+    if (!isRecord3(entry)) return [];
+    const endpoint = textField(entry.endpoint, 512);
+    if (!endpoint) return [];
+    return [
+      {
+        id: textField(entry.id, 200),
+        kind: textField(entry.kind, 64),
+        label: textField(entry.label, 120),
+        endpoint
+      }
+    ];
+  }) : [];
+  return {
+    id,
+    name: name || id,
+    hostPlatform: textField(raw.hostPlatform, 64),
+    runtimeId: textField(raw.runtimeId, 200),
+    endpoints
+  };
+}
+function toRemoteAgent(raw) {
+  if (!isRecord3(raw)) return null;
+  const paneKey = textField(raw.paneKey, 512);
+  const address = textField(raw.address, 512);
+  if (!paneKey && !address) return null;
+  const mainAgent = isRecord3(raw.mainAgent) ? raw.mainAgent : null;
+  const outcome = mainAgent ? optionalText(mainAgent.outcome, 64) : null;
+  return {
+    paneKey,
+    address,
+    state: textField(raw.state, 64),
+    agentType: textField(raw.agentType, 128),
+    displayName: optionalText(raw.displayName, 300),
+    conversationName: optionalText(raw.conversationName, 300),
+    taskTitle: optionalText(raw.taskTitle, 300),
+    orcaSessionId: optionalText(raw.orcaSessionId, 256),
+    ...outcome ? { outcome } : {}
+  };
+}
+function toRemoteWorktree(raw) {
+  if (!isRecord3(raw)) return null;
+  const worktreeId = textField(raw.worktreeId, 512) || textField(raw.id, 512);
+  if (!worktreeId) return null;
+  const rawEnvironment = isRecord3(raw.environment) ? raw.environment : null;
+  const environmentId = rawEnvironment ? textField(rawEnvironment.id, 200) : "";
+  const environmentName = rawEnvironment ? textField(rawEnvironment.name, 200) : "";
+  const lastActivityAt = asNullableNumber(raw.lastActivityAt);
+  const liveTerminalCountRaw = asNullableNumber(raw.liveTerminalCount);
+  const liveTerminalCount = liveTerminalCountRaw !== null && liveTerminalCountRaw >= 0 ? Math.trunc(liveTerminalCountRaw) : 0;
+  const displayName = textField(raw.displayName, 300);
+  const repo = textField(raw.repo, 300);
+  return {
+    worktreeId,
+    displayName: displayName || repo || worktreeId.slice(0, 300),
+    repo,
+    path: textField(raw.path, 1024),
+    branch: optionalText(raw.branch, 300),
+    status: textField(raw.status, 64),
+    workspaceStatus: textField(raw.workspaceStatus, 64),
+    sidebarStatus: textField(raw.sidebarStatus, 64),
+    unread: raw.unread === true,
+    lastActivityAt,
+    liveTerminalCount,
+    environment: { id: environmentId, name: environmentName },
+    agents: Array.isArray(raw.agents) ? raw.agents.flatMap((entry) => {
+      const agent = toRemoteAgent(entry);
+      return agent ? [agent] : [];
+    }) : []
+  };
+}
 function classifyExecError(error) {
   if (error instanceof OrcaCliError) return error;
   const failure = error ?? {};
@@ -2036,13 +2148,18 @@ var OrcaCli = class {
       if (!isRecord3(raw)) return [];
       const name = asString(raw.name).trim();
       if (!name) return [];
+      const server = isRecord3(raw.server) ? {
+        name: textField(raw.server.name, 160) || textField(raw.server.on, 160),
+        on: textField(raw.server.on, 160) || textField(raw.server.name, 160)
+      } : null;
       return [
         {
           id: asString(raw.id),
           name,
           agent: asString(raw.agent),
           paused: raw.paused === true,
-          remote: isRecord3(raw.server)
+          remote: isRecord3(raw.server),
+          ...server && (server.name || server.on) ? { server } : {}
         }
       ];
     });
@@ -2050,7 +2167,10 @@ var OrcaCli = class {
   /** Lists one bot's open items (`orca bot item list --bot <name> --json`). */
   async listItems(bot, options = {}) {
     if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
-    const args = ["bot", "item", "list", "--bot", bot.trim()];
+    const environment = assertEnvironmentSelector(options.environment);
+    const args = ["bot", "item", "list"];
+    if (environment) args.push("--environment", environment);
+    args.push("--bot", bot.trim());
     const status = typeof options.status === "string" ? options.status.trim() : "";
     if (status) args.push("--status", status);
     if (options.all === true) args.push("--all");
@@ -2065,10 +2185,13 @@ var OrcaCli = class {
       return item ? [item] : [];
     });
   }
-  /** Lists a bot's chats (`orca bot chats --bot <name> --json`). */
+  /** Lists a bot's chats (`orca bot chats [--environment <selector>] --bot <name> --json`). */
   async listChats(bot, options = {}) {
     if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
-    const args = ["bot", "chats", "--bot", bot.trim()];
+    const environment = assertEnvironmentSelector(options.environment);
+    const args = ["bot", "chats"];
+    if (environment) args.push("--environment", environment);
+    args.push("--bot", bot.trim());
     if (options.all === true) args.push("--all");
     args.push("--json");
     const result = await this.call(args);
@@ -2114,11 +2237,39 @@ var OrcaCli = class {
   async focusMainWindow() {
     await this.call(["window", "focus", "main", "--json"]);
   }
-  /** Opens a bot chat tab and focuses it. */
-  async openBotChat(chatId, bot) {
+  /** Opens a bot chat tab and focuses it (local or paired remote server). */
+  async openBotChat(chatId, bot, environment) {
     if (!chatId.trim()) throw new OrcaCliError("invalid_chat", "会话 id 为空。");
     if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
-    await this.call(["bot", "chats", "open", chatId.trim(), "--bot", bot.trim(), "--focus", "--json"]);
+    const selector = assertEnvironmentSelector(environment);
+    const args = ["bot", "chats", "open", chatId.trim(), "--bot", bot.trim()];
+    if (selector) args.push("--environment", selector);
+    args.push("--focus", "--json");
+    await this.call(args);
+  }
+  /** Lists paired Remote Orca Servers (`orca environment list --json`). */
+  async listEnvironments() {
+    const result = await this.call(["environment", "list", "--json"]);
+    if (!isRecord3(result) || !Array.isArray(result.environments)) {
+      throw new OrcaCliError("cli_bad_output", "orca environment list 返回的服务器列表格式异常。");
+    }
+    return result.environments.flatMap((raw) => {
+      const environment = toEnvironment(raw);
+      return environment ? [environment] : [];
+    });
+  }
+  /** Lists a remote server's worktrees and agents (`orca worktree ps --environment <selector> --json`). */
+  async listWorktreePs(environment) {
+    const selector = assertEnvironmentSelector(environment);
+    if (!selector) throw new OrcaCliError("invalid_environment", "未指定远程服务器选择器。");
+    const result = await this.call(["worktree", "ps", "--environment", selector, "--json"]);
+    if (!isRecord3(result) || !Array.isArray(result.worktrees)) {
+      throw new OrcaCliError("cli_bad_output", "orca worktree ps 返回的工作区列表格式异常。");
+    }
+    return result.worktrees.flatMap((raw) => {
+      const worktree = toRemoteWorktree(raw);
+      return worktree ? [worktree] : [];
+    });
   }
   async call(args) {
     let result;
@@ -2130,7 +2281,7 @@ var OrcaCli = class {
     const envelope = parseEnvelope(result.stdout);
     if (envelope?.ok === true) return envelope.result ?? null;
     if (envelope?.ok === false) {
-      const code = asString(envelope.error?.code) || "cli_error";
+      const code = sanitizeCliText(envelope.error?.code, 128) || "cli_error";
       const message = sanitizeCliText(envelope.error?.message) || `orca 退出码 ${result.code}`;
       throw new OrcaCliError(code, message);
     }
@@ -2169,6 +2320,780 @@ var OrcaCli = class {
 };
 function createOrcaCli(options = {}) {
   return new OrcaCli(options);
+}
+
+// src/remote-tracker.ts
+var DEFAULT_REMOTE_POLL_INTERVAL_MS = 15e3;
+var DEFAULT_REMOTE_THROTTLED_INTERVAL_MS = 6e4;
+var DEFAULT_REMOTE_RECENT_WINDOW_MS = 5 * 6e4;
+var DEFAULT_REMOTE_BACKOFF_BASE_MS = 3e4;
+var DEFAULT_REMOTE_BACKOFF_MAX_MS = 12e4;
+var DEFAULT_REMOTE_MAX_SERVERS = 8;
+var DEFAULT_REMOTE_CONCURRENCY = 3;
+var FUTURE_ACTIVITY_SKEW_MS = 6e4;
+var MAX_PREVIOUS_STATES = 1e3;
+function computeRemotePollDelay(state, baseIntervalMs = DEFAULT_REMOTE_POLL_INTERVAL_MS, throttledIntervalMs = DEFAULT_REMOTE_THROTTLED_INTERVAL_MS) {
+  const base = Math.max(1e3, Math.trunc(baseIntervalMs));
+  const slow = Math.max(base, Math.trunc(throttledIntervalMs));
+  if (!state.islandVisible && state.orcaVisible && state.orcaFocused) {
+    return { delayMs: slow, throttled: true, reason: "island-hidden-orca-foreground" };
+  }
+  return { delayMs: base, throttled: false, reason: "normal" };
+}
+function computeRemoteBackoffDelay(consecutiveFailures, baseMs = DEFAULT_REMOTE_BACKOFF_BASE_MS, maxMs = DEFAULT_REMOTE_BACKOFF_MAX_MS) {
+  const failures = Math.max(1, Math.trunc(consecutiveFailures));
+  const base = Math.max(1e3, Math.trunc(baseMs));
+  const cap = Math.max(base, Math.trunc(maxMs));
+  return Math.min(cap, base * 2 ** Math.min(failures - 1, 8));
+}
+var RemoteBackoffTracker = class {
+  constructor(baseMs = DEFAULT_REMOTE_BACKOFF_BASE_MS, maxMs = DEFAULT_REMOTE_BACKOFF_MAX_MS) {
+    this.baseMs = baseMs;
+    this.maxMs = maxMs;
+  }
+  baseMs;
+  maxMs;
+  records = /* @__PURE__ */ new Map();
+  get(selector) {
+    return this.records.get(selector);
+  }
+  /** True while the server is in backoff and its next retry is in the future. */
+  shouldSkip(selector, now) {
+    const record = this.records.get(selector);
+    if (!record || record.nextRetryAt === null || record.consecutiveFailures === 0) return false;
+    return now < record.nextRetryAt;
+  }
+  recordSuccess(selector, now) {
+    this.records.set(selector, {
+      consecutiveFailures: 0,
+      nextRetryAt: null,
+      lastOkAt: now,
+      lastError: null,
+      lastLoggedFailures: 0
+    });
+  }
+  recordFailure(selector, now, error) {
+    const previous = this.records.get(selector);
+    const failures = (previous?.consecutiveFailures ?? 0) + 1;
+    const delayMs = computeRemoteBackoffDelay(failures, this.baseMs, this.maxMs);
+    const shouldLog = failures <= 3 && failures !== (previous?.lastLoggedFailures ?? 0);
+    this.records.set(selector, {
+      consecutiveFailures: failures,
+      nextRetryAt: now + delayMs,
+      lastOkAt: previous?.lastOkAt ?? null,
+      lastError: clipText(sanitizeErrorText(error), 300),
+      lastLoggedFailures: shouldLog ? failures : previous?.lastLoggedFailures ?? 0
+    });
+    return { delayMs, failures, shouldLog };
+  }
+  /** Removes records for servers that are no longer paired/discovered. */
+  prune(activeSelectors) {
+    const keep = new Set(activeSelectors);
+    for (const selector of [...this.records.keys()]) {
+      if (!keep.has(selector)) this.records.delete(selector);
+    }
+  }
+  reset() {
+    this.records.clear();
+  }
+};
+function normalized(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+function mapRemoteAgentState(state, outcome) {
+  const value = normalized(state).replace(/-/g, "_");
+  const outcomeValue = normalized(outcome).replace(/-/g, "_");
+  switch (value) {
+    case "working":
+    case "active":
+    case "running":
+    case "in_progress":
+      return "working";
+    case "blocked":
+    case "permission":
+    case "needs_you":
+    case "needsyou":
+      return "blocked";
+    case "waiting":
+    case "pending":
+      return "waiting";
+    case "done":
+    case "completed":
+      return outcomeValue === "failure" || outcomeValue === "failed" ? "failed" : "done";
+    case "failed":
+    case "error":
+      return "failed";
+    default:
+      return null;
+  }
+}
+function workspaceAlertState(worktree) {
+  const values = [worktree.status, worktree.sidebarStatus, worktree.workspaceStatus].map(normalized);
+  if (values.some((value) => value === "permission" || value === "blocked")) return "blocked";
+  if (values.some((value) => value === "waiting")) return "waiting";
+  return null;
+}
+function isWorkspaceWorking(worktree) {
+  return normalized(worktree.status) === "working";
+}
+function isWorkspaceActive(worktree) {
+  const values = [worktree.status, worktree.sidebarStatus].map(normalized);
+  return values.some((value) => value === "active" || value === "working");
+}
+function worktreeLabel(worktree) {
+  return worktree.displayName || worktree.repo || "工作区";
+}
+function agentTitle(agent, worktree) {
+  const title = agent.taskTitle || agent.conversationName || agent.displayName || worktreeLabel(worktree);
+  return clipText(title || "远程 Agent", 200);
+}
+function projectRemoteWorktree(worktree, serverName, selector, now, recentWindowMs = DEFAULT_REMOTE_RECENT_WINDOW_MS) {
+  const label = serverName || selector;
+  const worktreeName = worktreeLabel(worktree);
+  const alert = workspaceAlertState(worktree);
+  const active = isWorkspaceActive(worktree);
+  const working = isWorkspaceWorking(worktree);
+  const unread = worktree.unread === true;
+  const agents = Array.isArray(worktree.agents) ? worktree.agents : [];
+  const lastActivityAt = typeof worktree.lastActivityAt === "number" && Number.isFinite(worktree.lastActivityAt) ? worktree.lastActivityAt : null;
+  const recent = lastActivityAt !== null && now - lastActivityAt >= -FUTURE_ACTIVITY_SKEW_MS && now - lastActivityAt <= Math.max(0, recentWindowMs);
+  const startedAt = lastActivityAt ?? 0;
+  const updatedAt = lastActivityAt ?? 0;
+  if (agents.length === 0 && !active && alert === null && !unread) {
+    return [];
+  }
+  const items = [];
+  agents.forEach((agent, index) => {
+    let state = mapRemoteAgentState(agent.state, agent.outcome);
+    if (alert !== null && state !== "blocked" && state !== "waiting" && state !== "failed" && (state === "working" || state === "done" || state === null)) {
+      state = alert;
+    }
+    if (!state) return;
+    const terminal = state === "done" || state === "failed";
+    if (terminal && !unread && !recent && !working) return;
+    const terminalId = clipText(agent.address || agent.paneKey, 500);
+    const workspaceId = clipText(worktree.worktreeId, 500);
+    if (!terminalId || !workspaceId) return;
+    const key = agent.paneKey || agent.address || `${worktree.worktreeId}:${index}`;
+    items.push({
+      id: clipText(`remote:agent:${selector}:${key}`, 512),
+      state,
+      unreadFromSource: unread,
+      recent,
+      title: agentTitle(agent, worktree),
+      subtitle: `远程 ${clipText(label, 120)} · ${clipText(worktreeName, 160)}`,
+      ...agent.agentType ? { agent: clipText(agent.agentType, 128) } : {},
+      workspaceId,
+      workspaceName: clipText(worktreeName, 500),
+      terminalId,
+      ...agent.orcaSessionId ? { sessionId: clipText(agent.orcaSessionId, 500) } : {},
+      hostLabel: clipText(label, 120),
+      startedAt,
+      updatedAt,
+      target: {
+        type: "terminal",
+        terminalId,
+        workspaceId,
+        environment: selector
+      }
+    });
+  });
+  if (items.length === 0) {
+    let state = alert;
+    if (state === null && unread) state = "done";
+    if (state === null && working && agents.length === 0) state = "working";
+    if (state === null) return [];
+    const workspaceId = clipText(worktree.worktreeId, 500);
+    if (!workspaceId) return [];
+    items.push({
+      id: clipText(`remote:workspace:${selector}:${workspaceId}`, 512),
+      state,
+      unreadFromSource: unread,
+      recent,
+      title: clipText(worktreeName, 200),
+      subtitle: `远程 ${clipText(label, 120)} · 工作区`,
+      workspaceId,
+      workspaceName: clipText(worktreeName, 500),
+      hostLabel: clipText(label, 120),
+      startedAt,
+      updatedAt,
+      target: {
+        type: "workspace",
+        workspaceId,
+        environment: selector
+      }
+    });
+  }
+  return items;
+}
+async function runWithConcurrency(tasks, concurrency) {
+  const results = new Array(tasks.length);
+  const limit = Math.max(1, Math.min(Math.trunc(concurrency), tasks.length || 1));
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    for (; ; ) {
+      const index = next++;
+      if (index >= tasks.length) return;
+      results[index] = await tasks[index]();
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+var RemoteTracker = class {
+  cli;
+  now;
+  log;
+  onChange;
+  onUnreadDone;
+  baseIntervalMs;
+  throttledIntervalMs;
+  recentWindowMs;
+  maxServers;
+  maxConcurrency;
+  discoverBotServers;
+  getRemoteBotCount;
+  setTimerFn;
+  clearTimerFn;
+  backoff;
+  enabled;
+  started = false;
+  timer = null;
+  adaptive;
+  polling = false;
+  pendingPoll = false;
+  inflight = null;
+  /** Monotonically increasing; bumped by stop()/setEnabled(false). */
+  pollGeneration = 0;
+  manualPollGeneration = null;
+  serverMeta = /* @__PURE__ */ new Map();
+  entries = [];
+  previousStates = /* @__PURE__ */ new Map();
+  initializedServers = /* @__PURE__ */ new Set();
+  discoveryError = null;
+  hasEmittedInitial = false;
+  lastSignature = "";
+  lastPolledAt = null;
+  lastError = null;
+  currentDelay;
+  constructor(options) {
+    this.cli = options.cli;
+    this.now = options.now ?? (() => Date.now());
+    this.log = options.log ?? (() => {
+    });
+    this.onChange = options.onChange;
+    this.onUnreadDone = options.onUnreadDone;
+    this.enabled = options.enabled ?? true;
+    this.baseIntervalMs = options.baseIntervalMs ?? DEFAULT_REMOTE_POLL_INTERVAL_MS;
+    this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_REMOTE_THROTTLED_INTERVAL_MS;
+    this.recentWindowMs = options.recentWindowMs ?? DEFAULT_REMOTE_RECENT_WINDOW_MS;
+    this.maxServers = Math.max(1, Math.trunc(options.maxServers ?? DEFAULT_REMOTE_MAX_SERVERS));
+    this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY));
+    this.discoverBotServers = options.discoverBotServers;
+    this.getRemoteBotCount = options.getRemoteBotCount;
+    this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
+    this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer));
+    this.backoff = new RemoteBackoffTracker(
+      options.backoffBaseMs ?? DEFAULT_REMOTE_BACKOFF_BASE_MS,
+      options.backoffMaxMs ?? DEFAULT_REMOTE_BACKOFF_MAX_MS
+    );
+    this.adaptive = options.adaptive ?? {
+      islandVisible: true,
+      orcaVisible: true,
+      orcaFocused: true
+    };
+    this.currentDelay = this.computeDelay();
+  }
+  get isEnabled() {
+    return this.enabled;
+  }
+  get isStarted() {
+    return this.started;
+  }
+  get isThrottled() {
+    return this.currentDelay.throttled;
+  }
+  get pollIntervalMs() {
+    return this.currentDelay.delayMs;
+  }
+  start() {
+    if (this.started) return;
+    this.started = true;
+    if (!this.enabled) return;
+    this.pollAndReschedule();
+  }
+  stop() {
+    this.pollGeneration += 1;
+    this.manualPollGeneration = null;
+    this.started = false;
+    this.pendingPoll = false;
+    if (this.timer !== null) {
+      this.clearTimerFn(this.timer);
+      this.timer = null;
+    }
+  }
+  setEnabled(enabled) {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    if (!enabled) {
+      this.pollGeneration += 1;
+      this.manualPollGeneration = null;
+      this.pendingPoll = false;
+      if (this.timer !== null) {
+        this.clearTimerFn(this.timer);
+        this.timer = null;
+      }
+      this.entries = [];
+      this.previousStates.clear();
+      this.initializedServers.clear();
+      this.serverMeta.clear();
+      this.backoff.reset();
+      this.discoveryError = null;
+      this.hasEmittedInitial = false;
+      this.lastSignature = "";
+      this.lastError = null;
+      this.lastPolledAt = null;
+      this.emitChange("disabled");
+      return;
+    }
+    this.emitChange("enabled");
+    if (this.started && this.timer === null) this.pollAndReschedule();
+  }
+  setAdaptiveState(state) {
+    const next = {
+      islandVisible: state.islandVisible,
+      orcaVisible: state.orcaVisible,
+      orcaFocused: state.orcaFocused
+    };
+    if (next.islandVisible === this.adaptive.islandVisible && next.orcaVisible === this.adaptive.orcaVisible && next.orcaFocused === this.adaptive.orcaFocused) {
+      return;
+    }
+    this.adaptive = next;
+    const delay = this.computeDelay();
+    const changed = delay.delayMs !== this.currentDelay.delayMs || delay.throttled !== this.currentDelay.throttled;
+    this.currentDelay = delay;
+    if (changed) {
+      if (this.started && this.enabled && this.timer !== null) {
+        this.clearTimerFn(this.timer);
+        this.timer = null;
+        this.scheduleNext(delay.delayMs);
+      }
+      this.emitChange("adaptive");
+    }
+  }
+  computeDelay() {
+    return computeRemotePollDelay(this.adaptive, this.baseIntervalMs, this.throttledIntervalMs);
+  }
+  scheduleNext(delayMs) {
+    if (!this.started || !this.enabled || this.timer !== null) return;
+    const delay = delayMs ?? this.currentDelay.delayMs;
+    this.timer = this.setTimerFn(() => {
+      this.timer = null;
+      this.pollAndReschedule();
+    }, delay);
+  }
+  pollAndReschedule() {
+    void this.pollNow().catch((error) => {
+      this.log(`远程服务器轮询失败：${describeError2(error)}`);
+    }).finally(() => {
+      this.scheduleNext();
+    });
+  }
+  /** Runs one poll now. Concurrent calls coalesce into one follow-up poll. */
+  pollNow() {
+    if (this.polling) {
+      this.pendingPoll = true;
+      return this.inflight ?? Promise.resolve();
+    }
+    const generation = this.pollGeneration;
+    if (!this.started) this.manualPollGeneration = generation;
+    this.polling = true;
+    const run = this.doPoll(generation).catch((error) => {
+      this.log(`远程服务器轮询失败：${describeError2(error)}`);
+    }).finally(() => {
+      this.polling = false;
+      this.inflight = null;
+      if (!this.started && this.manualPollGeneration === generation) {
+        this.manualPollGeneration = null;
+      }
+      if (this.pendingPoll) {
+        this.pendingPoll = false;
+        if (this.enabled && this.started) {
+          void this.pollNow().catch((error) => {
+            this.log(`远程服务器轮询失败：${describeError2(error)}`);
+          });
+        }
+      }
+    });
+    this.inflight = run;
+    return run;
+  }
+  isPollValid(generation) {
+    return generation === this.pollGeneration && this.enabled && (this.started || this.manualPollGeneration === generation);
+  }
+  async discoverServers() {
+    const found = /* @__PURE__ */ new Map();
+    let error = null;
+    let complete = true;
+    const add = (descriptor) => {
+      const existing = found.get(descriptor.selector);
+      if (!existing) {
+        found.set(descriptor.selector, descriptor);
+        return;
+      }
+      if (!existing.name && descriptor.name) existing.name = descriptor.name;
+      if (!existing.id && descriptor.id) existing.id = descriptor.id;
+    };
+    try {
+      const environments = await this.cli.listEnvironments();
+      for (const environment of environments) {
+        const name = (environment.name || "").trim();
+        const id = (environment.id || "").trim();
+        const selector = isValidEnvironmentSelector(name) ? name : isValidEnvironmentSelector(id) ? id : "";
+        if (!selector) continue;
+        add({ selector, id, name: name || id || selector });
+      }
+    } catch (caught) {
+      error = describeError2(caught);
+      complete = false;
+    }
+    try {
+      const botServers = this.discoverBotServers ? await this.discoverBotServers() : this.cli.listBots ? (await this.cli.listBots()).flatMap(
+        (bot) => bot.remote && bot.server ? [bot.server] : []
+      ) : [];
+      for (const server of botServers) {
+        const name = (server.name || "").trim();
+        const on = (server.on || "").trim();
+        const selector = isValidEnvironmentSelector(on) ? on : isValidEnvironmentSelector(name) ? name : "";
+        if (!selector) continue;
+        add({ selector, id: "", name: name || selector });
+      }
+    } catch (caught) {
+      if (!error) {
+        error = describeError2(caught);
+        complete = false;
+      }
+    }
+    const servers = [...found.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : a.selector < b.selector ? -1 : 1).slice(0, this.maxServers);
+    return { servers, error, complete };
+  }
+  async doPoll(generation) {
+    this.currentDelay = this.computeDelay();
+    if (!this.isPollValid(generation)) return;
+    const discovery = await this.discoverServers();
+    if (!this.isPollValid(generation)) return;
+    this.discoveryError = discovery.error;
+    const previousMeta = this.serverMeta;
+    if (!discovery.error || discovery.servers.length > 0 || previousMeta.size === 0) {
+      const nextMeta = /* @__PURE__ */ new Map();
+      discovery.servers.forEach((server, index) => {
+        nextMeta.set(server.selector, { ...server, order: index });
+      });
+      for (const selector of previousMeta.keys()) {
+        if (nextMeta.has(selector)) continue;
+        this.entries = this.entries.filter((entry) => entry.serverKey !== selector);
+        this.initializedServers.delete(selector);
+      }
+      this.serverMeta = nextMeta;
+    }
+    if (discovery.complete) {
+      this.backoff.prune(this.serverMeta.keys());
+    }
+    const servers = [...this.serverMeta.values()].sort((a, b) => a.order - b.order);
+    this.refreshAggregate(generation, this.now());
+    if (!this.isPollValid(generation)) return;
+    const dueServers = servers.filter(
+      (server) => !this.backoff.shouldSkip(server.selector, this.now())
+    );
+    await runWithConcurrency(
+      dueServers.map((server) => async () => {
+        if (!this.isPollValid(generation)) return;
+        try {
+          const worktrees = await this.cli.listWorktreePs(server.selector);
+          if (!this.isPollValid(generation)) return;
+          const completedAt = this.now();
+          const recovered = (this.backoff.get(server.selector)?.consecutiveFailures ?? 0) > 0;
+          this.backoff.recordSuccess(server.selector, completedAt);
+          this.applyServerSuccess(generation, server, worktrees, completedAt, recovered);
+        } catch (caught) {
+          if (!this.isPollValid(generation)) return;
+          const completedAt = this.now();
+          const message = describeError2(caught);
+          const failure = this.backoff.recordFailure(server.selector, completedAt, message);
+          if (failure.shouldLog) {
+            this.log(
+              `远程服务器 ${server.name} 轮询失败（连续 ${failure.failures} 次，${Math.round(failure.delayMs / 1e3)} 秒后重试）：${message}`
+            );
+          }
+          this.applyServerFailure(generation, server, completedAt);
+        }
+      }),
+      this.maxConcurrency
+    );
+    if (this.isPollValid(generation)) this.refreshAggregate(generation, this.now());
+  }
+  applyServerSuccess(generation, server, worktrees, completedAt, recovered) {
+    if (!this.isPollValid(generation)) return;
+    const wasInitialized = this.initializedServers.has(server.selector);
+    const previousMap = this.previousStates;
+    const nextPrevious = new Map(previousMap);
+    for (const [id, state] of previousMap) {
+      if (state.serverKey === server.selector && state.visible) {
+        nextPrevious.set(id, { ...state, visible: false });
+      }
+    }
+    const nextEntries = [];
+    const fresh = [];
+    for (const worktree of worktrees) {
+      const projected = projectRemoteWorktree(
+        worktree,
+        server.name,
+        server.selector,
+        completedAt,
+        this.recentWindowMs
+      );
+      for (const row of projected) {
+        const terminal = isTerminalState(row.state);
+        const previous = previousMap.get(row.id);
+        let unread = false;
+        let freshUnread = false;
+        if (terminal) {
+          if (!wasInitialized) {
+            unread = row.unreadFromSource;
+          } else if (previous) {
+            const previousTerminal = isTerminalState(previous.state);
+            if (!previousTerminal) {
+              unread = true;
+              freshUnread = true;
+            } else if (previous.state !== row.state) {
+              unread = true;
+              freshUnread = true;
+            } else if (row.updatedAt > previous.updatedAt && !recovered) {
+              if (previous.visible) {
+                unread = true;
+                freshUnread = true;
+              } else {
+                unread = previous.unread;
+              }
+            } else {
+              unread = previous.unread;
+            }
+          } else {
+            unread = false;
+          }
+        }
+        const item = {
+          id: row.id,
+          kind: "agent",
+          source: "terminal",
+          state: row.state,
+          unread,
+          title: row.title,
+          subtitle: row.subtitle,
+          ...row.agent ? { agent: row.agent } : {},
+          ...row.workspaceId ? { workspaceId: row.workspaceId } : {},
+          ...row.workspaceName ? { workspaceName: row.workspaceName } : {},
+          ...row.terminalId ? { terminalId: row.terminalId } : {},
+          ...row.sessionId ? { sessionId: row.sessionId } : {},
+          hostLabel: row.hostLabel,
+          startedAt: row.startedAt,
+          updatedAt: row.updatedAt,
+          elapsedMs: 0,
+          target: row.target
+        };
+        nextPrevious.set(item.id, {
+          state: item.state,
+          unread,
+          updatedAt: row.updatedAt,
+          serverKey: server.selector,
+          visible: true
+        });
+        nextEntries.push({
+          item,
+          serverKey: server.selector,
+          fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
+        });
+        if (terminal && freshUnread) fresh.push(item);
+      }
+    }
+    this.initializedServers.add(server.selector);
+    this.previousStates = capPreviousStates(nextPrevious);
+    this.entries = sortEntries([
+      ...this.entries.filter((entry) => entry.serverKey !== server.selector),
+      ...nextEntries
+    ]);
+    this.refreshAggregate(generation, completedAt);
+    if (!this.isPollValid(generation)) return;
+    if (fresh.length > 0) {
+      try {
+        this.onUnreadDone?.(fresh);
+      } catch {
+      }
+    }
+  }
+  applyServerFailure(generation, server, completedAt) {
+    if (!this.isPollValid(generation)) return;
+    this.entries = this.entries.filter((entry) => entry.serverKey !== server.selector);
+    this.refreshAggregate(generation, completedAt);
+  }
+  refreshAggregate(generation, at) {
+    if (!this.isPollValid(generation)) return;
+    const servers = [...this.serverMeta.values()].sort((a, b) => a.order - b.order);
+    const backoffErrors = [];
+    for (const server of servers) {
+      const record = this.backoff.get(server.selector);
+      if (record && record.consecutiveFailures > 0 && record.lastError) {
+        backoffErrors.push(`${server.name}: ${record.lastError}`);
+      }
+    }
+    const errorParts = [
+      .../* @__PURE__ */ new Set([...this.discoveryError ? [this.discoveryError] : [], ...backoffErrors])
+    ];
+    const lastError = errorParts.length > 0 ? clipText(errorParts.join("；"), 300) : null;
+    const signature = `${entriesSignature(this.entries)}
+${serverStatusSignature(servers, this.backoff)}
+${lastError ?? ""}`;
+    const changed = signature !== this.lastSignature;
+    const previousError = this.lastError;
+    this.lastSignature = signature;
+    this.lastError = lastError;
+    if (servers.length > 0 || this.discoveryError !== null) this.lastPolledAt = at;
+    const meaningful = this.entries.length > 0 || servers.length > 0 || lastError !== null || this.hasEmittedInitial;
+    if (changed && meaningful) {
+      this.emitChange(this.hasEmittedInitial ? "poll" : "initial-poll");
+      this.hasEmittedInitial = true;
+    } else if (lastError !== null && lastError !== previousError) {
+      this.emitChange("poll-error");
+    }
+  }
+  /** Clears the unread flag of one finished remote row. */
+  markRead(id) {
+    const entry = this.entries.find((candidate) => candidate.item.id === id);
+    if (!entry || !entry.item.unread) return false;
+    entry.item.unread = false;
+    const previous = this.previousStates.get(id);
+    if (previous) previous.unread = false;
+    this.emitChange("read");
+    return true;
+  }
+  markAllRead() {
+    let changed = false;
+    for (const entry of this.entries) {
+      if (!entry.item.unread) continue;
+      entry.item.unread = false;
+      const previous = this.previousStates.get(entry.item.id);
+      if (previous) previous.unread = false;
+      changed = true;
+    }
+    if (changed) this.emitChange("read-all");
+    return changed;
+  }
+  getEntries() {
+    const now = this.now();
+    return this.entries.map(({ item }) => ({
+      ...item,
+      elapsedMs: isTerminalState(item.state) ? Math.max(0, item.elapsedMs) : item.startedAt > 0 ? Math.max(0, now - item.startedAt) : 0
+    }));
+  }
+  getCounts() {
+    return countItems(this.entries.map(({ item }) => item));
+  }
+  getServers() {
+    return [...this.serverMeta.values()].sort((a, b) => a.order - b.order).map(({ selector, name, id }) => ({ selector, name, id }));
+  }
+  getStatus() {
+    const servers = [...this.serverMeta.values()].sort((a, b) => a.order - b.order);
+    const serverList = servers.map((server) => {
+      const record = this.backoff.get(server.selector);
+      const failures = record?.consecutiveFailures ?? 0;
+      let state;
+      if (failures > 0) state = "backoff";
+      else if (record && record.lastOkAt !== null) state = "online";
+      else state = "offline";
+      const agents = this.entries.filter(
+        (entry) => entry.serverKey === server.selector && entry.item.id.startsWith("remote:agent:")
+      ).length;
+      return {
+        id: server.id,
+        name: server.name,
+        state,
+        consecutiveFailures: failures,
+        nextRetryAt: record?.nextRetryAt ?? null,
+        lastOkAt: record?.lastOkAt ?? null,
+        lastError: record?.lastError ?? null,
+        agents
+      };
+    });
+    const online = serverList.filter((server) => server.state === "online").length;
+    return {
+      enabled: this.enabled,
+      ok: this.lastError === null,
+      servers: serverList.length,
+      online,
+      backoff: serverList.length - online,
+      agents: serverList.reduce((total, server) => total + server.agents, 0),
+      bots: this.getRemoteBotCount ? this.getRemoteBotCount() : 0,
+      items: this.entries.length,
+      lastPolledAt: this.lastPolledAt,
+      lastError: this.lastError,
+      pollIntervalMs: this.currentDelay.delayMs,
+      throttled: this.currentDelay.throttled,
+      serverList
+    };
+  }
+  emitChange(reason) {
+    try {
+      this.onChange?.(reason);
+    } catch {
+    }
+  }
+};
+function sortEntries(entries) {
+  return entries.sort((a, b) => {
+    const rank = itemSortRank(a.item) - itemSortRank(b.item);
+    if (rank !== 0) return rank;
+    return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
+  });
+}
+function capPreviousStates(states) {
+  if (states.size <= MAX_PREVIOUS_STATES) return states;
+  const trimmed = /* @__PURE__ */ new Map();
+  const skip = states.size - MAX_PREVIOUS_STATES;
+  let index = 0;
+  for (const [key, value] of states) {
+    if (index++ < skip) continue;
+    trimmed.set(key, value);
+  }
+  return trimmed;
+}
+function serverStatusSignature(servers, backoff) {
+  return servers.map((server) => {
+    const record = backoff.get(server.selector);
+    return `${server.selector}|${record?.consecutiveFailures ?? 0}|${record?.nextRetryAt ?? ""}|${record?.lastError ?? ""}`;
+  }).join("\n");
+}
+function entriesSignature(entries) {
+  return entries.map(
+    ({ item }) => `${item.id}|${item.state}|${item.unread}|${item.title}|${item.subtitle ?? ""}|${item.updatedAt}|${item.hostLabel ?? ""}|${item.target?.type ?? ""}|${item.target && "environment" in item.target ? item.target.environment ?? "" : ""}`
+  ).join("\n");
+}
+function sanitizeErrorText(input) {
+  const text = typeof input === "string" ? input : input == null ? "" : String(input);
+  return clipText(
+    text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " "),
+    300
+  );
+}
+function describeError2(error) {
+  if (error instanceof OrcaCliError) {
+    const code = sanitizeErrorText(error.code) || "cli_error";
+    return clipText(`${code}: ${sanitizeErrorText(error.message)}`, 300);
+  }
+  if (error && typeof error === "object") {
+    const value = error;
+    if (typeof value.message === "string" && value.message) return sanitizeErrorText(value.message);
+  }
+  return sanitizeErrorText(error ?? "未知错误") || "未知错误";
 }
 
 // src/bot-avatar.ts
@@ -2217,10 +3142,10 @@ function assetDirForResources(resourcesDir) {
 function resourcesDirFromCommand(command) {
   const cleaned = command.trim().replace(/^"|"$/g, "");
   if (!cleaned) return null;
-  const normalized = cleaned.replace(/\\/g, "/");
-  const resourceBin = normalized.match(/^(.*?\/resources)\/bin\/[^/]+$/i);
+  const normalized2 = cleaned.replace(/\\/g, "/");
+  const resourceBin = normalized2.match(/^(.*?\/resources)\/bin\/[^/]+$/i);
   if (resourceBin) return resourceBin[1];
-  const appContents = normalized.match(/^(.*?\.app\/Contents)\/MacOS\/[^/]+$/i);
+  const appContents = normalized2.match(/^(.*?\.app\/Contents)\/MacOS\/[^/]+$/i);
   if (appContents) return `${appContents[1]}/Resources`;
   const parent = path.dirname(cleaned);
   const base = path.basename(parent).toLowerCase();
@@ -2610,7 +3535,10 @@ function applyBotAvatarFields(item, record) {
 var DEFAULT_BOT_POLL_INTERVAL_MS = 15e3;
 var DEFAULT_BOT_THROTTLED_INTERVAL_MS = 6e4;
 var DEFAULT_ACTIVE_CHAT_WINDOW_MS = 5 * 6e4;
-var DEFAULT_MAX_BOTS = 12;
+var DEFAULT_MAX_BOTS = 16;
+var DEFAULT_MAX_REMOTE_BOTS = 16;
+var DEFAULT_BOT_CONCURRENCY = 4;
+var DEFAULT_REMOTE_BOT_CONCURRENCY = 3;
 var DEFAULT_BOT_ITEM_LIMIT = 50;
 function computeBotPollDelay(state, baseIntervalMs = DEFAULT_BOT_POLL_INTERVAL_MS, throttledIntervalMs = DEFAULT_BOT_THROTTLED_INTERVAL_MS) {
   const base = Math.max(1e3, Math.trunc(baseIntervalMs));
@@ -2621,7 +3549,7 @@ function computeBotPollDelay(state, baseIntervalMs = DEFAULT_BOT_POLL_INTERVAL_M
   }
   return { delayMs: base, throttled: false, reason: "normal" };
 }
-var FUTURE_ACTIVITY_SKEW_MS = 6e4;
+var FUTURE_ACTIVITY_SKEW_MS2 = 6e4;
 function isActiveBotChat(chat, now, windowMs) {
   if (chat.closed) return false;
   if (typeof chat.lastAsked !== "string" || chat.lastAsked.trim() === "") return false;
@@ -2633,7 +3561,7 @@ function isActiveBotChat(chat, now, windowMs) {
   const current = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
   const window = typeof windowMs === "number" && Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : DEFAULT_ACTIVE_CHAT_WINDOW_MS;
   const age = current - lastActivityAt;
-  return age >= -FUTURE_ACTIVITY_SKEW_MS && age <= window;
+  return age >= -FUTURE_ACTIVITY_SKEW_MS2 && age <= window;
 }
 function botItemState(item) {
   if (isNeedsYou(item)) return "blocked";
@@ -2646,9 +3574,23 @@ function botItemState(item) {
       return null;
   }
 }
-function itemTarget(botName, item, homeChatId) {
+function itemTarget(botName, item, homeChatId, environment) {
   const chatId = item.chat?.id || homeChatId;
-  return chatId ? { type: "bot_chat", bot: botName, chatId } : void 0;
+  if (!chatId) return void 0;
+  return {
+    type: "bot_chat",
+    bot: botName,
+    chatId,
+    ...environment ? { environment } : {}
+  };
+}
+function remoteSelectorFor(server) {
+  if (!server) return "";
+  const on = (server.on || "").trim();
+  if (isValidEnvironmentSelector(on)) return on;
+  const name = (server.name || "").trim();
+  if (isValidEnvironmentSelector(name)) return name;
+  return "";
 }
 var BotTracker = class {
   cli;
@@ -2662,22 +3604,43 @@ var BotTracker = class {
   throttledIntervalMs;
   activeChatWindowMs;
   maxBots;
+  maxRemoteBots;
+  localConcurrency;
+  remoteConcurrency;
+  remoteBackoff;
   itemLimit;
   setTimerFn;
   clearTimerFn;
   enabled;
+  remoteEnabled;
   started = false;
   timer = null;
   adaptive;
-  polling = false;
+  /** Monotonically increasing; bumped by stop()/setEnabled(false)/remote toggle. */
+  pollGeneration = 0;
+  manualPollGeneration = null;
+  localPolling = false;
+  localInflight = null;
+  activeLocalRemotePromise = null;
+  explicitInflight = null;
   pendingPoll = false;
-  inflight = null;
+  remotePolling = false;
+  remoteInflight = null;
+  remotePending = false;
+  pendingRemotePlan;
   entries = [];
   previousNeedsYou = /* @__PURE__ */ new Map();
-  hasPolled = false;
+  hasPolledLocal = false;
+  remoteHasPolled = false;
+  initializedRemoteServers = /* @__PURE__ */ new Set();
   lastPolledAt = null;
-  lastError = null;
+  localError = null;
+  remoteError = null;
   lastBotCount = 0;
+  lastRemoteBotCount = 0;
+  knownRemoteServers = [];
+  remoteServerNames = /* @__PURE__ */ new Map();
+  latestBots = [];
   currentDelay;
   pollErrorCount = 0;
   constructor(options) {
@@ -2693,6 +3656,14 @@ var BotTracker = class {
     this.throttledIntervalMs = options.throttledIntervalMs ?? DEFAULT_BOT_THROTTLED_INTERVAL_MS;
     this.activeChatWindowMs = options.activeChatWindowMs ?? DEFAULT_ACTIVE_CHAT_WINDOW_MS;
     this.maxBots = options.maxBots ?? DEFAULT_MAX_BOTS;
+    this.maxRemoteBots = options.maxRemoteBots ?? DEFAULT_MAX_REMOTE_BOTS;
+    this.localConcurrency = options.concurrency ?? DEFAULT_BOT_CONCURRENCY;
+    this.remoteConcurrency = options.remoteConcurrency ?? DEFAULT_REMOTE_BOT_CONCURRENCY;
+    this.remoteBackoff = new RemoteBackoffTracker(
+      options.remoteBackoffBaseMs,
+      options.remoteBackoffMaxMs
+    );
+    this.remoteEnabled = options.enableRemoteMonitor ?? true;
     this.itemLimit = options.itemLimit ?? DEFAULT_BOT_ITEM_LIMIT;
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer));
@@ -2722,9 +3693,14 @@ var BotTracker = class {
     if (!this.enabled) return;
     this.pollAndReschedule();
   }
-  /** Stops the loop and clears any pending timer. */
+  /** Stops the loop and invalidates any in-flight poll. */
   stop() {
+    this.pollGeneration += 1;
+    this.manualPollGeneration = null;
     this.started = false;
+    this.pendingPoll = false;
+    this.remotePending = false;
+    this.pendingRemotePlan = void 0;
     if (this.timer !== null) {
       this.clearTimerFn(this.timer);
       this.timer = null;
@@ -2734,6 +3710,11 @@ var BotTracker = class {
     if (this.enabled === enabled) return;
     this.enabled = enabled;
     if (!enabled) {
+      this.pollGeneration += 1;
+      this.manualPollGeneration = null;
+      this.pendingPoll = false;
+      this.remotePending = false;
+      this.pendingRemotePlan = void 0;
       if (this.timer !== null) {
         this.clearTimerFn(this.timer);
         this.timer = null;
@@ -2741,15 +3722,53 @@ var BotTracker = class {
       this.entries = [];
       this.avatarSnapshot = null;
       this.previousNeedsYou.clear();
-      this.hasPolled = false;
-      this.lastError = null;
+      this.hasPolledLocal = false;
+      this.remoteHasPolled = false;
+      this.initializedRemoteServers.clear();
+      this.localError = null;
+      this.remoteError = null;
       this.lastPolledAt = null;
       this.lastBotCount = 0;
+      this.lastRemoteBotCount = 0;
+      this.remoteBackoff.reset();
+      this.remoteServerNames.clear();
       this.emitChange("disabled");
       return;
     }
     this.emitChange("enabled");
     if (this.started && this.timer === null) this.pollAndReschedule();
+  }
+  /** Enables/disables paired remote bot polling (`enableRemoteMonitor`). */
+  setRemoteMonitorEnabled(enabled) {
+    if (this.remoteEnabled === enabled) return;
+    this.remoteEnabled = enabled;
+    this.pollGeneration += 1;
+    this.manualPollGeneration = null;
+    this.pendingPoll = false;
+    this.remotePending = false;
+    this.pendingRemotePlan = void 0;
+    if (!enabled) {
+      this.entries = this.entries.filter((entry) => !entry.remote);
+      this.remoteBackoff.reset();
+      this.lastRemoteBotCount = 0;
+      this.remoteError = null;
+      this.emitChange("remote-disabled");
+      return;
+    }
+    this.emitChange("remote-enabled");
+    if (this.started && this.enabled) {
+      void this.pollNow().catch((error) => {
+        this.log(`Bot 轮询失败：${describeError3(error)}`);
+      });
+    }
+  }
+  /** Alias kept for callers that refer to the remote-monitor toggle. */
+  setRemoteEnabled(enabled) {
+    this.setRemoteMonitorEnabled(enabled);
+  }
+  /** Remote server descriptors discovered from the latest `bot list` poll. */
+  getRemoteServers() {
+    return this.knownRemoteServers.map((server) => ({ ...server }));
   }
   /** Updates adaptive inputs and reschedules the timer when necessary. */
   setAdaptiveState(state) {
@@ -2786,118 +3805,273 @@ var BotTracker = class {
     }, delay);
   }
   pollAndReschedule() {
-    void this.pollNow().catch((error) => {
-      this.log(`Bot 轮询失败：${describeError2(error)}`);
-    }).finally(() => {
+    const generation = this.pollGeneration;
+    const local = this.startLocalPoll(generation);
+    void local.finally(() => {
       this.scheduleNext();
     });
   }
-  /** Runs one poll now. Concurrent calls coalesce into one follow-up poll. */
+  /** Runs one poll now (local + remote). Concurrent calls coalesce into one
+   *  follow-up poll when started. */
   pollNow() {
-    if (this.polling) {
+    if (this.explicitInflight) {
       this.pendingPoll = true;
-      return this.inflight ?? Promise.resolve();
+      return this.explicitInflight;
     }
-    this.polling = true;
-    const run = this.doPoll().finally(() => {
-      this.polling = false;
-      this.inflight = null;
+    const generation = this.pollGeneration;
+    if (!this.started) this.manualPollGeneration = generation;
+    const run = this.runExplicitPoll(generation).finally(() => {
+      this.explicitInflight = null;
+      if (!this.started && this.manualPollGeneration === generation) {
+        this.manualPollGeneration = null;
+      }
       if (this.pendingPoll) {
         this.pendingPoll = false;
-        if (this.enabled) {
-          void this.pollNow().catch(() => {
+        if (this.enabled && this.started) {
+          void this.pollNow().catch((error) => {
+            this.log(`Bot 轮询失败：${describeError3(error)}`);
           });
         }
       }
     });
-    this.inflight = run;
+    this.explicitInflight = run;
     return run;
   }
-  async doPoll() {
-    const now = this.now();
-    this.currentDelay = this.computeDelay();
-    if (!this.enabled) return;
+  async runExplicitPoll(generation) {
+    let remotePromise = Promise.resolve();
+    const local = this.startLocalPoll(generation, (promise) => {
+      remotePromise = promise;
+    });
+    await local;
+    await remotePromise;
+  }
+  startLocalPoll(generation, onRemote) {
+    if (this.localPolling) {
+      if (onRemote && this.activeLocalRemotePromise) onRemote(this.activeLocalRemotePromise);
+      return this.localInflight ?? Promise.resolve();
+    }
+    this.localPolling = true;
+    this.activeLocalRemotePromise = null;
+    const run = this.runLocalPoll(generation, onRemote).catch((error) => {
+      this.log(`Bot 轮询失败：${describeError3(error)}`);
+    }).finally(() => {
+      this.localPolling = false;
+      this.localInflight = null;
+      this.activeLocalRemotePromise = null;
+    });
+    this.localInflight = run;
+    return run;
+  }
+  isPollValid(generation) {
+    return generation === this.pollGeneration && this.enabled && (this.started || this.manualPollGeneration === generation);
+  }
+  async runLocalPoll(generation, onRemote) {
+    if (!this.isPollValid(generation)) return;
     let bots;
     try {
       bots = await this.cli.listBots();
     } catch (error) {
+      if (!this.isPollValid(generation)) return;
       this.pollErrorCount += 1;
-      this.lastError = describeError2(error);
-      this.log(`orca bot list 失败：${this.lastError}`);
+      this.localError = describeError3(error);
+      this.log(`orca bot list 失败：${this.localError}`);
       this.emitChange("poll-error");
       return;
     }
+    if (!this.isPollValid(generation)) return;
     if (this.avatars) {
       try {
-        this.avatarSnapshot = await this.avatars.refresh();
+        const snapshot = await this.avatars.refresh();
+        if (!this.isPollValid(generation)) return;
+        this.avatarSnapshot = snapshot;
       } catch {
         this.log("Bot 头像刷新失败，已忽略");
       }
     } else {
       this.avatarSnapshot = null;
     }
-    const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots);
-    const next = [];
+    if (!this.isPollValid(generation)) return;
+    this.latestBots = bots;
+    const knownServers = [];
+    const seenServers = /* @__PURE__ */ new Set();
+    const serverNames = /* @__PURE__ */ new Map();
+    for (const bot of bots) {
+      if (!bot.remote || !bot.server) continue;
+      const selector = remoteSelectorFor(bot.server);
+      if (!selector) continue;
+      if (seenServers.has(selector)) continue;
+      seenServers.add(selector);
+      knownServers.push({ name: bot.server.name || selector, on: selector });
+      serverNames.set(selector, bot.server.name || selector);
+    }
+    this.knownRemoteServers = knownServers;
+    this.remoteServerNames = serverNames;
+    this.remoteBackoff.prune(seenServers);
+    for (const [id, value] of [...this.previousNeedsYou]) {
+      if (!value.scope.startsWith("remote:")) continue;
+      const selector = value.scope.slice("remote:".length);
+      if (!seenServers.has(selector)) this.previousNeedsYou.delete(id);
+    }
+    for (const selector of [...this.initializedRemoteServers]) {
+      if (!seenServers.has(selector)) this.initializedRemoteServers.delete(selector);
+    }
+    const now = this.now();
+    const localBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots);
+    const remotePlan = this.buildRemotePlan(bots, now);
+    this.lastRemoteBotCount = remotePlan.eligibleCount;
+    let remotePromise = Promise.resolve();
+    if (this.remoteEnabled) {
+      remotePromise = this.startRemotePhase(generation, remotePlan);
+    }
+    this.activeLocalRemotePromise = remotePromise;
+    onRemote?.(remotePromise);
+    const localGate = createConcurrencyGate(this.localConcurrency);
+    const localTaskFns = localBots.map((bot) => () => this.pollBot(bot, void 0, this.now()));
+    const localResults = await runTaskPool(localTaskFns, this.localConcurrency, localGate);
+    if (!this.isPollValid(generation)) return;
+    this.commitLocal(generation, localBots, localResults);
+  }
+  buildRemotePlan(bots, now) {
     const errors = [];
-    const itemChatIds = /* @__PURE__ */ new Set();
-    for (const bot of activeBots) {
-      let chats = [];
-      let chatsOk = true;
-      try {
-        chats = await this.cli.listChats(bot.name);
-      } catch (error) {
-        chatsOk = false;
-        errors.push(`${bot.name}: ${describeError2(error)}`);
+    if (!this.remoteEnabled) {
+      return { eligible: [], tasks: [], errors, eligibleCount: 0 };
+    }
+    const candidates = bots.filter((bot) => bot.remote && !bot.paused && bot.server);
+    const valid = [];
+    for (const bot of candidates) {
+      const selector = remoteSelectorFor(bot.server);
+      if (!selector) {
+        errors.push(`${bot.name}: 无效的远程服务器选择器`);
+        continue;
       }
-      const homeChat = chats.find((chat) => chat.home) ?? null;
-      let items = [];
-      try {
-        items = await this.cli.listItems(bot.name, { limit: this.itemLimit });
-      } catch (error) {
-        errors.push(`${bot.name}: ${describeError2(error)}`);
+      valid.push({
+        bot,
+        selector,
+        serverName: bot.server?.name || selector
+      });
+    }
+    const eligible = valid.slice(0, this.maxRemoteBots);
+    const tasks = eligible.filter((task) => !this.remoteBackoff.shouldSkip(task.selector, now));
+    return { eligible, tasks, errors, eligibleCount: eligible.length };
+  }
+  startRemotePhase(generation, plan) {
+    if (!this.remoteEnabled || !this.isPollValid(generation)) return Promise.resolve();
+    if (this.remotePolling) {
+      this.remotePending = true;
+      this.pendingRemotePlan = plan;
+      return this.remoteInflight ?? Promise.resolve();
+    }
+    this.remotePolling = true;
+    const run = this.runRemotePhase(generation, plan).catch((error) => {
+      this.log(`远程 Bot 轮询失败：${describeError3(error)}`);
+    }).finally(() => {
+      this.remotePolling = false;
+      this.remoteInflight = null;
+      const pending = this.remotePending;
+      const pendingPlan = this.pendingRemotePlan;
+      this.remotePending = false;
+      this.pendingRemotePlan = void 0;
+      if (pending && pendingPlan && this.enabled && this.started && this.remoteEnabled) {
+        void this.startRemotePhase(this.pollGeneration, pendingPlan).catch((error) => {
+          this.log(`远程 Bot 轮询失败：${describeError3(error)}`);
+        });
       }
-      for (const item of items) {
-        const state = botItemState(item);
-        if (!state) continue;
-        if (item.chat?.id) itemChatIds.add(item.chat.id);
-        const entry = this.buildItemEntry(bot, item, state, homeChat, now);
-        if (entry) next.push(entry);
+    });
+    this.remoteInflight = run;
+    return run;
+  }
+  async runRemotePhase(generation, plan) {
+    if (!this.remoteEnabled || !this.isPollValid(generation)) return;
+    const dueTasks = plan.tasks.filter(
+      (task) => !this.remoteBackoff.shouldSkip(task.selector, this.now())
+    );
+    const outcomes = /* @__PURE__ */ new Map();
+    const taskFns = dueTasks.map((task) => async () => {
+      const result = await this.pollBot(task.bot, task.selector, this.now());
+      const completedAt = this.now();
+      const outcome = outcomes.get(task.selector) ?? {
+        ok: 0,
+        failed: 0,
+        lastError: null,
+        name: task.serverName,
+        lastFailureAt: null,
+        lastSuccessAt: null
+      };
+      if (result.chatsOk) {
+        outcome.ok += 1;
+        outcome.lastSuccessAt = completedAt;
+      } else {
+        outcome.failed += 1;
+        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null;
+        outcome.lastFailureAt = completedAt;
       }
-      if (chatsOk) {
-        for (const chat of chats) {
-          if (itemChatIds.has(chat.id)) continue;
-          if (!isActiveBotChat(chat, now, this.activeChatWindowMs)) continue;
-          next.push(this.buildChatEntry(bot, chat, now));
+      if (result.itemsOk) {
+        outcome.ok += 1;
+        outcome.lastSuccessAt = completedAt;
+      } else {
+        outcome.failed += 1;
+        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null;
+        outcome.lastFailureAt = completedAt;
+      }
+      outcomes.set(task.selector, outcome);
+      return result;
+    });
+    const remoteGate = createConcurrencyGate(this.remoteConcurrency);
+    const results = await runTaskPool(taskFns, this.remoteConcurrency, remoteGate);
+    if (!this.isPollValid(generation) || !this.remoteEnabled) return;
+    for (const [selector, outcome] of outcomes) {
+      if (outcome.failed > 0) {
+        const failure = this.remoteBackoff.recordFailure(
+          selector,
+          outcome.lastFailureAt ?? this.now(),
+          outcome.lastError ?? "远程 Bot 轮询失败"
+        );
+        if (failure.shouldLog) {
+          this.log(
+            `远程 Bot 服务器 ${outcome.name} 轮询失败（连续 ${failure.failures} 次，${Math.round(failure.delayMs / 1e3)} 秒后重试）：${outcome.lastError ?? ""}`
+          );
         }
+      } else if (outcome.ok > 0) {
+        this.remoteBackoff.recordSuccess(selector, outcome.lastSuccessAt ?? this.now());
       }
     }
-    next.sort((a, b) => {
-      const rank = itemSortRank(a.item) - itemSortRank(b.item);
-      if (rank !== 0) return rank;
-      return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
-    });
-    const signature = entriesSignature(next);
-    const previousSignature = entriesSignature(this.entries);
-    const changed = !this.hasPolled || signature !== previousSignature;
-    this.entries = next;
-    this.lastBotCount = activeBots.length;
-    this.lastPolledAt = now;
-    this.lastError = errors.length > 0 ? errors.join("；") : null;
-    this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0;
-    const currentNeedsYou = /* @__PURE__ */ new Map();
+    this.commitRemote(generation, plan, results, outcomes);
+  }
+  commitLocal(generation, localBots, results) {
+    if (!this.isPollValid(generation)) return;
+    const errors = results.flatMap((result) => result.errors);
+    const localEntries = results.flatMap((result) => result.entries);
+    const previousSignature = entriesSignature2(this.entries);
+    const remoteEntries = this.entries.filter((entry) => entry.remote);
+    const next = this.sortEntries([...localEntries, ...remoteEntries]);
+    const previous = this.previousNeedsYou;
+    const nextPrevious = new Map(previous);
+    const successfulScopes = new Set(
+      results.filter((result) => result.chatsOk && result.itemsOk).map((result) => result.scope)
+    );
+    for (const [id, value] of previous) {
+      if (successfulScopes.has(value.scope)) nextPrevious.delete(id);
+    }
     const fresh = [];
-    for (const entry of next) {
+    for (const entry of localEntries) {
       if (entry.item.state !== "blocked") continue;
-      currentNeedsYou.set(entry.item.id, entry.fingerprint);
-      if (this.hasPolled && this.previousNeedsYou.get(entry.item.id) !== entry.fingerprint) {
+      const prior = previous.get(entry.item.id);
+      nextPrevious.set(entry.item.id, { fingerprint: entry.fingerprint, scope: entry.scope });
+      if (this.hasPolledLocal && successfulScopes.has(entry.scope) && (!prior || prior.fingerprint !== entry.fingerprint)) {
         fresh.push(entry.item);
       }
     }
-    this.previousNeedsYou = currentNeedsYou;
-    const firstPoll = !this.hasPolled;
-    this.hasPolled = true;
+    this.previousNeedsYou = nextPrevious;
+    const firstPoll = !this.hasPolledLocal;
+    this.entries = next;
+    this.localError = errors.length > 0 ? errors.join("；") : null;
+    this.lastBotCount = localBots.length + this.lastRemoteBotCount;
+    this.lastPolledAt = this.now();
+    this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0;
+    this.hasPolledLocal = true;
+    const changed = firstPoll || entriesSignature2(next) !== previousSignature;
     if (changed) this.emitChange(firstPoll ? "initial-poll" : "poll");
-    else if (this.lastError !== null) this.emitChange("poll-error");
+    else if (this.localError !== null) this.emitChange("poll-error");
     if (!firstPoll && fresh.length > 0) {
       try {
         this.onNeedsYou?.(fresh);
@@ -2905,21 +4079,123 @@ var BotTracker = class {
       }
     }
   }
-  buildItemEntry(bot, item, state, homeChat, now) {
+  commitRemote(generation, plan, results, outcomes) {
+    if (!this.isPollValid(generation) || !this.remoteEnabled) return;
+    const errors = [...plan.errors, ...results.flatMap((result) => result.errors)];
+    const remoteEntries = results.flatMap((result) => result.entries);
+    const localEntries = this.entries.filter((entry) => !entry.remote);
+    const previousSignature = entriesSignature2(this.entries);
+    const next = this.sortEntries([...localEntries, ...remoteEntries]);
+    const successScopes = /* @__PURE__ */ new Set();
+    for (const [selector, outcome] of outcomes) {
+      if (outcome.failed === 0 && outcome.ok > 0) successScopes.add(`remote:${selector}`);
+    }
+    const oldPrevious = this.previousNeedsYou;
+    const nextPrevious = new Map(oldPrevious);
+    for (const [id, value] of oldPrevious) {
+      if (successScopes.has(value.scope)) nextPrevious.delete(id);
+    }
+    const fresh = [];
+    for (const entry of remoteEntries) {
+      if (entry.item.state !== "blocked") continue;
+      const scope = entry.scope;
+      const selector = scope.startsWith("remote:") ? scope.slice("remote:".length) : "";
+      const prior = oldPrevious.get(entry.item.id);
+      nextPrevious.set(entry.item.id, { fingerprint: entry.fingerprint, scope });
+      const wasInitialized = selector !== "" && this.initializedRemoteServers.has(selector);
+      if (wasInitialized && successScopes.has(scope) && (!prior || prior.fingerprint !== entry.fingerprint)) {
+        fresh.push(entry.item);
+      }
+    }
+    for (const scope of successScopes) {
+      if (scope.startsWith("remote:")) {
+        this.initializedRemoteServers.add(scope.slice("remote:".length));
+      }
+    }
+    this.previousNeedsYou = nextPrevious;
+    const firstPoll = !this.remoteHasPolled;
+    this.entries = next;
+    this.remoteError = errors.length > 0 ? errors.join("；") : null;
+    this.remoteHasPolled = true;
+    const changed = firstPoll || entriesSignature2(next) !== previousSignature;
+    const error = this.combinedError();
+    if (changed) this.emitChange(firstPoll ? "initial-poll" : "poll");
+    else if (error !== null) this.emitChange("poll-error");
+    if (fresh.length > 0) {
+      try {
+        this.onNeedsYou?.(fresh);
+      } catch {
+      }
+    }
+  }
+  async pollBot(bot, environment, now) {
+    const entries = [];
+    const errors = [];
+    let chatsOk = true;
+    let itemsOk = true;
+    const scope = environment ? `remote:${environment}` : `local:${bot.name}`;
+    let chats = [];
+    try {
+      chats = environment ? await this.cli.listChats(bot.name, { environment }) : await this.cli.listChats(bot.name);
+    } catch (error) {
+      chatsOk = false;
+      errors.push(`${bot.name}: ${describeError3(error)}`);
+    }
+    const homeChat = chats.find((chat) => chat.home) ?? null;
+    let items = [];
+    try {
+      items = await this.cli.listItems(
+        bot.name,
+        environment ? { limit: this.itemLimit, environment } : { limit: this.itemLimit }
+      );
+    } catch (error) {
+      itemsOk = false;
+      errors.push(`${bot.name}: ${describeError3(error)}`);
+    }
+    const itemChatIds = /* @__PURE__ */ new Set();
+    for (const item of items) {
+      const state = botItemState(item);
+      if (!state) continue;
+      if (item.chat?.id) itemChatIds.add(item.chat.id);
+      const entry = this.buildItemEntry(bot, item, state, homeChat, now, environment);
+      if (entry) entries.push(entry);
+    }
+    if (chatsOk) {
+      for (const chat of chats) {
+        if (itemChatIds.has(chat.id)) continue;
+        if (!isActiveBotChat(chat, now, this.activeChatWindowMs)) continue;
+        entries.push(this.buildChatEntry(bot, chat, now, environment));
+      }
+    }
+    return {
+      entries,
+      errors,
+      chatsOk,
+      itemsOk,
+      scope,
+      remote: Boolean(environment),
+      botName: bot.name
+    };
+  }
+  buildItemEntry(bot, item, state, homeChat, now, environment) {
     const title = clipText(
       item.title || item.question || `${bot.name} 事项 #${item.number}`,
       200
     );
-    const target = itemTarget(bot.name, item, homeChat?.id ?? null);
+    const target = itemTarget(bot.name, item, homeChat?.id ?? null, environment);
     const question = clipText(item.question ?? item.description ?? "", 400);
+    const serverName = bot.server?.name || bot.server?.on || environment || "";
+    const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : "";
+    const rawId = environment ? `bot:item:${environment}:${bot.name}:${item.number}` : `bot:item:${bot.name}:${item.number}`;
+    const id = clipText(rawId, 512);
     const baseView = {
-      id: `bot:item:${bot.name}:${item.number}`,
+      id,
       kind: "bot",
       source: "bot_item",
       state,
       unread: false,
       title,
-      subtitle: `Bot · ${bot.name} · #${item.number}`,
+      subtitle: `${remotePrefix}Bot · ${bot.name} · #${item.number}`,
       agent: bot.agent || void 0,
       startedAt: item.createdAt ?? item.updatedAt ?? now,
       updatedAt: item.updatedAt || now,
@@ -2927,33 +4203,55 @@ var BotTracker = class {
       ...target ? { target } : {},
       ...question ? { question } : {},
       botName: bot.name,
-      itemNumber: item.number
+      itemNumber: item.number,
+      ...environment ? { hostLabel: clipText(serverName, 120) } : {}
     };
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot));
     const fingerprint = `${state}|${item.updatedAt}|${question}|${item.rawStatus}`;
-    return { item: view, fingerprint };
+    return {
+      item: view,
+      fingerprint,
+      remote: Boolean(environment),
+      scope: environment ? `remote:${environment}` : `local:${bot.name}`
+    };
   }
-  buildChatEntry(bot, chat, now) {
+  buildChatEntry(bot, chat, now, environment) {
     const title = clipText(chat.title || "未命名 Bot 会话", 200);
+    const serverName = bot.server?.name || bot.server?.on || environment || "";
+    const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : "";
+    const rawId = environment ? `bot:chat:${environment}:${bot.name}:${chat.id}` : `bot:chat:${bot.name}:${chat.id}`;
+    const id = clipText(rawId, 512);
     const baseView = {
-      id: `bot:chat:${bot.name}:${chat.id}`,
+      id,
       kind: "bot",
       source: "bot_chat",
       state: "working",
       unread: false,
       title,
-      subtitle: `Bot 会话 · ${bot.name}`,
+      subtitle: `${remotePrefix}Bot 会话 · ${bot.name}`,
       agent: bot.agent || void 0,
       startedAt: chat.lastActivityAt ?? now,
       updatedAt: chat.lastActivityAt ?? now,
       elapsedMs: 0,
-      target: { type: "bot_chat", bot: bot.name, chatId: chat.id },
-      botName: bot.name
+      target: {
+        type: "bot_chat",
+        bot: bot.name,
+        chatId: chat.id,
+        ...environment ? { environment } : {}
+      },
+      botName: bot.name,
+      ...environment ? { hostLabel: clipText(serverName, 120) } : {}
     };
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot));
-    return { item: view, fingerprint: `working|${chat.lastActivityAt ?? 0}` };
+    return {
+      item: view,
+      fingerprint: `working|${chat.lastActivityAt ?? 0}`,
+      remote: Boolean(environment),
+      scope: environment ? `remote:${environment}` : `local:${bot.name}`
+    };
   }
   avatarFor(bot) {
+    if (bot.remote) return void 0;
     if (!this.avatarSnapshot) return void 0;
     return this.avatarSnapshot.byId.get(bot.id) ?? this.avatarSnapshot.byName.get(bot.name);
   }
@@ -2978,15 +4276,37 @@ var BotTracker = class {
   getCounts() {
     return countItems(this.entries.map(({ item }) => item));
   }
+  sortEntries(entries) {
+    return entries.sort((a, b) => {
+      const rank = itemSortRank(a.item) - itemSortRank(b.item);
+      if (rank !== 0) return rank;
+      return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
+    });
+  }
+  combinedError() {
+    const parts = [];
+    if (this.localError) parts.push(this.localError);
+    if (this.remoteError) parts.push(this.remoteError);
+    for (const [selector, name] of this.remoteServerNames) {
+      const record = this.remoteBackoff.get(selector);
+      if (record && record.consecutiveFailures > 0 && record.lastError) {
+        parts.push(`${name}: ${record.lastError}`);
+      }
+    }
+    const unique = [...new Set(parts)];
+    return unique.length > 0 ? clipText(unique.join("；"), 300) : null;
+  }
   getStatus() {
+    const error = this.combinedError();
     return {
       enabled: this.enabled,
-      ok: this.lastError === null,
+      ok: error === null,
       bots: this.lastBotCount,
+      remoteBots: this.lastRemoteBotCount,
       needsYou: this.entries.filter(({ item }) => item.state === "blocked" || item.state === "waiting").length,
       items: this.entries.length,
       lastPolledAt: this.lastPolledAt,
-      lastError: this.lastError,
+      lastError: error,
       pollIntervalMs: this.currentDelay.delayMs,
       throttled: this.currentDelay.throttled
     };
@@ -2998,12 +4318,51 @@ var BotTracker = class {
     }
   }
 };
-function entriesSignature(entries) {
+function entriesSignature2(entries) {
   return entries.map(
-    ({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ""}|${item.updatedAt}|${item.target?.type ?? ""}|${item.target && "chatId" in item.target ? item.target.chatId : ""}|${item.avatarKey ?? ""}|${item.avatarBg ?? ""}|${item.avatarEmoji ?? ""}`
+    ({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ""}|${item.updatedAt}|${item.target?.type ?? ""}|${item.target && "chatId" in item.target ? item.target.chatId : ""}|${item.target && "environment" in item.target ? item.target.environment ?? "" : ""}|${item.hostLabel ?? ""}|${item.avatarKey ?? ""}|${item.avatarBg ?? ""}|${item.avatarEmoji ?? ""}`
   ).join("\n");
 }
-function describeError2(error) {
+function createConcurrencyGate(limit) {
+  const max = Math.max(1, Math.trunc(limit));
+  let active = 0;
+  const queue = [];
+  return () => new Promise((resolve2) => {
+    const start = () => {
+      active += 1;
+      let released = false;
+      resolve2(() => {
+        if (released) return;
+        released = true;
+        active -= 1;
+        const next = queue.shift();
+        if (next) next();
+      });
+    };
+    if (active < max) start();
+    else queue.push(start);
+  });
+}
+async function runTaskPool(tasks, concurrency, gate) {
+  const results = new Array(tasks.length);
+  const limit = Math.max(1, Math.min(Math.trunc(concurrency), tasks.length || 1));
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, tasks.length) }, async () => {
+    for (; ; ) {
+      const index = next++;
+      if (index >= tasks.length) return;
+      const release = await gate();
+      try {
+        results[index] = await tasks[index]();
+      } finally {
+        release();
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+function describeError3(error) {
   if (error instanceof OrcaCliError) return clipText(`${error.code}: ${error.message}`, 300);
   if (error && typeof error === "object") {
     const value = error;
@@ -3629,7 +4988,7 @@ function defaultSpawn(command, args, options) {
 function clipTail(text, max = 4e3) {
   return text.length > max ? text.slice(text.length - max) : text;
 }
-function describeError3(error) {
+function describeError4(error) {
   if (error instanceof Error) return error.message;
   if (error && typeof error === "object") {
     const message = error.message;
@@ -3871,7 +5230,7 @@ var HelperManager = class {
       actual = this.hashBytes(await readFile2(cachePath));
     } catch (error) {
       actual = "";
-      this.log(`读取缓存 Helper 失败：${describeError3(error)}`);
+      this.log(`读取缓存 Helper 失败：${describeError4(error)}`);
     }
     if (actual !== this.manifestDigest) {
       await unlink(cachePath).catch(() => {
@@ -3997,7 +5356,7 @@ var HelperManager = class {
       await mkdir(dir, { recursive: true });
     } catch (error) {
       this.setError(
-        makeErrorInfo("cache_write_failed", "无法创建 Helper 缓存目录", `创建缓存目录失败：${describeError3(error)}`, {
+        makeErrorInfo("cache_write_failed", "无法创建 Helper 缓存目录", `创建缓存目录失败：${describeError4(error)}`, {
           at: this.now(),
           detail: dir
         })
@@ -4012,7 +5371,7 @@ var HelperManager = class {
         tempCreated = true;
       } catch (error) {
         this.setError(
-          makeErrorInfo("cache_write_failed", "无法写入临时文件", `保存下载文件失败：${describeError3(error)}`, {
+          makeErrorInfo("cache_write_failed", "无法写入临时文件", `保存下载文件失败：${describeError4(error)}`, {
             at: this.now(),
             detail: dir
           })
@@ -4048,7 +5407,7 @@ actual   ${actual}` }
         });
         tempCreated = false;
         this.setError(
-          makeErrorInfo("cache_write_failed", "无法保存 Helper", `移动校验后的文件失败：${describeError3(error)}`, {
+          makeErrorInfo("cache_write_failed", "无法保存 Helper", `移动校验后的文件失败：${describeError4(error)}`, {
             at: this.now(),
             detail: cachePath
           })
@@ -4060,7 +5419,7 @@ actual   ${actual}` }
         try {
           await chmod(cachePath, 493);
         } catch (error) {
-          this.log(`chmod Helper 失败（继续）：${describeError3(error)}`);
+          this.log(`chmod Helper 失败（继续）：${describeError4(error)}`);
         }
       }
       this.binaryPath = cachePath;
@@ -4087,7 +5446,7 @@ actual   ${actual}` }
             makeErrorInfo(
               "download_failed",
               isAbort ? "下载 Helper 超时" : "下载 Helper 失败",
-              isAbort ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1e3)} 秒仍未完成，请检查网络后重试。` : `下载 Helper 时出错：${describeError3(error)}`,
+              isAbort ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1e3)} 秒仍未完成，请检查网络后重试。` : `下载 Helper 时出错：${describeError4(error)}`,
               { at: this.now(), detail: url }
             )
           );
@@ -4303,7 +5662,7 @@ actual   ${actual}` }
         actual = this.hashBytes(await readFile2(binaryPath));
       } catch (error) {
         actual = "";
-        this.log(`启动前读取缓存 Helper 失败：${describeError3(error)}`);
+        this.log(`启动前读取缓存 Helper 失败：${describeError4(error)}`);
       }
       if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
         await unlink(binaryPath).catch(() => {
@@ -4341,7 +5700,7 @@ actual   ${actual}` }
     } catch (error) {
       const failure = classifyLaunchFailure({
         platform: this.platform ?? this.nodePlatform,
-        spawnError: { code: errorCodeOf(error), message: describeError3(error) },
+        spawnError: { code: errorCodeOf(error), message: describeError4(error) },
         binaryPath,
         reason: this.source === "custom" ? "custom_path" : void 0,
         detail: this.source === "custom" ? "custom_path" : void 0
@@ -4572,7 +5931,7 @@ actual   ${actual}` }
   }
   onChildError(proc, error) {
     if (proc.exited || this.active !== proc) return;
-    this.log(`Helper 进程错误：${describeError3(error)}`);
+    this.log(`Helper 进程错误：${describeError4(error)}`);
     const code = errorCodeOf(error);
     const failure = classifyLaunchFailure({
       platform: this.platform ?? this.nodePlatform,
@@ -4770,7 +6129,7 @@ actual   ${actual}` }
     try {
       line = encodeWorkerMessage(message);
     } catch (error) {
-      this.log(`无法编码发往 Helper 的消息：${describeError3(error)}`);
+      this.log(`无法编码发往 Helper 的消息：${describeError4(error)}`);
       return false;
     }
     if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
@@ -4781,7 +6140,7 @@ actual   ${actual}` }
       proc.child.stdin?.write(line);
       return true;
     } catch (error) {
-      this.log(`向 Helper 写入失败：${describeError3(error)}`);
+      this.log(`向 Helper 写入失败：${describeError4(error)}`);
       return false;
     }
   }
@@ -4808,9 +6167,13 @@ function configsEqual(a, b) {
 }
 
 // src/jump.ts
+function hasValidEnvironment(value) {
+  return value === void 0 || isValidEnvironmentSelector(value);
+}
 function isJumpTarget2(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value;
+  if (!hasValidEnvironment(record.environment)) return false;
   if (record.type === "terminal") {
     return typeof record.terminalId === "string" && record.terminalId.trim() !== "";
   }
@@ -4892,7 +6255,11 @@ async function executeJump(deps, target) {
   });
   if (target.type === "bot_chat") {
     try {
-      await deps.openBotChat(target.chatId, target.bot);
+      if (target.environment) {
+        await deps.openBotChat(target.chatId, target.bot, target.environment);
+      } else {
+        await deps.openBotChat(target.chatId, target.bot);
+      }
       steps.push({ step: "open-bot-chat", ok: true });
       return { ok: true, target, steps };
     } catch (error) {
@@ -4901,9 +6268,22 @@ async function executeJump(deps, target) {
       steps.push({ step: "open-bot-chat", ok: false, detail: message });
       return fail({
         code: `bot_chat_failed:${code}`,
-        message: `无法打开 Bot 对话：${message}`
+        message: target.environment ? `无法打开远程 Bot 对话：${message}` : `无法打开 Bot 对话：${message}`
       });
     }
+  }
+  if (target.environment) {
+    const server = target.environment;
+    steps.push({
+      step: "remote-focus",
+      ok: false,
+      detail: `远程服务器「${server}」的终端不支持从本机直接聚焦`
+    });
+    safeLog(deps, `远程目标无法直接聚焦：server=${server} type=${target.type}`);
+    return fail({
+      code: "remote_focus_unavailable",
+      message: `无法直接聚焦远程终端：请在 Orca 中切换到远程服务器「${server}」，再手动打开对应工作区或会话。`
+    });
   }
   if (target.type === "workspace") {
     return jumpWorkspace(deps, target, target.workspaceId, steps, fail);
@@ -5000,6 +6380,7 @@ var SETTING_KEYS = [
   "visibility",
   "dockEdge",
   "enableBotMonitor",
+  "enableRemoteMonitor",
   "enableNotifications",
   "helperBinaryPath",
   "islandScale"
@@ -5008,6 +6389,7 @@ var DEFAULT_SETTINGS = {
   visibility: "when-minimized",
   dockEdge: "right",
   enableBotMonitor: true,
+  enableRemoteMonitor: true,
   enableNotifications: true,
   helperBinaryPath: "",
   islandScale: DEFAULT_ISLAND_SCALE
@@ -5035,6 +6417,7 @@ function parseSettings(raw) {
     visibility: isVisibilityMode2(record.visibility) ? record.visibility : DEFAULT_SETTINGS.visibility,
     dockEdge: isDockEdge2(record.dockEdge) ? record.dockEdge : DEFAULT_SETTINGS.dockEdge,
     enableBotMonitor: typeof record.enableBotMonitor === "boolean" ? record.enableBotMonitor : DEFAULT_SETTINGS.enableBotMonitor,
+    enableRemoteMonitor: typeof record.enableRemoteMonitor === "boolean" ? record.enableRemoteMonitor : DEFAULT_SETTINGS.enableRemoteMonitor,
     enableNotifications: typeof record.enableNotifications === "boolean" ? record.enableNotifications : DEFAULT_SETTINGS.enableNotifications,
     helperBinaryPath: normalizeHelperPath(record.helperBinaryPath),
     islandScale: isIslandScale(record.islandScale) ? roundIslandScale(record.islandScale) : DEFAULT_SETTINGS.islandScale
@@ -5069,11 +6452,13 @@ function validateSettingsPatch(input) {
         count++;
         break;
       case "enableBotMonitor":
+      case "enableRemoteMonitor":
       case "enableNotifications":
         if (typeof value !== "boolean") {
           return { ok: false, error: `${key} 必须是布尔值。` };
         }
         if (key === "enableBotMonitor") patch.enableBotMonitor = value;
+        else if (key === "enableRemoteMonitor") patch.enableRemoteMonitor = value;
         else patch.enableNotifications = value;
         count++;
         break;
@@ -5105,6 +6490,7 @@ function applySettingsPatch(current, patch) {
     visibility: patch.visibility ?? current.visibility,
     dockEdge: patch.dockEdge ?? current.dockEdge,
     enableBotMonitor: patch.enableBotMonitor ?? current.enableBotMonitor,
+    enableRemoteMonitor: patch.enableRemoteMonitor ?? current.enableRemoteMonitor,
     enableNotifications: patch.enableNotifications ?? current.enableNotifications,
     helperBinaryPath: patch.helperBinaryPath !== void 0 ? normalizeHelperPath(patch.helperBinaryPath) : current.helperBinaryPath,
     islandScale: patch.islandScale !== void 0 && isIslandScale(patch.islandScale) ? roundIslandScale(patch.islandScale) : current.islandScale
@@ -5168,6 +6554,14 @@ function panelStateSignature(state) {
   const avatars = state.avatars ? Object.keys(state.avatars).sort().map((key) => [key, state.avatars?.[key] ?? ""]) : [];
   const botMonitor = { ...state.botMonitor };
   delete botMonitor.lastPolledAt;
+  const remoteMonitor = state.remoteMonitor ? {
+    ...state.remoteMonitor,
+    lastPolledAt: void 0,
+    serverList: (Array.isArray(state.remoteMonitor.serverList) ? state.remoteMonitor.serverList : []).map((server) => ({
+      ...server,
+      lastOkAt: void 0
+    }))
+  } : void 0;
   return JSON.stringify({
     settings: state.settings,
     islandVisible: state.islandVisible,
@@ -5175,6 +6569,7 @@ function panelStateSignature(state) {
     items,
     helper: state.helper,
     botMonitor,
+    remoteMonitor,
     degraded: state.degraded,
     degradedReason: state.degradedReason,
     protocolVersion: state.protocolVersion,
@@ -5321,7 +6716,7 @@ function dedupeBotItems(agentItems, botItems) {
     return true;
   });
 }
-function describeError4(error) {
+function describeError5(error) {
   if (error instanceof Error) return error.message;
   if (error && typeof error === "object") {
     const record = error;
@@ -5373,6 +6768,7 @@ function toSnapshotItem(item) {
   if (item.question !== void 0) out.question = clipText(item.question, 3990);
   if (item.botName !== void 0) out.botName = clipText(item.botName, 250);
   if (item.itemNumber !== void 0) out.itemNumber = item.itemNumber;
+  if (item.hostLabel !== void 0) out.hostLabel = clipText(item.hostLabel, 200);
   if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey;
   if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg;
   if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji;
@@ -5382,20 +6778,26 @@ function toSnapshotItem(item) {
 }
 function sanitizeJumpTarget(target) {
   if (!target) return void 0;
+  const environment = typeof target.environment === "string" && isValidEnvironmentSelector(target.environment) ? target.environment : void 0;
   if (target.type === "terminal") {
     const terminalId = clipText(target.terminalId ?? "", 512);
     if (!terminalId) return void 0;
     const workspaceId = target.workspaceId ? clipText(target.workspaceId, 512) : void 0;
-    return workspaceId ? { type: "terminal", terminalId, workspaceId } : { type: "terminal", terminalId };
+    return {
+      type: "terminal",
+      terminalId,
+      ...workspaceId ? { workspaceId } : {},
+      ...environment ? { environment } : {}
+    };
   }
   if (target.type === "workspace") {
     const workspaceId = clipText(target.workspaceId ?? "", 512);
-    return workspaceId ? { type: "workspace", workspaceId } : void 0;
+    return workspaceId ? { type: "workspace", workspaceId, ...environment ? { environment } : {} } : void 0;
   }
   if (target.type === "bot_chat") {
     const bot = clipText(target.bot ?? "", 256);
     const chatId = clipText(target.chatId ?? "", 512);
-    return bot && chatId ? { type: "bot_chat", bot, chatId } : void 0;
+    return bot && chatId ? { type: "bot_chat", bot, chatId, ...environment ? { environment } : {} } : void 0;
   }
   return void 0;
 }
@@ -5406,6 +6808,7 @@ var AgentIslandRuntime = class {
   host;
   tracker;
   botTracker;
+  remoteTracker;
   helper;
   cli;
   disposables = [];
@@ -5413,6 +6816,8 @@ var AgentIslandRuntime = class {
   initialAvatarSnapshot = null;
   suppressDockEdgeClear = null;
   lastPanelStateSignature = null;
+  batchingAdaptive = false;
+  adaptiveChanged = false;
   settings = { ...DEFAULT_SETTINGS };
   customPosition = null;
   islandVisible = true;
@@ -5484,7 +6889,7 @@ var AgentIslandRuntime = class {
       avatars: this.botAvatars,
       now: this.now,
       log,
-      onChange: (reason) => this.pushState(`bot:${reason}`),
+      onChange: (reason) => this.onTrackerChange("bot", reason),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
       enabled: true,
       ...overrides.botPollIntervalMs !== void 0 ? { baseIntervalMs: overrides.botPollIntervalMs } : {},
@@ -5492,6 +6897,41 @@ var AgentIslandRuntime = class {
       ...overrides.botActiveChatWindowMs !== void 0 ? { activeChatWindowMs: overrides.botActiveChatWindowMs } : {},
       adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
       ...overrides.botTrackerOptions ?? {}
+    });
+    const remoteCli = {
+      listEnvironments: async () => {
+        const cli = this.getCli();
+        return typeof cli.listEnvironments === "function" ? cli.listEnvironments() : [];
+      },
+      listWorktreePs: async (environment) => {
+        const cli = this.getCli();
+        return typeof cli.listWorktreePs === "function" ? cli.listWorktreePs(environment) : [];
+      }
+    };
+    this.remoteTracker = new RemoteTracker({
+      cli: remoteCli,
+      now: this.now,
+      log,
+      onChange: (reason) => this.onTrackerChange("remote", reason),
+      onUnreadDone: (items) => this.notifyRemoteDone(items),
+      enabled: true,
+      discoverBotServers: async () => {
+        const known = this.botTracker.getRemoteServers();
+        if (known.length > 0) return known;
+        if (!this.settings.enableBotMonitor) return [];
+        if (this.botTracker.getStatus().lastPolledAt !== null) return [];
+        try {
+          const bots = await this.getCli().listBots();
+          return bots.flatMap((bot) => bot.remote && bot.server ? [bot.server] : []);
+        } catch {
+          return [];
+        }
+      },
+      getRemoteBotCount: () => this.botTracker.getStatus().remoteBots ?? 0,
+      ...overrides.remotePollIntervalMs !== void 0 ? { baseIntervalMs: overrides.remotePollIntervalMs } : {},
+      ...overrides.remoteThrottledIntervalMs !== void 0 ? { throttledIntervalMs: overrides.remoteThrottledIntervalMs } : {},
+      adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
+      ...overrides.remoteTrackerOptions ?? {}
     });
   }
   // -------------------------------------------------------------------------
@@ -5514,23 +6954,24 @@ var AgentIslandRuntime = class {
     try {
       await this.helper.detect();
     } catch (error) {
-      this.log(`Helper 检测失败：${describeError4(error)}`);
+      this.log(`Helper 检测失败：${describeError5(error)}`);
     }
     if (!this.overrides.skipSnapshot) {
       try {
         await this.tracker.init();
       } catch (error) {
-        this.log(`初始快照失败：${describeError4(error)}`);
+        this.log(`初始快照失败：${describeError5(error)}`);
       }
     }
     this.applySettingsSideEffects(this.settings, this.settings, true);
     this.pushState("activate");
     this.botTracker.start();
+    this.remoteTracker.start();
     if (this.helperEnabled && this.islandVisible) {
       try {
         await this.tryStartIfAvailable();
       } catch (error) {
-        this.log(`自动启动 Helper 失败：${describeError4(error)}`);
+        this.log(`自动启动 Helper 失败：${describeError5(error)}`);
       }
     }
     this.pushState("activated");
@@ -5539,6 +6980,7 @@ var AgentIslandRuntime = class {
     if (this.disposed) return;
     this.disposed = true;
     this.botTracker.stop();
+    this.remoteTracker.stop();
     for (const disposable of this.disposables.splice(0)) {
       try {
         disposable.dispose();
@@ -5548,7 +6990,7 @@ var AgentIslandRuntime = class {
     try {
       await this.helper.dispose();
     } catch (error) {
-      this.log(`停止 Helper 失败：${describeError4(error)}`);
+      this.log(`停止 Helper 失败：${describeError5(error)}`);
     }
   }
   /** Test helper: resolves after pending microtasks of an action settle. */
@@ -5594,7 +7036,7 @@ var AgentIslandRuntime = class {
         const result = await this.host.call("settings.get");
         raw = isRecord4(result) ? result.settings : null;
       } catch (error) {
-        this.log(`读取设置失败：${describeError4(error)}`);
+        this.log(`读取设置失败：${describeError5(error)}`);
       }
     }
     this.settings = parseSettings(raw ?? this.settings);
@@ -5605,46 +7047,46 @@ var AgentIslandRuntime = class {
       const visible = await this.orca.storage.get(VISIBLE_STORAGE_KEY);
       if (typeof visible === "boolean") this.islandVisible = visible;
     } catch (error) {
-      this.log(`读取 islandVisible 失败：${describeError4(error)}`);
+      this.log(`读取 islandVisible 失败：${describeError5(error)}`);
     }
     try {
       const enabled = await this.orca.storage.get(HELPER_ENABLED_STORAGE_KEY);
       if (typeof enabled === "boolean") this.helperEnabled = enabled;
     } catch (error) {
-      this.log(`读取 helperEnabled 失败：${describeError4(error)}`);
+      this.log(`读取 helperEnabled 失败：${describeError5(error)}`);
     }
     try {
       const theme = await this.orca.storage.get(THEME_STORAGE_KEY);
       if (theme === "light" || theme === "dark") this.theme = theme;
     } catch (error) {
-      this.log(`读取 islandTheme 失败：${describeError4(error)}`);
+      this.log(`读取 islandTheme 失败：${describeError5(error)}`);
     }
     try {
       const position = await this.orca.storage.get(POSITION_STORAGE_KEY);
       this.customPosition = sanitizeStoredPosition(position);
     } catch (error) {
-      this.log(`读取 islandPosition 失败：${describeError4(error)}`);
+      this.log(`读取 islandPosition 失败：${describeError5(error)}`);
     }
   }
   async persistPosition(position) {
     try {
       await this.orca.storage.set(POSITION_STORAGE_KEY, position);
     } catch (error) {
-      this.log(`写入 ${POSITION_STORAGE_KEY} 失败：${describeError4(error)}`);
+      this.log(`写入 ${POSITION_STORAGE_KEY} 失败：${describeError5(error)}`);
     }
   }
   async persistTheme(mode) {
     try {
       await this.orca.storage.set(THEME_STORAGE_KEY, mode);
     } catch (error) {
-      this.log(`写入 ${THEME_STORAGE_KEY} 失败：${describeError4(error)}`);
+      this.log(`写入 ${THEME_STORAGE_KEY} 失败：${describeError5(error)}`);
     }
   }
   async persistFlag(key, value) {
     try {
       await this.orca.storage.set(key, value);
     } catch (error) {
-      this.log(`写入 ${key} 失败：${describeError4(error)}`);
+      this.log(`写入 ${key} 失败：${describeError5(error)}`);
     }
   }
   async writeSetting(key, value) {
@@ -5652,7 +7094,7 @@ var AgentIslandRuntime = class {
     try {
       await this.host.call("settings.set", { key, value });
     } catch (error) {
-      this.log(`写入设置 ${key} 失败：${describeError4(error)}`);
+      this.log(`写入设置 ${key} 失败：${describeError5(error)}`);
     }
   }
   registerThemeAndSettingsListeners() {
@@ -5662,15 +7104,17 @@ var AgentIslandRuntime = class {
           const previous = this.settings;
           await this.loadSettings();
           this.applySettingsSideEffects(previous, this.settings, false);
-        })().catch((error) => this.log(`设置变更处理失败：${describeError4(error)}`));
+        })().catch((error) => this.log(`设置变更处理失败：${describeError5(error)}`));
       });
       this.disposables.push(disposable);
     } catch (error) {
-      this.log(`订阅设置变更失败：${describeError4(error)}`);
+      this.log(`订阅设置变更失败：${describeError5(error)}`);
     }
   }
   applySettingsSideEffects(previous, next, initial) {
     this.botTracker.setEnabled(next.enableBotMonitor);
+    this.botTracker.setRemoteMonitorEnabled(next.enableRemoteMonitor);
+    this.remoteTracker.setEnabled(next.enableRemoteMonitor);
     this.helper.setCustomPath(next.helperBinaryPath);
     this.updateBotAdaptive();
     if (!initial && previous.dockEdge !== next.dockEdge) {
@@ -5686,7 +7130,7 @@ var AgentIslandRuntime = class {
     }
     if (!initial && previous.helperBinaryPath !== next.helperBinaryPath) {
       void this.handleCustomPathChanged().catch(
-        (error) => this.log(`应用 Helper 路径失败：${describeError4(error)}`)
+        (error) => this.log(`应用 Helper 路径失败：${describeError5(error)}`)
       );
     }
     if (!initial) this.pushState("settings");
@@ -5714,33 +7158,48 @@ var AgentIslandRuntime = class {
   onHelperMessage(message) {
     switch (message.type) {
       case "focus_terminal": {
-        if (message.itemId) this.tracker.markRead(message.itemId);
-        const entry = message.itemId ? this.tracker.getEntry(message.itemId) : void 0;
+        if (message.itemId) this.markItemRead(message.itemId);
+        const entry = message.itemId ? this.findAnyEntry(message.itemId) : void 0;
+        const environment = entry?.target && (entry.target.type === "terminal" || entry.target.type === "workspace") && entry.target.environment ? entry.target.environment : void 0;
         const target = {
           type: "terminal",
           terminalId: message.terminalId,
-          ...message.workspaceId ? { workspaceId: message.workspaceId } : entry?.target?.type === "terminal" && entry.target.workspaceId ? { workspaceId: entry.target.workspaceId } : {}
+          ...message.workspaceId ? { workspaceId: message.workspaceId } : entry?.target?.type === "terminal" && entry.target.workspaceId ? { workspaceId: entry.target.workspaceId } : {},
+          ...environment ? { environment } : {}
         };
-        void this.runJump(target).catch((error) => this.log(`focus_terminal 失败：${describeError4(error)}`));
+        void this.runJump(target).catch((error) => this.log(`focus_terminal 失败：${describeError5(error)}`));
         break;
       }
       case "focus_workspace": {
-        if (message.itemId) this.tracker.markRead(message.itemId);
-        void this.runJump({ type: "workspace", workspaceId: message.workspaceId }).catch(
-          (error) => this.log(`focus_workspace 失败：${describeError4(error)}`)
-        );
+        if (message.itemId) this.markItemRead(message.itemId);
+        const entry = message.itemId ? this.findAnyEntry(message.itemId) : void 0;
+        const environment = entry?.target && entry.target.type === "workspace" ? entry.target.environment : void 0;
+        void this.runJump({
+          type: "workspace",
+          workspaceId: message.workspaceId,
+          ...environment ? { environment } : {}
+        }).catch((error) => this.log(`focus_workspace 失败：${describeError5(error)}`));
         break;
       }
       case "open_bot_chat": {
-        if (message.itemId) this.tracker.markRead(message.itemId);
-        void this.runJump({ type: "bot_chat", bot: message.bot, chatId: message.chatId }).catch(
-          (error) => this.log(`open_bot_chat 失败：${describeError4(error)}`)
-        );
+        if (message.itemId) this.markItemRead(message.itemId);
+        const entry = message.itemId ? this.findAnyEntry(message.itemId) : void 0;
+        const environment = entry?.target && entry.target.type === "bot_chat" ? entry.target.environment : void 0;
+        void this.runJump({
+          type: "bot_chat",
+          bot: message.bot,
+          chatId: message.chatId,
+          ...environment ? { environment } : {}
+        }).catch((error) => this.log(`open_bot_chat 失败：${describeError5(error)}`));
         break;
       }
       case "dismiss_done": {
-        if (message.all === true) this.tracker.markAllRead();
-        else if (message.itemId) this.tracker.markRead(message.itemId);
+        if (message.all === true) {
+          this.tracker.markAllRead();
+          this.remoteTracker.markAllRead();
+        } else if (message.itemId) {
+          this.markItemRead(message.itemId);
+        }
         break;
       }
       case "dock_moved": {
@@ -5781,12 +7240,31 @@ var AgentIslandRuntime = class {
       }
     }
   }
+  onTrackerChange(scope, reason) {
+    if (this.batchingAdaptive && reason === "adaptive") {
+      this.adaptiveChanged = true;
+      return;
+    }
+    this.pushState(`${scope}:${reason}`);
+  }
   updateBotAdaptive() {
-    this.botTracker.setAdaptiveState({
+    const adaptive = {
       islandVisible: this.computeIslandShown(),
       orcaVisible: this.orcaVisible,
       orcaFocused: this.orcaFocused
-    });
+    };
+    this.batchingAdaptive = true;
+    this.adaptiveChanged = false;
+    try {
+      this.botTracker.setAdaptiveState(adaptive);
+      this.remoteTracker.setAdaptiveState(adaptive);
+    } finally {
+      this.batchingAdaptive = false;
+    }
+    if (this.adaptiveChanged) {
+      this.adaptiveChanged = false;
+      this.pushState("adaptive");
+    }
   }
   /** Whether the floating island is actually on screen right now. */
   computeIslandShown() {
@@ -5828,25 +7306,25 @@ var AgentIslandRuntime = class {
         const disposable = this.orca.events.on(event, handler);
         this.disposables.push(disposable);
       } catch (error) {
-        this.log(`订阅事件 ${event} 失败：${describeError4(error)}`);
+        this.log(`订阅事件 ${event} 失败：${describeError5(error)}`);
       }
     };
     on("agent.status.changed", (payload) => this.onAgentStatusChanged(payload));
     on("workspace.created", (payload) => {
-      void this.tracker.handleWorkspaceCreated(payload).catch((error) => this.log(`workspace.created 处理失败：${describeError4(error)}`));
+      void this.tracker.handleWorkspaceCreated(payload).catch((error) => this.log(`workspace.created 处理失败：${describeError5(error)}`));
     });
     on("workspace.removed", (payload) => {
       try {
         this.tracker.handleWorkspaceRemoved(payload);
       } catch (error) {
-        this.log(`workspace.removed 处理失败：${describeError4(error)}`);
+        this.log(`workspace.removed 处理失败：${describeError5(error)}`);
       }
     });
     on("workspace.changed", (payload) => {
       try {
         this.tracker.handleWorkspaceChanged(payload);
       } catch (error) {
-        this.log(`workspace.changed 处理失败：${describeError4(error)}`);
+        this.log(`workspace.changed 处理失败：${describeError5(error)}`);
       }
     });
   }
@@ -5855,7 +7333,7 @@ var AgentIslandRuntime = class {
     try {
       transition = this.tracker.handleAgentEvent(payload);
     } catch (error) {
-      this.log(`agent.status.changed 处理失败：${describeError4(error)}`);
+      this.log(`agent.status.changed 处理失败：${describeError5(error)}`);
       return;
     }
     if (!this.settings.enableNotifications) return;
@@ -5896,6 +7374,27 @@ var AgentIslandRuntime = class {
       );
     }
   }
+  notifyRemoteDone(items) {
+    if (!this.settings.enableNotifications) return;
+    for (const item of items) {
+      if (item.state !== "done" && item.state !== "failed") continue;
+      const server = item.hostLabel ? `（${item.hostLabel}）` : "";
+      const title = clipText(item.title || item.workspaceName || "远程 Agent", 60);
+      if (item.state === "failed") {
+        this.notify(
+          `remote-terminal:${item.id}`,
+          `远程 Agent 失败${server}：${title}`,
+          clipText(item.subtitle || "远程任务未完成，点击 Agent Island 查看详情。", 180)
+        );
+      } else {
+        this.notify(
+          `remote-terminal:${item.id}`,
+          `远程 Agent 完工${server}：${title}`,
+          clipText(item.subtitle || "远程任务已完成，点击 Agent Island 查看详情。", 180)
+        );
+      }
+    }
+  }
   notify(key, title, body) {
     if (!this.settings.enableNotifications) return;
     if (!this.host.has("notifications.show")) return;
@@ -5904,7 +7403,7 @@ var AgentIslandRuntime = class {
     if (now - last < NOTIFY_COOLDOWN_MS) return;
     if (this.lastNotifyAt.size > 128) this.lastNotifyAt.clear();
     this.lastNotifyAt.set(key, now);
-    void this.host.call("notifications.show", { title: clipText(title, 120), body: clipText(body, 300) }).catch((error) => this.log(`notifications.show 失败：${describeError4(error)}`));
+    void this.host.call("notifications.show", { title: clipText(title, 120), body: clipText(body, 300) }).catch((error) => this.log(`notifications.show 失败：${describeError5(error)}`));
   }
   // -------------------------------------------------------------------------
   // State & push
@@ -5939,7 +7438,8 @@ var AgentIslandRuntime = class {
     const avatarSnapshot = this.currentAvatarSnapshot();
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
     const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback);
-    const items = sortItems(dedupeBotItems(agentItems, botItems));
+    const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback);
+    const items = sortItems([...dedupeBotItems(agentItems, botItems), ...remoteItems]);
     const counts = countItems(items);
     const referencedAvatarKeys = new Set(
       items.map((item) => item.avatarKey).filter((key) => typeof key === "string" && key.length > 0)
@@ -5952,6 +7452,7 @@ var AgentIslandRuntime = class {
     }
     const helper = this.helper.getStatus();
     const botMonitor = this.botTracker.getStatus();
+    const remoteMonitor = this.remoteTracker.getStatus();
     const degraded = !helper.running;
     let degradedReason = null;
     if (degraded) {
@@ -5965,6 +7466,7 @@ var AgentIslandRuntime = class {
       items,
       helper,
       botMonitor,
+      remoteMonitor,
       degraded,
       degradedReason,
       protocolVersion: PROTOCOL_VERSION,
@@ -6001,7 +7503,7 @@ var AgentIslandRuntime = class {
       this.helper.setSnapshot(snapshot);
       this.helper.setAvatars(state.avatars ?? {});
       void this.updateStatusBar(state).catch(
-        (error) => this.log(`statusBar.update 失败：${describeError4(error)}`)
+        (error) => this.log(`statusBar.update 失败：${describeError5(error)}`)
       );
       const panelSignature = panelStateSignature(state);
       if (panelSignature !== this.lastPanelStateSignature) {
@@ -6009,13 +7511,13 @@ var AgentIslandRuntime = class {
         try {
           this.orca.panels.post(PANEL_STATE_EVENT, state);
         } catch (error) {
-          this.log(`panels.post 失败：${describeError4(error)}`);
+          this.log(`panels.post 失败：${describeError5(error)}`);
         }
       }
       this.updateBotAdaptive();
       void reason;
     } catch (error) {
-      this.log(`状态推送失败：${describeError4(error)}`);
+      this.log(`状态推送失败：${describeError5(error)}`);
     }
   }
   async updateStatusBar(state) {
@@ -6061,7 +7563,7 @@ var AgentIslandRuntime = class {
             try {
               return await handlers[name](input);
             } catch (error) {
-              this.log(`请求 ${name} 失败：${describeError4(error)}`);
+              this.log(`请求 ${name} 失败：${describeError5(error)}`);
               if (name === "island.getState" || name === "island.refresh") {
                 return this.getState();
               }
@@ -6070,14 +7572,14 @@ var AgentIslandRuntime = class {
                   ok: false,
                   target: null,
                   steps: [],
-                  error: { code: "action_failed", message: `操作失败：${describeError4(error)}` },
+                  error: { code: "action_failed", message: `操作失败：${describeError5(error)}` },
                   state: this.getState()
                 };
                 return failure2;
               }
               const failure = {
                 ok: false,
-                error: `操作失败：${describeError4(error)}`,
+                error: `操作失败：${describeError5(error)}`,
                 state: this.getState()
               };
               return failure;
@@ -6093,7 +7595,7 @@ var AgentIslandRuntime = class {
         const disposable = this.orca.panels.handle(name, handler);
         this.disposables.push(disposable);
       } catch (error) {
-        this.log(`注册面板请求 ${name} 失败：${describeError4(error)}`);
+        this.log(`注册面板请求 ${name} 失败：${describeError5(error)}`);
       }
     }
   }
@@ -6101,13 +7603,20 @@ var AgentIslandRuntime = class {
     try {
       await this.tracker.refresh();
     } catch (error) {
-      this.log(`刷新 Agent 状态失败：${describeError4(error)}`);
+      this.log(`刷新 Agent 状态失败：${describeError5(error)}`);
     }
     if (this.settings.enableBotMonitor) {
       try {
         await this.botTracker.pollNow();
       } catch (error) {
-        this.log(`刷新 Bot 状态失败：${describeError4(error)}`);
+        this.log(`刷新 Bot 状态失败：${describeError5(error)}`);
+      }
+    }
+    if (this.settings.enableRemoteMonitor) {
+      try {
+        await this.remoteTracker.pollNow();
+      } catch (error) {
+        this.log(`刷新远程服务器状态失败：${describeError5(error)}`);
       }
     }
     const status = this.helper.getStatus();
@@ -6115,7 +7624,7 @@ var AgentIslandRuntime = class {
       try {
         await this.helper.detect();
       } catch (error) {
-        this.log(`重新检测 Helper 失败：${describeError4(error)}`);
+        this.log(`重新检测 Helper 失败：${describeError5(error)}`);
       }
     }
     this.pushState("refresh");
@@ -6146,9 +7655,15 @@ var AgentIslandRuntime = class {
         all = typed.all;
       }
     }
-    if (all) this.tracker.markAllRead();
-    else if (id) this.tracker.markRead(id);
-    else this.tracker.markAllRead();
+    if (all) {
+      this.tracker.markAllRead();
+      this.remoteTracker.markAllRead();
+    } else if (id) {
+      this.markItemRead(id);
+    } else {
+      this.tracker.markAllRead();
+      this.remoteTracker.markAllRead();
+    }
     this.pushState("dismiss");
     return { ok: true, state: this.getState() };
   }
@@ -6218,7 +7733,7 @@ var AgentIslandRuntime = class {
       try {
         await this.tryStartIfAvailable();
       } catch (error) {
-        this.log(`启动 Helper 失败：${describeError4(error)}`);
+        this.log(`启动 Helper 失败：${describeError5(error)}`);
       }
     }
     this.pushState("toggle-island");
@@ -6261,14 +7776,22 @@ var AgentIslandRuntime = class {
       focusWindow: () => this.getCli().focusMainWindow(),
       hasHost: (method) => this.host.has(method),
       callHost: (method, params) => this.host.call(method, params),
-      openBotChat: (chatId, bot) => this.getCli().openBotChat(chatId, bot),
+      openBotChat: (chatId, bot, environment) => this.getCli().openBotChat(chatId, bot, environment),
       log: (message) => this.log(message)
     };
   }
   /** Executes a jump target (item id from the panel, or target from helper). */
-  async jumpToItem(id) {
+  findAnyEntry(id) {
     const rawEntry = this.tracker.getEntry(id);
-    const entry = rawEntry ? this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot()) : this.botTracker.getEntries().find((item) => item.id === id);
+    if (rawEntry) return this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot());
+    return this.botTracker.getEntries().find((item) => item.id === id) ?? this.remoteTracker.getEntries().find((item) => item.id === id);
+  }
+  markItemRead(id) {
+    this.tracker.markRead(id);
+    this.remoteTracker.markRead(id);
+  }
+  async jumpToItem(id) {
+    const entry = this.findAnyEntry(id);
     if (!entry) {
       return {
         ok: false,
@@ -6278,7 +7801,7 @@ var AgentIslandRuntime = class {
         state: this.getState()
       };
     }
-    if (entry.unread) this.tracker.markRead(entry.id);
+    if (entry.unread) this.markItemRead(entry.id);
     const target = entry.target;
     if (!target) {
       return {
@@ -6301,7 +7824,7 @@ var AgentIslandRuntime = class {
         ok: false,
         target,
         steps: [],
-        error: { code: "action_failed", message: `跳转失败：${describeError4(error)}` }
+        error: { code: "action_failed", message: `跳转失败：${describeError5(error)}` }
       };
     }
     this.pushState("jump");
@@ -6318,8 +7841,8 @@ var AgentIslandRuntime = class {
             try {
               return await handler();
             } catch (error) {
-              this.log(`命令 ${id} 失败：${describeError4(error)}`);
-              return `操作失败：${describeError4(error)}`;
+              this.log(`命令 ${id} 失败：${describeError5(error)}`);
+              return `操作失败：${describeError5(error)}`;
             }
           };
           const promise = run();
@@ -6331,7 +7854,7 @@ var AgentIslandRuntime = class {
         });
         this.disposables.push(disposable);
       } catch (error) {
-        this.log(`注册命令 ${id} 失败：${describeError4(error)}`);
+        this.log(`注册命令 ${id} 失败：${describeError5(error)}`);
       }
     };
     register("agent-island.toggle", async () => {
@@ -6365,15 +7888,15 @@ var AgentIslandRuntime = class {
       );
       if (match) key = match.pluginKey;
     } catch (error) {
-      this.log(`查找插件 key 失败：${describeError4(error)}`);
+      this.log(`查找插件 key 失败：${describeError5(error)}`);
     }
     if (!key) return "未找到已加载的 Agent Island 插件 key，请点击右侧边栏的 Agent Island 图标打开控制台。";
     try {
       await cli.openPanel(key, PANEL_ID);
       return "已在右侧边栏打开 Agent Island 控制台。";
     } catch (error) {
-      this.log(`打开控制台失败：${describeError4(error)}`);
-      return `无法自动打开控制台（${describeError4(error)}）；请点击右侧边栏的 Agent Island 图标。`;
+      this.log(`打开控制台失败：${describeError5(error)}`);
+      return `无法自动打开控制台（${describeError5(error)}）；请点击右侧边栏的 Agent Island 图标。`;
     }
   }
 };
@@ -6395,7 +7918,7 @@ async function activate(orca) {
     runtimeOverrides = {};
   } catch (error) {
     try {
-      orca.log(`[agent-island] 激活失败：${describeError4(error)}`);
+      orca.log(`[agent-island] 激活失败：${describeError5(error)}`);
     } catch {
     }
   }

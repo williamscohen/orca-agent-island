@@ -1,6 +1,17 @@
 // Pure presentation helpers for the control panel (also covered by tests).
 
-import { DEFAULT_ISLAND_SCALE, type AgentState, type BotMonitorView, type DockEdge, type HelperPhase, type HelperPlatform, type IslandItemView, type VisibilityMode } from '../types'
+import {
+  DEFAULT_ISLAND_SCALE,
+  type AgentState,
+  type BotMonitorView,
+  type DockEdge,
+  type HelperPhase,
+  type HelperPlatform,
+  type IslandItemView,
+  type RemoteMonitorView,
+  type RemoteServerState,
+  type VisibilityMode
+} from '../types'
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -223,4 +234,54 @@ export function currentElapsed(
   if (item.state === 'done' || item.state === 'failed') return Math.max(0, item.elapsedMs)
   const drift = Number.isFinite(generatedAt) ? Math.max(0, now - generatedAt) : 0
   return Math.max(0, item.elapsedMs) + drift
+}
+
+export const REMOTE_SERVER_STATE_LABELS: Record<RemoteServerState, string> = {
+  online: '在线',
+  backoff: '退避中',
+  offline: '离线'
+}
+
+export function remoteServerStateLabel(state: RemoteServerState): string {
+  return REMOTE_SERVER_STATE_LABELS[state] ?? state
+}
+
+export function remoteServerStateTone(state: RemoteServerState): Tone {
+  switch (state) {
+    case 'online':
+      return 'success'
+    case 'backoff':
+      return 'warning'
+    case 'offline':
+    default:
+      return 'danger'
+  }
+}
+
+/** Remote server monitor hint text. Every dynamic field is HTML-escaped
+ *  because the panel injects it into innerHTML. */
+export function remoteHint(remote: RemoteMonitorView | undefined, now: number): string {
+  if (!remote) return '尚未发现已配对的 Remote Orca Server。'
+  if (!remote.enabled) return '已关闭：不会轮询远程 Orca Server 的工作区与远程 Bot。'
+  if (remote.servers === 0) {
+    return remote.lastError
+      ? `尚未发现已配对的 Remote Orca Server；发现异常：${escapeHtml(remote.lastError)}`
+      : '尚未发现已配对的 Remote Orca Server。'
+  }
+  const parts: string[] = []
+  parts.push(`在线 ${escapeHtml(remote.online)}/${escapeHtml(remote.servers)} 台服务器`)
+  parts.push(`远程 Agent ${escapeHtml(remote.agents)} · 远程 Bot ${escapeHtml(remote.bots)}`)
+  if (remote.throttled) {
+    const seconds = Math.max(1, Math.round(remote.pollIntervalMs / 1000))
+    parts.push(`悬浮岛隐藏且 Orca 在前台：已自适应降频至 ${escapeHtml(seconds)} 秒`)
+  }
+  if (remote.lastPolledAt !== null) {
+    parts.push(
+      `上次轮询 <span data-remote-relative-ts="${escapeHtml(remote.lastPolledAt)}">${escapeHtml(formatRelativeTime(remote.lastPolledAt, now))}</span>`
+    )
+  } else {
+    parts.push('尚未轮询')
+  }
+  if (remote.lastError) parts.push(`异常：${escapeHtml(remote.lastError)}`)
+  return parts.join(' · ')
 }

@@ -18,6 +18,7 @@ export const SETTING_KEYS = [
   'visibility',
   'dockEdge',
   'enableBotMonitor',
+  'enableRemoteMonitor',
   'enableNotifications',
   'helperBinaryPath',
   'islandScale'
@@ -29,6 +30,7 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   visibility: 'when-minimized',
   dockEdge: 'right',
   enableBotMonitor: true,
+  enableRemoteMonitor: true,
   enableNotifications: true,
   helperBinaryPath: '',
   islandScale: DEFAULT_ISLAND_SCALE
@@ -83,6 +85,10 @@ export function parseSettings(raw: unknown): IslandSettings {
       typeof record.enableBotMonitor === 'boolean'
         ? record.enableBotMonitor
         : DEFAULT_SETTINGS.enableBotMonitor,
+    enableRemoteMonitor:
+      typeof record.enableRemoteMonitor === 'boolean'
+        ? record.enableRemoteMonitor
+        : DEFAULT_SETTINGS.enableRemoteMonitor,
     enableNotifications:
       typeof record.enableNotifications === 'boolean'
         ? record.enableNotifications
@@ -129,11 +135,13 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
         count++
         break
       case 'enableBotMonitor':
+      case 'enableRemoteMonitor':
       case 'enableNotifications':
         if (typeof value !== 'boolean') {
           return { ok: false, error: `${key} 必须是布尔值。` }
         }
         if (key === 'enableBotMonitor') patch.enableBotMonitor = value
+        else if (key === 'enableRemoteMonitor') patch.enableRemoteMonitor = value
         else patch.enableNotifications = value
         count++
         break
@@ -169,6 +177,7 @@ export function applySettingsPatch(
     visibility: patch.visibility ?? current.visibility,
     dockEdge: patch.dockEdge ?? current.dockEdge,
     enableBotMonitor: patch.enableBotMonitor ?? current.enableBotMonitor,
+    enableRemoteMonitor: patch.enableRemoteMonitor ?? current.enableRemoteMonitor,
     enableNotifications: patch.enableNotifications ?? current.enableNotifications,
     helperBinaryPath:
       patch.helperBinaryPath !== undefined
@@ -186,6 +195,7 @@ export function settingsEqual(a: IslandSettings, b: IslandSettings): boolean {
     a.visibility === b.visibility &&
     a.dockEdge === b.dockEdge &&
     a.enableBotMonitor === b.enableBotMonitor &&
+    a.enableRemoteMonitor === b.enableRemoteMonitor &&
     a.enableNotifications === b.enableNotifications &&
     a.helperBinaryPath === b.helperBinaryPath &&
     a.islandScale === b.islandScale

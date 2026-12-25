@@ -22,11 +22,15 @@ import {
   botHint,
   escapeHtml,
   formatElapsed,
+  formatRelativeTime,
   formatTokens,
   isUnreadFinished,
   phaseLabel,
   phaseTone,
   platformLabel,
+  remoteHint,
+  remoteServerStateLabel,
+  remoteServerStateTone,
   sourceLabel,
   stateLabel,
   stateTone,
@@ -280,6 +284,7 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
         <span class="item-title">${escapeHtml(item.title || '未命名任务')}</span>
         <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state))}</span>
         ${item.kind === 'bot' ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ''}</span>` : ''}
+        ${item.hostLabel ? `<span class="badge" data-tone="neutral">远程 · ${escapeHtml(item.hostLabel)}</span>` : ''}
         ${unread ? '<span class="badge" data-tone="success">未读</span>' : ''}
       </div>
       ${sub ? `<div class="item-sub">${escapeHtml(sub)}</div>` : ''}
@@ -485,6 +490,7 @@ export function renderSettings(
   const visibilityDisabled = pending.has('visibility')
   const dockDisabled = pending.has('dockEdge')
   const botDisabled = pending.has('botMonitor')
+  const remoteDisabled = pending.has('remoteMonitor')
   const notifyDisabled = pending.has('notifications')
   const visibilityOptions = (Object.keys(VISIBILITY_LABELS) as IslandSettings['visibility'][])
     .map(
@@ -570,6 +576,15 @@ export function renderSettings(
       </div>
       <div class="setting-control">
         <input class="switch" id="toggle-bot-monitor" type="checkbox" data-action="toggle-bot-monitor" aria-label="Orca Bot 监控" ${s.enableBotMonitor ? 'checked' : ''} ${botDisabled ? 'disabled' : ''}>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">远程服务器监控</div>
+        <div class="setting-hint">${s.enableRemoteMonitor ? '通过本机 orca CLI 只读轮询已配对 Remote Orca Server 的远程工作区与远程 Bot；离线服务器按 30/60/120 秒独立退避。' : '已关闭：不会轮询远程服务器的工作区与远程 Bot。'}</div>
+      </div>
+      <div class="setting-control">
+        <input class="switch" id="toggle-remote-monitor" type="checkbox" data-action="toggle-remote-monitor" aria-label="远程服务器监控" ${s.enableRemoteMonitor ? 'checked' : ''} ${remoteDisabled ? 'disabled' : ''}>
       </div>
     </div>
     <div class="setting-row">
@@ -670,6 +685,61 @@ export function renderHelper(
   </section>`
 }
 
+/** Concise Remote Orca Server status block: online/backoff state, remote
+ *  agent/bot counts, last poll time and sanitized per-server errors. Every
+ *  dynamic field is HTML-escaped. */
+export function renderRemoteServers(
+  state: IslandStateView,
+  options: { now?: number } = {}
+): string {
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const remote = state.remoteMonitor
+  const enabled = remote ? remote.enabled : state.settings.enableRemoteMonitor
+  const servers = Array.isArray(remote?.serverList) ? remote.serverList : []
+  const online = servers.filter((server) => server.state === 'online').length
+  const hint = remote
+    ? remoteHint(remote, now)
+    : state.settings.enableRemoteMonitor
+      ? '尚未发现已配对的 Remote Orca Server。'
+      : '已关闭：不会轮询远程 Orca Server 的工作区与远程 Bot。'
+  const pillTone = !enabled ? 'neutral' : servers.length === 0 ? 'neutral' : online === servers.length ? 'success' : 'warning'
+  const pillText = !enabled ? '已关闭' : servers.length === 0 ? '未发现' : `${online}/${servers.length} 在线`
+  const rows = servers
+    .map((server) => {
+      const tone = remoteServerStateTone(server.state)
+      const label = remoteServerStateLabel(server.state)
+      const parts: string[] = []
+      if (server.agents > 0) parts.push(`${escapeHtml(server.agents)} 个 Agent`)
+      if (server.consecutiveFailures > 0) {
+        parts.push(`连续失败 ${escapeHtml(server.consecutiveFailures)} 次`)
+      }
+      if (server.nextRetryAt !== null) {
+        parts.push(
+          `下次重试 <span data-remote-retry-ts="${escapeHtml(server.nextRetryAt)}">${escapeHtml(formatRelativeTime(server.nextRetryAt, now))}</span>`
+        )
+      }
+      return `<div class="setting-row" data-remote-server="true" data-server-state="${escapeHtml(server.state)}">
+        <div class="setting-text">
+          <div class="setting-label">${escapeHtml(server.name || server.id || '远程服务器')}</div>
+          <div class="setting-hint">${parts.length > 0 ? parts.join(' · ') : '暂无远程 Agent'}</div>
+          ${server.lastError ? `<div class="remote-error mono">${escapeHtml(server.lastError)}</div>` : ''}
+        </div>
+        <div class="setting-control">
+          <span class="badge" data-tone="${tone}">${escapeHtml(label)}</span>
+        </div>
+      </div>`
+    })
+    .join('')
+  return `<section class="card" id="remote-card">
+    <div class="card-header">
+      <div class="card-title">${icon('shield', 14)}远程服务器 <span class="card-subtitle">${escapeHtml(pillText)}</span></div>
+      <span class="pill" data-tone="${pillTone}"><span class="pill-dot"></span>${escapeHtml(pillText)}</span>
+    </div>
+    <div class="remote-hint">${hint}</div>
+    ${rows}
+  </section>`
+}
+
 export function renderView(state: IslandStateView, context: PanelRenderContext = {}): string {
   const pending = context.pending ?? EMPTY_PENDING
   const notice = context.notice ?? null
@@ -685,7 +755,7 @@ export function renderView(state: IslandStateView, context: PanelRenderContext =
       ${renderItems(state, pending)}
     </div>
     <div class="col">
-      ${renderSettings(state, { pending, pathDirty, now })}
+      ${`${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, { now })}`}
       ${renderHelper(state, { pending, pathDraft, pathDirty })}
     </div>
   </div>
@@ -748,7 +818,7 @@ export function renderPanelSections(
     'slot-banner': state.degraded ? renderBanner() : '',
     'slot-kpis': renderKpis(state),
     'slot-items': renderItems(state, pending),
-    'slot-settings': renderSettings(state, { pending, pathDirty, now }),
+    'slot-settings': `${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, { now })}`,
     'slot-helper': renderHelper(state, { pending, pathDraft, pathDirty }),
     'slot-footer': renderFooter()
   }
@@ -765,10 +835,19 @@ export function normalizePanelSectionHtml(slot: PanelSlotId, html: string): stri
     )
   }
   if (slot === 'slot-settings') {
-    return html.replace(
-      /<span data-relative-ts="[^"]*">[^<]*<\/span>/g,
-      '<span data-relative-ts="·">·</span>'
-    )
+    return html
+      .replace(
+        /<span data-relative-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-relative-ts="·">·</span>'
+      )
+      .replace(
+        /<span data-remote-relative-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-remote-relative-ts="·">·</span>'
+      )
+      .replace(
+        /<span data-remote-retry-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-remote-retry-ts="·">·</span>'
+      )
   }
   return html
 }

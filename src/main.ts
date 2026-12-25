@@ -24,13 +24,18 @@ import {
   type BotTrackerOptions
 } from './bot-tracker'
 import {
+  RemoteTracker,
+  type RemoteCli,
+  type RemoteTrackerOptions
+} from './remote-tracker'
+import {
   BotAvatarStore,
   applyBotAvatarFields,
   isWorkspaceInBotFolder,
   type BotAvatarRecord,
   type BotAvatarSnapshot
 } from './bot-avatar'
-import { createOrcaCli, type OrcaCli } from './cli'
+import { createOrcaCli, isValidEnvironmentSelector, type OrcaCli } from './cli'
 import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
 import {
@@ -164,6 +169,21 @@ export function panelStateSignature(state: IslandStateView): string {
     'lastPolledAt'
   > & { lastPolledAt?: number | null }
   delete botMonitor.lastPolledAt
+  // Remote polling timestamps advance every successful poll; strip volatile
+  // clock fields so quiet remote polls do not rebuild the panel.
+  const remoteMonitor = state.remoteMonitor
+    ? {
+        ...state.remoteMonitor,
+        lastPolledAt: undefined,
+        serverList: (Array.isArray(state.remoteMonitor.serverList)
+          ? state.remoteMonitor.serverList
+          : []
+        ).map((server) => ({
+          ...server,
+          lastOkAt: undefined
+        }))
+      }
+    : undefined
   return JSON.stringify({
     settings: state.settings,
     islandVisible: state.islandVisible,
@@ -171,6 +191,7 @@ export function panelStateSignature(state: IslandStateView): string {
     items,
     helper: state.helper,
     botMonitor,
+    remoteMonitor,
     degraded: state.degraded,
     degradedReason: state.degradedReason,
     protocolVersion: state.protocolVersion,
@@ -390,12 +411,16 @@ export interface RuntimeOverrides {
   botPollIntervalMs?: number
   botThrottledIntervalMs?: number
   botActiveChatWindowMs?: number
+  remotePollIntervalMs?: number
+  remoteThrottledIntervalMs?: number
   helperReadyTimeoutMs?: number
   helperStopTimeoutMs?: number
   /** Disable the initial host snapshot (tests that build state by hand). */
   skipSnapshot?: boolean
   /** Extra BotTracker options (tests). */
   botTrackerOptions?: Partial<BotTrackerOptions>
+  /** Extra RemoteTracker options (tests). */
+  remoteTrackerOptions?: Partial<RemoteTrackerOptions>
   /** Local Bot avatar resolver override (tests); defaults to BotAvatarStore. */
   avatarResolver?: BotAvatarResolver
 }
@@ -460,6 +485,7 @@ export function toSnapshotItem(item: IslandItemView): IslandItemView {
   if (item.question !== undefined) out.question = clipText(item.question, 3990)
   if (item.botName !== undefined) out.botName = clipText(item.botName, 250)
   if (item.itemNumber !== undefined) out.itemNumber = item.itemNumber
+  if (item.hostLabel !== undefined) out.hostLabel = clipText(item.hostLabel, 200)
   if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey
   if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg
   if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji
@@ -470,20 +496,33 @@ export function toSnapshotItem(item: IslandItemView): IslandItemView {
 
 function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefined {
   if (!target) return undefined
+  const environment =
+    typeof target.environment === 'string' && isValidEnvironmentSelector(target.environment)
+      ? target.environment
+      : undefined
   if (target.type === 'terminal') {
     const terminalId = clipText(target.terminalId ?? '', 512)
     if (!terminalId) return undefined
     const workspaceId = target.workspaceId ? clipText(target.workspaceId, 512) : undefined
-    return workspaceId ? { type: 'terminal', terminalId, workspaceId } : { type: 'terminal', terminalId }
+    return {
+      type: 'terminal',
+      terminalId,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(environment ? { environment } : {})
+    }
   }
   if (target.type === 'workspace') {
     const workspaceId = clipText(target.workspaceId ?? '', 512)
-    return workspaceId ? { type: 'workspace', workspaceId } : undefined
+    return workspaceId
+      ? { type: 'workspace', workspaceId, ...(environment ? { environment } : {}) }
+      : undefined
   }
   if (target.type === 'bot_chat') {
     const bot = clipText(target.bot ?? '', 256)
     const chatId = clipText(target.chatId ?? '', 512)
-    return bot && chatId ? { type: 'bot_chat', bot, chatId } : undefined
+    return bot && chatId
+      ? { type: 'bot_chat', bot, chatId, ...(environment ? { environment } : {}) }
+      : undefined
   }
   return undefined
 }
@@ -495,6 +534,7 @@ export class AgentIslandRuntime {
   private readonly host: HostClient
   private readonly tracker: AgentTracker
   private readonly botTracker: BotTracker
+  private readonly remoteTracker: RemoteTracker
   private readonly helper: HelperManager
   private readonly cli: OrcaCli | null
   private readonly disposables: { dispose(): void }[] = []
@@ -503,6 +543,8 @@ export class AgentIslandRuntime {
   private initialAvatarSnapshot: BotAvatarSnapshot | null = null
   private suppressDockEdgeClear: string | null = null
   private lastPanelStateSignature: string | null = null
+  private batchingAdaptive = false
+  private adaptiveChanged = false
   private settings: IslandSettings = { ...DEFAULT_SETTINGS }
   private customPosition: IslandPosition | null = null
   private islandVisible = true
@@ -593,7 +635,7 @@ export class AgentIslandRuntime {
       avatars: this.botAvatars,
       now: this.now,
       log,
-      onChange: (reason) => this.pushState(`bot:${reason}`),
+      onChange: (reason) => this.onTrackerChange('bot', reason),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
       enabled: true,
       ...(overrides.botPollIntervalMs !== undefined
@@ -607,6 +649,47 @@ export class AgentIslandRuntime {
         : {}),
       adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
       ...(overrides.botTrackerOptions ?? {})
+    })
+    const remoteCli: RemoteCli = {
+      listEnvironments: async () => {
+        const cli = this.getCli()
+        return typeof cli.listEnvironments === 'function' ? cli.listEnvironments() : []
+      },
+      listWorktreePs: async (environment) => {
+        const cli = this.getCli()
+        return typeof cli.listWorktreePs === 'function' ? cli.listWorktreePs(environment) : []
+      }
+    }
+    this.remoteTracker = new RemoteTracker({
+      cli: remoteCli,
+      now: this.now,
+      log,
+      onChange: (reason) => this.onTrackerChange('remote', reason),
+      onUnreadDone: (items) => this.notifyRemoteDone(items),
+      enabled: true,
+      discoverBotServers: async () => {
+        const known = this.botTracker.getRemoteServers()
+        if (known.length > 0) return known
+        if (!this.settings.enableBotMonitor) return []
+        // Before BotTracker's first poll completes, read `bot list` directly so
+        // bot-only remote servers are discovered on the very first remote poll.
+        if (this.botTracker.getStatus().lastPolledAt !== null) return []
+        try {
+          const bots = await this.getCli().listBots()
+          return bots.flatMap((bot) => (bot.remote && bot.server ? [bot.server] : []))
+        } catch {
+          return []
+        }
+      },
+      getRemoteBotCount: () => this.botTracker.getStatus().remoteBots ?? 0,
+      ...(overrides.remotePollIntervalMs !== undefined
+        ? { baseIntervalMs: overrides.remotePollIntervalMs }
+        : {}),
+      ...(overrides.remoteThrottledIntervalMs !== undefined
+        ? { throttledIntervalMs: overrides.remoteThrottledIntervalMs }
+        : {}),
+      adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
+      ...(overrides.remoteTrackerOptions ?? {})
     })
   }
 
@@ -652,9 +735,10 @@ export class AgentIslandRuntime {
     this.applySettingsSideEffects(this.settings, this.settings, true)
     this.pushState('activate')
 
-    // Start the Bot monitor loop (a no-op until enabled). The first poll never
-    // notifies, so activation is quiet.
+    // Start the Bot and Remote Server monitor loops (no-ops until enabled).
+    // The first poll never notifies, so activation is quiet.
     this.botTracker.start()
+    this.remoteTracker.start()
 
     if (this.helperEnabled && this.islandVisible) {
       try {
@@ -670,6 +754,7 @@ export class AgentIslandRuntime {
     if (this.disposed) return
     this.disposed = true
     this.botTracker.stop()
+    this.remoteTracker.stop()
     for (const disposable of this.disposables.splice(0)) {
       try {
         disposable.dispose()
@@ -821,6 +906,8 @@ export class AgentIslandRuntime {
     initial: boolean
   ): void {
     this.botTracker.setEnabled(next.enableBotMonitor)
+    this.botTracker.setRemoteMonitorEnabled(next.enableRemoteMonitor)
+    this.remoteTracker.setEnabled(next.enableRemoteMonitor)
     this.helper.setCustomPath(next.helperBinaryPath)
     this.updateBotAdaptive()
     if (!initial && previous.dockEdge !== next.dockEdge) {
@@ -874,8 +961,14 @@ export class AgentIslandRuntime {
   private onHelperMessage(message: HelperToWorkerMessage): void {
     switch (message.type) {
       case 'focus_terminal': {
-        if (message.itemId) this.tracker.markRead(message.itemId)
-        const entry = message.itemId ? this.tracker.getEntry(message.itemId) : undefined
+        if (message.itemId) this.markItemRead(message.itemId)
+        const entry = message.itemId ? this.findAnyEntry(message.itemId) : undefined
+        const environment =
+          entry?.target &&
+          (entry.target.type === 'terminal' || entry.target.type === 'workspace') &&
+          entry.target.environment
+            ? entry.target.environment
+            : undefined
         const target: JumpTarget = {
           type: 'terminal',
           terminalId: message.terminalId,
@@ -883,28 +976,44 @@ export class AgentIslandRuntime {
             ? { workspaceId: message.workspaceId }
             : entry?.target?.type === 'terminal' && entry.target.workspaceId
               ? { workspaceId: entry.target.workspaceId }
-              : {})
+              : {}),
+          ...(environment ? { environment } : {})
         }
         void this.runJump(target).catch((error) => this.log(`focus_terminal 失败：${describeError(error)}`))
         break
       }
       case 'focus_workspace': {
-        if (message.itemId) this.tracker.markRead(message.itemId)
-        void this.runJump({ type: 'workspace', workspaceId: message.workspaceId }).catch((error) =>
-          this.log(`focus_workspace 失败：${describeError(error)}`)
-        )
+        if (message.itemId) this.markItemRead(message.itemId)
+        const entry = message.itemId ? this.findAnyEntry(message.itemId) : undefined
+        const environment =
+          entry?.target && entry.target.type === 'workspace' ? entry.target.environment : undefined
+        void this.runJump({
+          type: 'workspace',
+          workspaceId: message.workspaceId,
+          ...(environment ? { environment } : {})
+        }).catch((error) => this.log(`focus_workspace 失败：${describeError(error)}`))
         break
       }
       case 'open_bot_chat': {
-        if (message.itemId) this.tracker.markRead(message.itemId)
-        void this.runJump({ type: 'bot_chat', bot: message.bot, chatId: message.chatId }).catch((error) =>
-          this.log(`open_bot_chat 失败：${describeError(error)}`)
-        )
+        if (message.itemId) this.markItemRead(message.itemId)
+        const entry = message.itemId ? this.findAnyEntry(message.itemId) : undefined
+        const environment =
+          entry?.target && entry.target.type === 'bot_chat' ? entry.target.environment : undefined
+        void this.runJump({
+          type: 'bot_chat',
+          bot: message.bot,
+          chatId: message.chatId,
+          ...(environment ? { environment } : {})
+        }).catch((error) => this.log(`open_bot_chat 失败：${describeError(error)}`))
         break
       }
       case 'dismiss_done': {
-        if (message.all === true) this.tracker.markAllRead()
-        else if (message.itemId) this.tracker.markRead(message.itemId)
+        if (message.all === true) {
+          this.tracker.markAllRead()
+          this.remoteTracker.markAllRead()
+        } else if (message.itemId) {
+          this.markItemRead(message.itemId)
+        }
         break
       }
       case 'dock_moved': {
@@ -955,12 +1064,34 @@ export class AgentIslandRuntime {
     }
   }
 
+  private onTrackerChange(scope: string, reason: string): void {
+    if (this.batchingAdaptive && reason === 'adaptive') {
+      this.adaptiveChanged = true
+      return
+    }
+    this.pushState(`${scope}:${reason}`)
+  }
+
   private updateBotAdaptive(): void {
-    this.botTracker.setAdaptiveState({
+    const adaptive = {
       islandVisible: this.computeIslandShown(),
       orcaVisible: this.orcaVisible,
       orcaFocused: this.orcaFocused
-    })
+    }
+    // Update both trackers as one batch so an adaptive transition produces a
+    // single panel push instead of one per tracker.
+    this.batchingAdaptive = true
+    this.adaptiveChanged = false
+    try {
+      this.botTracker.setAdaptiveState(adaptive)
+      this.remoteTracker.setAdaptiveState(adaptive)
+    } finally {
+      this.batchingAdaptive = false
+    }
+    if (this.adaptiveChanged) {
+      this.adaptiveChanged = false
+      this.pushState('adaptive')
+    }
   }
 
   /** Whether the floating island is actually on screen right now. */
@@ -1084,6 +1215,28 @@ export class AgentIslandRuntime {
     }
   }
 
+  private notifyRemoteDone(items: IslandItemView[]): void {
+    if (!this.settings.enableNotifications) return
+    for (const item of items) {
+      if (item.state !== 'done' && item.state !== 'failed') continue
+      const server = item.hostLabel ? `（${item.hostLabel}）` : ''
+      const title = clipText(item.title || item.workspaceName || '远程 Agent', 60)
+      if (item.state === 'failed') {
+        this.notify(
+          `remote-terminal:${item.id}`,
+          `远程 Agent 失败${server}：${title}`,
+          clipText(item.subtitle || '远程任务未完成，点击 Agent Island 查看详情。', 180)
+        )
+      } else {
+        this.notify(
+          `remote-terminal:${item.id}`,
+          `远程 Agent 完工${server}：${title}`,
+          clipText(item.subtitle || '远程任务已完成，点击 Agent Island 查看详情。', 180)
+        )
+      }
+    }
+  }
+
   private notify(key: string, title: string, body: string): void {
     if (!this.settings.enableNotifications) return
     if (!this.host.has('notifications.show')) return
@@ -1144,7 +1297,8 @@ export class AgentIslandRuntime {
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
     const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback)
-    const items = sortItems(dedupeBotItems(agentItems, botItems))
+    const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback)
+    const items = sortItems([...dedupeBotItems(agentItems, botItems), ...remoteItems])
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(
       items
@@ -1159,6 +1313,7 @@ export class AgentIslandRuntime {
     }
     const helper = this.helper.getStatus()
     const botMonitor = this.botTracker.getStatus()
+    const remoteMonitor = this.remoteTracker.getStatus()
     const degraded = !helper.running
     let degradedReason: string | null = null
     if (degraded) {
@@ -1174,6 +1329,7 @@ export class AgentIslandRuntime {
       items,
       helper,
       botMonitor,
+      remoteMonitor,
       degraded,
       degradedReason,
       protocolVersion: PROTOCOL_VERSION,
@@ -1334,6 +1490,13 @@ export class AgentIslandRuntime {
         this.log(`刷新 Bot 状态失败：${describeError(error)}`)
       }
     }
+    if (this.settings.enableRemoteMonitor) {
+      try {
+        await this.remoteTracker.pollNow()
+      } catch (error) {
+        this.log(`刷新远程服务器状态失败：${describeError(error)}`)
+      }
+    }
     const status = this.helper.getStatus()
     if (
       !status.running &&
@@ -1377,9 +1540,15 @@ export class AgentIslandRuntime {
         all = typed.all
       }
     }
-    if (all) this.tracker.markAllRead()
-    else if (id) this.tracker.markRead(id)
-    else this.tracker.markAllRead()
+    if (all) {
+      this.tracker.markAllRead()
+      this.remoteTracker.markAllRead()
+    } else if (id) {
+      this.markItemRead(id)
+    } else {
+      this.tracker.markAllRead()
+      this.remoteTracker.markAllRead()
+    }
     this.pushState('dismiss')
     return { ok: true, state: this.getState() }
   }
@@ -1514,17 +1683,28 @@ export class AgentIslandRuntime {
       focusWindow: () => this.getCli().focusMainWindow(),
       hasHost: (method) => this.host.has(method),
       callHost: (method, params) => this.host.call(method, params),
-      openBotChat: (chatId, bot) => this.getCli().openBotChat(chatId, bot),
+      openBotChat: (chatId, bot, environment) => this.getCli().openBotChat(chatId, bot, environment),
       log: (message) => this.log(message)
     }
   }
 
   /** Executes a jump target (item id from the panel, or target from helper). */
-  async jumpToItem(id: string): Promise<JumpResponse> {
+  private findAnyEntry(id: string): IslandItemView | undefined {
     const rawEntry = this.tracker.getEntry(id)
-    const entry = rawEntry
-      ? this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot())
-      : this.botTracker.getEntries().find((item) => item.id === id)
+    if (rawEntry) return this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot())
+    return (
+      this.botTracker.getEntries().find((item) => item.id === id) ??
+      this.remoteTracker.getEntries().find((item) => item.id === id)
+    )
+  }
+
+  private markItemRead(id: string): void {
+    this.tracker.markRead(id)
+    this.remoteTracker.markRead(id)
+  }
+
+  async jumpToItem(id: string): Promise<JumpResponse> {
+    const entry = this.findAnyEntry(id)
     if (!entry) {
       return {
         ok: false,
@@ -1534,7 +1714,7 @@ export class AgentIslandRuntime {
         state: this.getState()
       }
     }
-    if (entry.unread) this.tracker.markRead(entry.id)
+    if (entry.unread) this.markItemRead(entry.id)
     const target = entry.target
     if (!target) {
       return {

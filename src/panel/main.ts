@@ -457,6 +457,7 @@ type SettingsPatch = {
   visibility?: IslandSettings['visibility']
   dockEdge?: IslandSettings['dockEdge']
   enableBotMonitor?: boolean
+  enableRemoteMonitor?: boolean
   enableNotifications?: boolean
   helperBinaryPath?: string
   islandScale?: number
@@ -744,6 +745,15 @@ function onChange(event: Event): void {
       )
       return
     }
+    if (action === 'toggle-remote-monitor') {
+      const enabled = target.checked
+      void updateSettings(
+        'remoteMonitor',
+        { enableRemoteMonitor: enabled },
+        enabled ? '已开启远程服务器监控。' : '已关闭远程服务器监控。'
+      )
+      return
+    }
     if (action === 'toggle-notifications') {
       const enabled = target.checked
       void updateSettings(
@@ -830,6 +840,23 @@ function tick(): void {
       if (el.dataset.relativeTs !== nextTs) el.dataset.relativeTs = nextTs
     }
     const ts = Number(el.dataset.relativeTs)
+    el.textContent = formatRelativeTime(ts, now)
+  }
+  const latestRemotePolledAt = current.remoteMonitor?.lastPolledAt ?? null
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-remote-relative-ts]'))) {
+    if (
+      typeof latestRemotePolledAt === 'number' &&
+      Number.isFinite(latestRemotePolledAt) &&
+      latestRemotePolledAt > 0
+    ) {
+      const nextTs = String(latestRemotePolledAt)
+      if (el.dataset.remoteRelativeTs !== nextTs) el.dataset.remoteRelativeTs = nextTs
+    }
+    const ts = Number(el.dataset.remoteRelativeTs)
+    el.textContent = formatRelativeTime(ts, now)
+  }
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-remote-retry-ts]'))) {
+    const ts = Number(el.dataset.remoteRetryTs)
     el.textContent = formatRelativeTime(ts, now)
   }
 }

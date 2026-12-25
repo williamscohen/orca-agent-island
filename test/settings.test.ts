@@ -22,11 +22,12 @@ import {
 } from '../src/types'
 
 describe('settings defaults and parsing', () => {
-  it('exposes the six declared settings keys and expected defaults', () => {
+  it('exposes the seven declared settings keys and expected defaults', () => {
     expect([...SETTING_KEYS]).toEqual([
       'visibility',
       'dockEdge',
       'enableBotMonitor',
+      'enableRemoteMonitor',
       'enableNotifications',
       'helperBinaryPath',
       'islandScale'
@@ -35,6 +36,7 @@ describe('settings defaults and parsing', () => {
       visibility: 'when-minimized',
       dockEdge: 'right',
       enableBotMonitor: true,
+      enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
       islandScale: 0.8
@@ -80,6 +82,7 @@ describe('settings defaults and parsing', () => {
       visibility: 'always',
       dockEdge: 'top',
       enableBotMonitor: false,
+      enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '/opt/helper',
       islandScale: 0.8
@@ -232,5 +235,57 @@ describe('bottom dock edge and manifest schema', () => {
     expect(dock.enum).toEqual(['left', 'right', 'top', 'bottom'])
     expect(dock.enumLabels).toEqual(['左侧', '右侧', '顶部', '底部'])
     expect((dock.enum as string[]).length).toBe((dock.enumLabels as string[]).length)
+  })
+})
+
+describe('enableRemoteMonitor setting', () => {
+  it('defaults to true, parses booleans and falls back for invalid values', () => {
+    expect(DEFAULT_SETTINGS.enableRemoteMonitor).toBe(true)
+    expect(parseSettings({}).enableRemoteMonitor).toBe(true)
+    expect(parseSettings({ enableRemoteMonitor: false }).enableRemoteMonitor).toBe(false)
+    expect(parseSettings({ enableRemoteMonitor: true }).enableRemoteMonitor).toBe(true)
+    expect(parseSettings({ enableRemoteMonitor: 'false' }).enableRemoteMonitor).toBe(true)
+    expect(parseSettings({ enableRemoteMonitor: 0 }).enableRemoteMonitor).toBe(true)
+  })
+
+  it('validates, applies and compares the toggle', () => {
+    expect(validateSettingsPatch({ enableRemoteMonitor: false })).toEqual({
+      ok: true,
+      patch: { enableRemoteMonitor: false }
+    })
+    expect(validateSettingsPatch({ enableRemoteMonitor: true })).toEqual({
+      ok: true,
+      patch: { enableRemoteMonitor: true }
+    })
+    expect(validateSettingsPatch({ enableRemoteMonitor: 'true' }).ok).toBe(false)
+    expect(validateSettingsPatch({ enableRemoteMonitor: 1 }).ok).toBe(false)
+    const off = applySettingsPatch(DEFAULT_SETTINGS, { enableRemoteMonitor: false })
+    expect(off.enableRemoteMonitor).toBe(false)
+    expect(off.enableBotMonitor).toBe(true)
+    expect(applySettingsPatch(off, { enableRemoteMonitor: true }).enableRemoteMonitor).toBe(true)
+    expect(settingsEqual(DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS })).toBe(true)
+    expect(settingsEqual(DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, enableRemoteMonitor: false })).toBe(false)
+  })
+
+  it('declares enableRemoteMonitor in orca-plugin.json without adding capabilities', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')) as {
+      version: string
+      contributes: { settings: Array<Record<string, unknown>> }
+      capabilities: Array<{ kind: string }>
+    }
+    const setting = manifest.contributes.settings.find((entry) => entry.key === 'enableRemoteMonitor')
+    expect(setting).toMatchObject({ key: 'enableRemoteMonitor', type: 'boolean', default: true })
+    expect(typeof setting?.title).toBe('string')
+    expect(typeof setting?.description).toBe('string')
+    expect(manifest.version).toBe('0.1.1')
+    expect(manifest.capabilities.map((capability) => capability.kind)).toEqual([
+      'agent:read',
+      'workspace:read',
+      'workspace:write',
+      'history:read',
+      'notifications:show',
+      'settings:own',
+      'storage:own'
+    ])
   })
 })

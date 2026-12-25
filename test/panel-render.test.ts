@@ -17,6 +17,7 @@ import {
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
+  renderRemoteServers,
   renderView,
   type PanelNotice
 } from '../src/panel/render'
@@ -140,6 +141,7 @@ function evilState(): IslandStateView {
       visibility: 'always',
       dockEdge: 'right',
       enableBotMonitor: true,
+      enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: xss('helperPath'),
       islandScale: 1.15
@@ -155,6 +157,32 @@ function evilState(): IslandStateView {
       lastError: xss('botError'),
       pollIntervalMs: 30_000,
       throttled: true
+    },
+    remoteMonitor: {
+      enabled: true,
+      ok: false,
+      servers: 1,
+      online: 0,
+      backoff: 1,
+      agents: xss('remoteAgents') as unknown as number,
+      bots: xss('remoteBots') as unknown as number,
+      items: xss('remoteItems') as unknown as number,
+      lastPolledAt: xss('remoteLastPolledAt') as unknown as number,
+      lastError: xss('remoteError'),
+      pollIntervalMs: 15_000,
+      throttled: false,
+      serverList: [
+        {
+          id: xss('remoteId'),
+          name: xss('remoteName'),
+          state: 'backoff',
+          consecutiveFailures: xss('remoteFailures') as unknown as number,
+          nextRetryAt: NOW + 30_000,
+          lastOkAt: xss('remoteLastOkAt') as unknown as number,
+          lastError: xss('remoteServerError'),
+          agents: xss('remoteServerAgents') as unknown as number
+        }
+      ]
     }
   }
 }
@@ -220,7 +248,13 @@ describe('panel render XSS regression (production templates)', () => {
       'step',
       'detail',
       'pathDraft',
-      'botError'
+      'botError',
+      'remoteAgents',
+      'remoteBots',
+      'remoteError',
+      'remoteName',
+      'remoteServerError',
+      'remoteLastPolledAt'
     ]
     for (const key of keys) {
       expect(combined, key).toContain(xss(key))
@@ -1360,5 +1394,199 @@ describe('panel keyed child-order reconciliation', () => {
     expect(detached.parent.insertCalls).toBe(1)
     expectLinked(detached.parent, ['B', 'A'])
     expectLinked(foreignParent.parent, ['X'])
+  })
+})
+
+
+describe('remote server console section', () => {
+  function remoteState(
+    remote: Partial<NonNullable<IslandStateView['remoteMonitor']>> = {},
+    items: IslandItemView[] = []
+  ): IslandStateView {
+    const base = stateWithItems(items)
+    return {
+      ...base,
+      remoteMonitor: {
+        enabled: true,
+        ok: false,
+        servers: 2,
+        online: 1,
+        backoff: 1,
+        agents: 3,
+        bots: 4,
+        items: 3,
+        lastPolledAt: NOW,
+        lastError: null,
+        pollIntervalMs: 15_000,
+        throttled: false,
+        serverList: [
+          {
+            id: 'env-a',
+            name: 'remote-a',
+            state: 'online',
+            consecutiveFailures: 0,
+            nextRetryAt: null,
+            lastOkAt: NOW,
+            lastError: null,
+            agents: 2
+          },
+          {
+            id: 'env-b',
+            name: 'remote-b',
+            state: 'backoff',
+            consecutiveFailures: 2,
+            nextRetryAt: NOW + 60_000,
+            lastOkAt: NOW - 120_000,
+            lastError: 'timeout\u001b[31m',
+            agents: 1
+          }
+        ],
+        ...remote
+      }
+    }
+  }
+
+  it('renders online/backoff servers, remote counts, last poll and sanitized errors', () => {
+    const state = remoteState({ lastError: 'remote-b: timeout' })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const card = byId(doc, 'remote-card')
+    expect(card).not.toBeNull()
+    const text = textOf(card!)
+    expect(text).toContain('远程服务器')
+    expect(text).toContain('在线 1/2')
+    expect(text).toContain('在线 1/2 台服务器')
+    expect(text).toContain('远程 Agent 3')
+    expect(text).toContain('远程 Bot 4')
+    expect(text).toContain('remote-a')
+    expect(text).toContain('remote-b')
+    expect(text).toContain('在线')
+    expect(text).toContain('退避中')
+    expect(text).toContain('连续失败 2 次')
+    expect(text).toContain('2 个 Agent')
+    expect(text).toContain('timeout')
+    expect(text).toContain('remote-b: timeout')
+    const relative = allElements(card!).find((el) => 'data-remote-relative-ts' in el.attrs)
+    expect(relative?.attrs['data-remote-relative-ts']).toBe(String(NOW))
+    const retry = allElements(card!).find((el) => 'data-remote-retry-ts' in el.attrs)
+    expect(retry?.attrs['data-remote-retry-ts']).toBe(String(NOW + 60_000))
+    expect(textOf(retry!)).toContain('1 分钟后')
+
+    // The toggle lives in the settings card and is rendered enabled.
+    const toggle = byId(doc, 'toggle-remote-monitor')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.attrs['data-action']).toBe('toggle-remote-monitor')
+    expect('checked' in (toggle?.attrs ?? {})).toBe(true)
+  })
+
+  it('renders the disabled hint, empty discovery hint and pending disabled state', () => {
+    const disabledBase = stateWithItems([], { settings: { ...evilState().settings, enableRemoteMonitor: false } })
+    const disabledHtml = renderView(
+      { ...disabledBase, remoteMonitor: { ...remoteState().remoteMonitor!, enabled: false, servers: 0, online: 0, backoff: 0, serverList: [], lastPolledAt: null } },
+      { now: NOW, pending: new Set(['remoteMonitor']) }
+    )
+    const disabledDoc = parseHtml(disabledHtml)
+    assertSafeDom(disabledDoc, disabledHtml)
+    const disabledCard = byId(disabledDoc, 'remote-card')!
+    expect(textOf(disabledCard)).toContain('已关闭')
+    expect(textOf(disabledCard)).toContain('不会轮询远程 Orca Server')
+    const toggle = byId(disabledDoc, 'toggle-remote-monitor')!
+    expect('checked' in toggle.attrs).toBe(false)
+    expect('disabled' in toggle.attrs).toBe(true)
+
+    const empty = renderRemoteServers(
+      {
+        ...stateWithItems([]),
+        remoteMonitor: {
+          enabled: true,
+          ok: true,
+          servers: 0,
+          online: 0,
+          backoff: 0,
+          agents: 0,
+          bots: 0,
+          items: 0,
+          lastPolledAt: null,
+          lastError: null,
+          pollIntervalMs: 15_000,
+          throttled: false,
+          serverList: []
+        }
+      },
+      { now: NOW }
+    )
+    const emptyDoc = parseHtml(empty)
+    assertSafeDom(emptyDoc, empty)
+    expect(textOf(emptyDoc)).toContain('尚未发现已配对的 Remote Orca Server')
+  })
+
+  it('escapes server names and errors in the remote card', () => {
+    const state = remoteState({
+      lastError: xss('remoteOverall'),
+      serverList: [
+        {
+          id: xss('remoteServerId'),
+          name: xss('remoteServerName'),
+          state: 'backoff',
+          consecutiveFailures: 1,
+          nextRetryAt: NOW + 30_000,
+          lastOkAt: null,
+          lastError: xss('remoteServerErr'),
+          agents: 1
+        }
+      ]
+    })
+    const html = renderRemoteServers(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const combined = textAndAttrs(doc)
+    expect(combined).toContain(xss('remoteOverall'))
+    expect(combined).toContain(xss('remoteServerName'))
+    expect(combined).toContain(xss('remoteServerErr'))
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('<script')
+  })
+
+  it('labels remote rows with a server badge and keeps remote target metadata', () => {
+    const remoteItem = botRow({
+      id: 'remote:agent:remote-a:pane-1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      title: '远程任务',
+      subtitle: '远程 remote-a · feature/login',
+      hostLabel: 'remote-a',
+      workspaceId: 'wt-1',
+      workspaceName: 'feature/login',
+      terminalId: 'term_1',
+      agent: 'claude',
+      target: { type: 'terminal', terminalId: 'term_1', workspaceId: 'wt-1', environment: 'remote-a' }
+    })
+    const html = renderView(stateWithItems([remoteItem]), { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const row = byClass(doc, 'item')[0]
+    expect(textOf(row)).toContain('远程 · remote-a')
+    expect(textOf(row)).toContain('远程 remote-a · feature/login')
+    expect(row.attrs['data-jump-id']).toBe('remote:agent:remote-a:pane-1')
+    const jumpButton = allElements(row).find(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'jump'
+    )
+    expect(jumpButton).toBeDefined()
+    expect(textOf(jumpButton!)).toContain('跳转到终端')
+  })
+
+  it('keeps remote timestamps clock-stable in the settings slot signature', () => {
+    const state = remoteState()
+    const early = renderPanelSections(state, { now: NOW })
+    const later = renderPanelSections(state, { now: NOW + 900_000 })
+    expect(early['slot-settings']).not.toBe(later['slot-settings'])
+    expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
+      panelSectionSignature('slot-settings', later['slot-settings'])
+    )
+    const first = planPanelSlotUpdates({}, early)
+    const clockOnly = planPanelSlotUpdates(first.signatures, later)
+    expect(clockOnly.updates).toEqual([])
   })
 })

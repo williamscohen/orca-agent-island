@@ -325,6 +325,7 @@ describe('activation — snapshot and degraded mode', () => {
       visibility: 'when-minimized',
       dockEdge: 'right',
       enableBotMonitor: true,
+      enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
       islandScale: 0.8
@@ -724,6 +725,7 @@ describe('panel requests', () => {
       visibility: 'always',
       dockEdge: 'left',
       enableBotMonitor: false,
+      enableRemoteMonitor: true,
       enableNotifications: false,
       helperBinaryPath: '',
       islandScale: 0.8

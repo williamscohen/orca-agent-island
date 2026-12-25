@@ -1,0 +1,1161 @@
+import { describe, expect, it } from 'vitest'
+import {
+  DEFAULT_REMOTE_POLL_INTERVAL_MS,
+  DEFAULT_REMOTE_THROTTLED_INTERVAL_MS,
+  RemoteBackoffTracker,
+  RemoteTracker,
+  computeRemoteBackoffDelay,
+  computeRemotePollDelay,
+  mapRemoteAgentState,
+  projectRemoteWorktree,
+  type RemoteCli
+} from '../src/remote-tracker'
+import {
+  OrcaCliError,
+  type BotInfo,
+  type OrcaEnvironment,
+  type OrcaRemoteAgent,
+  type OrcaRemoteWorktree
+} from '../src/cli'
+import type { IslandItemView } from '../src/types'
+
+const T0 = 1_700_000_000_000
+
+function env(id: string, name: string): OrcaEnvironment {
+  return { id, name, hostPlatform: 'linux', runtimeId: `rt-${id}`, endpoints: [] }
+}
+
+function agent(partial: Partial<OrcaRemoteAgent> = {}): OrcaRemoteAgent {
+  return {
+    paneKey: 'pane-1',
+    address: 'term_1',
+    state: 'working',
+    agentType: 'claude',
+    displayName: null,
+    conversationName: '登录页任务',
+    taskTitle: '实现登录页',
+    orcaSessionId: 'sess-1',
+    ...partial
+  }
+}
+
+function worktree(partial: Partial<OrcaRemoteWorktree> = {}): OrcaRemoteWorktree {
+  return {
+    worktreeId: 'wt-1',
+    displayName: 'feature/login',
+    repo: 'app',
+    path: '/srv/app',
+    branch: 'feature/login',
+    status: 'active',
+    workspaceStatus: 'in-progress',
+    sidebarStatus: 'active',
+    unread: false,
+    lastActivityAt: T0,
+    liveTerminalCount: 1,
+    environment: { id: 'env-a', name: 'remote-a' },
+    agents: [],
+    ...partial
+  }
+}
+
+type MaybeAsync<T> = T | (() => T | Promise<T>)
+
+interface FakeRemoteCli extends RemoteCli {
+  environments: MaybeAsync<OrcaEnvironment[]>
+  worktrees: Record<string, MaybeAsync<OrcaRemoteWorktree[]>>
+  bots?: BotInfo[]
+  calls: { environments: number; bots: number; worktrees: string[] }
+}
+
+function makeCli(): FakeRemoteCli {
+  const cli: FakeRemoteCli = {
+    environments: [],
+    worktrees: {},
+    calls: { environments: 0, bots: 0, worktrees: [] },
+    async listEnvironments() {
+      cli.calls.environments += 1
+      return typeof cli.environments === 'function' ? await cli.environments() : cli.environments
+    },
+    async listWorktreePs(selector) {
+      cli.calls.worktrees.push(selector)
+      const value = cli.worktrees[selector] ?? []
+      return typeof value === 'function' ? await value() : value
+    },
+    async listBots() {
+      cli.calls.bots += 1
+      return cli.bots ?? []
+    }
+  }
+  return cli
+}
+
+function makeTracker(
+  cli: FakeRemoteCli,
+  options: Partial<ConstructorParameters<typeof RemoteTracker>[0]> = {}
+) {
+  const nowRef = { value: T0 }
+  const changes: string[] = []
+  const notified: IslandItemView[][] = []
+  const logs: string[] = []
+  const tracker = new RemoteTracker({
+    cli,
+    now: () => nowRef.value,
+    log: (message) => logs.push(message),
+    onChange: (reason) => changes.push(reason),
+    onUnreadDone: (items) => notified.push(items),
+    baseIntervalMs: 15_000,
+    throttledIntervalMs: 60_000,
+    recentWindowMs: 5 * 60_000,
+    ...options
+  })
+  return { tracker, nowRef, changes, notified, logs }
+}
+
+describe('remote poll delay and backoff helpers', () => {
+  it('throttles only while the island is hidden and Orca is visible and focused', () => {
+    expect(computeRemotePollDelay({ islandVisible: true, orcaVisible: true, orcaFocused: true })).toEqual({
+      delayMs: DEFAULT_REMOTE_POLL_INTERVAL_MS,
+      throttled: false,
+      reason: 'normal'
+    })
+    expect(computeRemotePollDelay({ islandVisible: false, orcaVisible: true, orcaFocused: true })).toEqual({
+      delayMs: DEFAULT_REMOTE_THROTTLED_INTERVAL_MS,
+      throttled: true,
+      reason: 'island-hidden-orca-foreground'
+    })
+    expect(
+      computeRemotePollDelay({ islandVisible: false, orcaVisible: false, orcaFocused: true }).throttled
+    ).toBe(false)
+    expect(
+      computeRemotePollDelay({ islandVisible: false, orcaVisible: true, orcaFocused: false }).throttled
+    ).toBe(false)
+    expect(
+      computeRemotePollDelay({ islandVisible: true, orcaVisible: true, orcaFocused: true }, 10, 5).delayMs
+    ).toBe(1000)
+  })
+
+  it('backs off 30s -> 60s -> 120s cap', () => {
+    expect(computeRemoteBackoffDelay(1)).toBe(30_000)
+    expect(computeRemoteBackoffDelay(2)).toBe(60_000)
+    expect(computeRemoteBackoffDelay(3)).toBe(120_000)
+    expect(computeRemoteBackoffDelay(4)).toBe(120_000)
+    expect(computeRemoteBackoffDelay(99)).toBe(120_000)
+    expect(computeRemoteBackoffDelay(0)).toBe(30_000)
+    expect(computeRemoteBackoffDelay(1, 5_000, 12_000)).toBe(5_000)
+    expect(computeRemoteBackoffDelay(5, 5_000, 12_000)).toBe(12_000)
+  })
+
+  it('tracks per-server backoff, logs only escalating failures and resets on success', () => {
+    const backoff = new RemoteBackoffTracker(30_000, 120_000)
+    expect(backoff.shouldSkip('a', T0)).toBe(false)
+    expect(backoff.recordFailure('a', T0, 'down')).toEqual({
+      delayMs: 30_000,
+      failures: 1,
+      shouldLog: true
+    })
+    expect(backoff.shouldSkip('a', T0 + 29_999)).toBe(true)
+    expect(backoff.shouldSkip('a', T0 + 30_000)).toBe(false)
+    expect(backoff.shouldSkip('b', T0)).toBe(false)
+
+    expect(backoff.recordFailure('a', T0 + 30_000, 'down').shouldLog).toBe(true)
+    expect(backoff.recordFailure('a', T0 + 90_000, 'down')).toEqual({
+      delayMs: 120_000,
+      failures: 3,
+      shouldLog: true
+    })
+    expect(backoff.recordFailure('a', T0 + 210_000, 'down')).toEqual({
+      delayMs: 120_000,
+      failures: 4,
+      shouldLog: false
+    })
+    expect(backoff.get('a')).toMatchObject({ consecutiveFailures: 4, lastError: 'down' })
+
+    backoff.recordSuccess('a', T0 + 400_000)
+    expect(backoff.get('a')).toMatchObject({
+      consecutiveFailures: 0,
+      nextRetryAt: null,
+      lastOkAt: T0 + 400_000,
+      lastError: null
+    })
+    expect(backoff.shouldSkip('a', T0 + 400_000)).toBe(false)
+
+    backoff.recordFailure('b', T0, 'x')
+    backoff.prune(['a'])
+    expect(backoff.get('b')).toBeUndefined()
+    backoff.reset()
+    expect(backoff.get('a')).toBeUndefined()
+  })
+})
+
+describe('remote state mapping and projection', () => {
+  it('maps remote agent/workspace state names', () => {
+    expect(mapRemoteAgentState('working')).toBe('working')
+    expect(mapRemoteAgentState('in_progress')).toBe('working')
+    expect(mapRemoteAgentState('permission')).toBe('blocked')
+    expect(mapRemoteAgentState('blocked')).toBe('blocked')
+    expect(mapRemoteAgentState('waiting')).toBe('waiting')
+    expect(mapRemoteAgentState('done')).toBe('done')
+    expect(mapRemoteAgentState('done', 'failure')).toBe('failed')
+    expect(mapRemoteAgentState('done', 'failed')).toBe('failed')
+    expect(mapRemoteAgentState('done', 'success')).toBe('done')
+    expect(mapRemoteAgentState('completed', 'failure')).toBe('failed')
+    expect(mapRemoteAgentState('failed')).toBe('failed')
+    expect(mapRemoteAgentState('idle')).toBeNull()
+    expect(mapRemoteAgentState(undefined)).toBeNull()
+  })
+
+  it('projects an active working agent with server labels and an environment target', () => {
+    const items = projectRemoteWorktree(
+      worktree({ agents: [agent({ paneKey: 'pane-1', address: 'term_1' })] }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({
+      id: 'remote:agent:remote-a:pane-1',
+      state: 'working',
+      title: '实现登录页',
+      hostLabel: 'remote-a',
+      agent: 'claude',
+      workspaceId: 'wt-1',
+      workspaceName: 'feature/login',
+      terminalId: 'term_1',
+      sessionId: 'sess-1',
+      target: {
+        type: 'terminal',
+        terminalId: 'term_1',
+        workspaceId: 'wt-1',
+        environment: 'remote-a'
+      }
+    })
+    expect(items[0].subtitle).toContain('远程 remote-a')
+    expect(items[0].subtitle).toContain('feature/login')
+  })
+
+  it('maps workspace permission/waiting alerts and agent states to blocked/waiting', () => {
+    const blocked = projectRemoteWorktree(
+      worktree({ status: 'permission', agents: [agent({ state: 'working' })] }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(blocked[0].state).toBe('blocked')
+
+    const waiting = projectRemoteWorktree(
+      worktree({ status: 'waiting', agents: [agent({ state: 'working' })] }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(waiting[0].state).toBe('waiting')
+
+    const agentWaiting = projectRemoteWorktree(
+      worktree({ agents: [agent({ state: 'waiting' })] }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(agentWaiting[0].state).toBe('waiting')
+
+    const agentBlocked = projectRemoteWorktree(
+      worktree({ agents: [agent({ state: 'blocked' })] }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(agentBlocked[0].state).toBe('blocked')
+  })
+
+  it('filters inactive no-agent zombie worktrees and old inactive history', () => {
+    expect(
+      projectRemoteWorktree(
+        worktree({ status: 'inactive', sidebarStatus: 'inactive', agents: [], lastActivityAt: T0 }),
+        'remote-a',
+        'remote-a',
+        T0
+      )
+    ).toEqual([])
+    expect(
+      projectRemoteWorktree(
+        worktree({
+          status: 'inactive',
+          sidebarStatus: 'inactive',
+          agents: [agent({ state: 'done' })],
+          lastActivityAt: T0 - 3_600_000
+        }),
+        'remote-a',
+        'remote-a',
+        T0
+      )
+    ).toEqual([])
+  })
+
+  it('keeps recently active inactive done agents and unread completions', () => {
+    const recent = projectRemoteWorktree(
+      worktree({
+        status: 'inactive',
+        sidebarStatus: 'inactive',
+        agents: [agent({ state: 'done' })],
+        lastActivityAt: T0 - 60_000
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(recent).toHaveLength(1)
+    expect(recent[0]).toMatchObject({ state: 'done', recent: true, unreadFromSource: false })
+
+    const unreadWorktree = projectRemoteWorktree(
+      worktree({
+        status: 'inactive',
+        sidebarStatus: 'inactive',
+        agents: [],
+        unread: true,
+        lastActivityAt: T0 - 86_400_000
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(unreadWorktree).toHaveLength(1)
+    expect(unreadWorktree[0]).toMatchObject({
+      id: 'remote:workspace:remote-a:wt-1',
+      state: 'done',
+      unreadFromSource: true,
+      hostLabel: 'remote-a',
+      target: { type: 'workspace', workspaceId: 'wt-1', environment: 'remote-a' }
+    })
+    expect(unreadWorktree[0].subtitle).toContain('远程 remote-a')
+  })
+
+  it('does not project status active with no agents as a working row; only status working does', () => {
+    expect(
+      projectRemoteWorktree(
+        worktree({ status: 'active', sidebarStatus: 'active', agents: [], liveTerminalCount: 1 }),
+        'remote-a',
+        'remote-a',
+        T0
+      )
+    ).toEqual([])
+
+    const working = projectRemoteWorktree(
+      worktree({ status: 'working', sidebarStatus: 'active', agents: [], liveTerminalCount: 1 }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(working).toHaveLength(1)
+    expect(working[0]).toMatchObject({
+      id: 'remote:workspace:remote-a:wt-1',
+      state: 'working',
+      target: { type: 'workspace', workspaceId: 'wt-1', environment: 'remote-a' }
+    })
+  })
+
+  it('drops stale read done history on active worktrees and maps done+failure to failed', () => {
+    const stale = projectRemoteWorktree(
+      worktree({
+        status: 'active',
+        sidebarStatus: 'active',
+        lastActivityAt: T0 - 3_600_000,
+        agents: [agent({ state: 'done' })]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(stale).toEqual([])
+
+    const failed = projectRemoteWorktree(
+      worktree({
+        status: 'active',
+        sidebarStatus: 'active',
+        lastActivityAt: T0,
+        agents: [agent({ state: 'done', outcome: 'failure' })]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(failed).toHaveLength(1)
+    expect(failed[0]).toMatchObject({ state: 'failed', recent: true })
+  })
+
+  it('keeps ids within 512 characters, preserves targets, and keeps null timestamps stable', () => {
+    const longKey = `pane-${'x'.repeat(700)}`
+    const items = projectRemoteWorktree(
+      worktree({
+        status: 'working',
+        lastActivityAt: null,
+        agents: [agent({ paneKey: longKey, address: longKey, state: 'working' })]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(items[0].id.length).toBeLessThanOrEqual(512)
+    expect(items[0].startedAt).toBe(0)
+    expect(items[0].updatedAt).toBe(0)
+    expect(items[0].target).toMatchObject({ environment: 'remote-a' })
+
+    const later = projectRemoteWorktree(
+      worktree({
+        status: 'working',
+        lastActivityAt: null,
+        agents: [agent({ paneKey: longKey, address: longKey, state: 'working' })]
+      }),
+      'remote-a',
+      'remote-a',
+      T0 + 900_000
+    )
+    expect(later[0].updatedAt).toBe(items[0].updatedAt)
+    expect(later[0].id).toBe(items[0].id)
+  })
+})
+
+describe('RemoteTracker discovery and polling', () => {
+  it('discovers paired servers and merges bot server entries without duplicates', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a'), env('env-b', 'remote-b'), env('bad/id', 'bad/name')]
+    cli.worktrees = {
+      'remote-a': [worktree({ worktreeId: 'wt-a', agents: [agent({ paneKey: 'pane-a', state: 'working' })] })],
+      'remote-b': [worktree({ worktreeId: 'wt-b', environment: { id: 'env-b', name: 'remote-b' }, agents: [agent({ paneKey: 'pane-b', state: 'blocked' })] })],
+      'remote-c': [worktree({ worktreeId: 'wt-c', environment: { id: '', name: 'remote-c' }, agents: [agent({ paneKey: 'pane-c', state: 'waiting' })] })]
+    }
+    const { tracker } = makeTracker(cli, {
+      discoverBotServers: async () => [
+        { name: 'remote-b', on: 'remote-b' },
+        { name: 'remote-c', on: 'remote-c' },
+        { name: 'bad/selector', on: 'bad/selector' }
+      ],
+      getRemoteBotCount: () => 4
+    })
+    await tracker.pollNow()
+    expect(cli.calls.worktrees).toEqual(['remote-a', 'remote-b', 'remote-c'])
+    expect(tracker.getServers().map((server) => server.selector)).toEqual(['remote-a', 'remote-b', 'remote-c'])
+    const status = tracker.getStatus()
+    expect(status).toMatchObject({
+      enabled: true,
+      ok: true,
+      servers: 3,
+      online: 3,
+      backoff: 0,
+      agents: 3,
+      bots: 4,
+      items: 3,
+      lastPolledAt: T0
+    })
+    expect(status.serverList.map((server) => server.name)).toEqual(['remote-a', 'remote-b', 'remote-c'])
+    expect(tracker.getEntries().map((item) => `${item.hostLabel}:${item.state}`).sort()).toEqual([
+      'remote-a:working',
+      'remote-b:blocked',
+      'remote-c:waiting'
+    ])
+  })
+
+  it('falls back to `bot list` server entries for discovery and caps servers', async () => {
+    const cli = makeCli()
+    cli.environments = []
+    cli.bots = [
+      { id: 'b1', name: 'RemoteBot', agent: 'claude', paused: false, remote: true, server: { name: 'remote-a', on: 'remote-a' } },
+      { id: 'b2', name: 'LocalBot', agent: 'claude', paused: false, remote: false }
+    ]
+    cli.worktrees = { 'remote-a': [worktree({ agents: [agent()] })] }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(cli.calls.bots).toBe(1)
+    expect(cli.calls.worktrees).toEqual(['remote-a'])
+    expect(tracker.getStatus().servers).toBe(1)
+
+    const cappedCli = makeCli()
+    cappedCli.environments = [env('e1', 's1'), env('e2', 's2'), env('e3', 's3')]
+    const { tracker: capped } = makeTracker(cappedCli, { maxServers: 2 })
+    await capped.pollNow()
+    expect(capped.getStatus().servers).toBe(2)
+    expect(cappedCli.calls.worktrees).toEqual(['s1', 's2'])
+  })
+
+  it('applies adaptive intervals and exposes throttled status', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = { 'remote-a': [worktree({ agents: [agent()] })] }
+    const { tracker, changes } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getStatus()).toMatchObject({ pollIntervalMs: 15_000, throttled: false })
+    tracker.setAdaptiveState({ islandVisible: false, orcaVisible: true, orcaFocused: true })
+    expect(tracker.getStatus()).toMatchObject({ pollIntervalMs: 60_000, throttled: true })
+    expect(changes).toContain('adaptive')
+  })
+
+  it('backs off an offline server independently without disturbing healthy servers', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a'), env('env-b', 'remote-b')]
+    let remoteAOk = false
+    cli.worktrees = {
+      'remote-a': async () => {
+        if (!remoteAOk) throw new Error('remote-a unreachable')
+        return [worktree({ worktreeId: 'wt-a', agents: [agent({ paneKey: 'pane-a', state: 'working' })] })]
+      },
+      'remote-b': [worktree({ worktreeId: 'wt-b', agents: [agent({ paneKey: 'pane-b', state: 'working' })] })]
+    }
+    const { tracker, nowRef, logs } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries().map((item) => item.id)).toEqual(['remote:agent:remote-b:pane-b'])
+    let status = tracker.getStatus()
+    expect(status).toMatchObject({ ok: false, online: 1, backoff: 1, servers: 2 })
+    expect(status.lastError).toContain('remote-a')
+    expect(status.serverList.find((server) => server.name === 'remote-a')).toMatchObject({
+      state: 'backoff',
+      consecutiveFailures: 1,
+      nextRetryAt: T0 + 30_000,
+      lastError: 'remote-a unreachable'
+    })
+    expect(status.serverList.find((server) => server.name === 'remote-b')).toMatchObject({
+      state: 'online',
+      consecutiveFailures: 0
+    })
+    expect(logs).toHaveLength(1)
+
+    // Inside the backoff window remote-a is skipped, remote-b still polls.
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    expect(cli.calls.worktrees.filter((sel) => sel === 'remote-a')).toHaveLength(1)
+    expect(cli.calls.worktrees.filter((sel) => sel === 'remote-b')).toHaveLength(2)
+    expect(tracker.getEntries().map((item) => item.id)).toEqual(['remote:agent:remote-b:pane-b'])
+    expect(logs).toHaveLength(1)
+
+    // 30s -> 60s -> 120s cap escalation, logging stops at three failures.
+    nowRef.value = T0 + 30_000
+    await tracker.pollNow()
+    expect(tracker.getStatus().serverList.find((server) => server.name === 'remote-a')).toMatchObject({
+      state: 'backoff',
+      consecutiveFailures: 2,
+      nextRetryAt: T0 + 90_000
+    })
+    expect(logs).toHaveLength(2)
+    nowRef.value = T0 + 90_000
+    await tracker.pollNow()
+    expect(tracker.getStatus().serverList.find((server) => server.name === 'remote-a')).toMatchObject({
+      state: 'backoff',
+      consecutiveFailures: 3,
+      nextRetryAt: T0 + 210_000
+    })
+    expect(logs).toHaveLength(3)
+    nowRef.value = T0 + 210_000
+    await tracker.pollNow()
+    expect(tracker.getStatus().serverList.find((server) => server.name === 'remote-a')).toMatchObject({
+      state: 'backoff',
+      consecutiveFailures: 4,
+      nextRetryAt: T0 + 330_000
+    })
+    expect(logs).toHaveLength(3)
+
+    // Recovery resets the server to online and restores its rows.
+    remoteAOk = true
+    nowRef.value = T0 + 330_000
+    await tracker.pollNow()
+    status = tracker.getStatus()
+    expect(status).toMatchObject({ ok: true, online: 2, backoff: 0 })
+    expect(status.serverList.find((server) => server.name === 'remote-a')).toMatchObject({
+      state: 'online',
+      consecutiveFailures: 0,
+      nextRetryAt: null,
+      lastError: null
+    })
+    expect(tracker.getEntries().map((item) => item.id).sort()).toEqual([
+      'remote:agent:remote-a:pane-a',
+      'remote:agent:remote-b:pane-b'
+    ])
+    expect(logs).toHaveLength(3)
+  })
+
+  it('bounds remote poll concurrency across servers', async () => {
+    const cli = makeCli()
+    cli.environments = Array.from({ length: 6 }, (_, index) => env(`e${index}`, `remote-${index}`))
+    const active = { current: 0, max: 0 }
+    for (let index = 0; index < 6; index += 1) {
+      cli.worktrees[`remote-${index}`] = async () => {
+        active.current += 1
+        active.max = Math.max(active.max, active.current)
+        await new Promise((resolve) => setTimeout(resolve, 4))
+        active.current -= 1
+        return [worktree({ worktreeId: `wt-${index}`, agents: [agent({ paneKey: `pane-${index}` })] })]
+      }
+    }
+    const { tracker } = makeTracker(cli, { maxConcurrency: 3 })
+    await tracker.pollNow()
+    expect(active.max).toBeLessThanOrEqual(3)
+    expect(active.max).toBeGreaterThanOrEqual(1)
+    expect(cli.calls.worktrees).toHaveLength(6)
+    expect(tracker.getStatus().agents).toBe(6)
+  })
+
+  it('sanitizes discovery errors and reports them in status', async () => {
+    const cli = makeCli()
+    cli.environments = async () => {
+      throw new Error('boom\u001b[31m\u0000\nsecond line')
+    }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    const status = tracker.getStatus()
+    expect(status.ok).toBe(false)
+    expect(status.servers).toBe(0)
+    expect(status.lastError).not.toContain('\u001b')
+    expect(status.lastError).not.toContain('\u0000')
+    expect(status.lastError).toContain('second line')
+  })
+})
+
+describe('RemoteTracker unread completion and lifecycle', () => {
+  it('marks completion unread once, notifies after the first poll and clears on markRead/markAllRead', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let agentState = 'working'
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          lastActivityAt: T0,
+          agents: [agent({ paneKey: 'pane-1', state: agentState })]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef, changes } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'working', unread: false })
+    expect(notified).toEqual([])
+
+    // working -> done: unread + one notification.
+    agentState = 'done'
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    let row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(1)
+    expect(notified[0][0]).toMatchObject({ id: 'remote:agent:remote-a:pane-1', hostLabel: 'remote-a' })
+    expect(changes).toContain('poll')
+
+    // Repeating the same done state keeps unread but does not re-notify.
+    nowRef.value = T0 + 30_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(1)
+
+    // markRead clears it and it stays cleared across polls.
+    expect(tracker.markRead('remote:agent:remote-a:pane-1')).toBe(true)
+    expect(tracker.markRead('remote:agent:remote-a:pane-1')).toBe(false)
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    nowRef.value = T0 + 45_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toHaveLength(1)
+
+    // done -> failed is a new terminal transition: unread + notify.
+    agentState = 'failed'
+    nowRef.value = T0 + 60_000
+    await tracker.pollNow()
+    row = tracker.getEntries()[0]
+    expect(row).toMatchObject({ state: 'failed', unread: true })
+    expect(notified).toHaveLength(2)
+
+    // markAllRead clears every unread row.
+    expect(tracker.markAllRead()).toBe(true)
+    expect(tracker.markAllRead()).toBe(false)
+    expect(tracker.getEntries()[0].unread).toBe(false)
+  })
+
+  it('keeps the first poll quiet and marks source-unread completions unread without notifying', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = {
+      'remote-a': [
+        worktree({
+          worktreeId: 'wt-u',
+          unread: true,
+          agents: [agent({ paneKey: 'pane-u', state: 'done' })]
+        })
+      ]
+    }
+    const { tracker, notified } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toEqual([])
+  })
+
+  it('does not mark historical read done rows unread merely because the worktree became active', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let trees: OrcaRemoteWorktree[] = []
+    cli.worktrees = { 'remote-a': () => trees }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
+
+    trees = [
+      worktree({
+        worktreeId: 'wt-new',
+        status: 'active',
+        lastActivityAt: T0 + 15_000,
+        agents: [agent({ paneKey: 'pane-new', state: 'done' })]
+      })
+    ]
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toEqual([])
+
+    // Even with a newer updatedAt, a row that was filtered out in the previous
+    // successful poll must not resurrect as unread/notified.
+    trees = [
+      worktree({
+        worktreeId: 'wt-new',
+        status: 'inactive',
+        sidebarStatus: 'inactive',
+        lastActivityAt: T0 - 3_600_000,
+        agents: [agent({ paneKey: 'pane-new', state: 'done' })]
+      })
+    ]
+    nowRef.value = T0 + 30_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
+    trees = [
+      worktree({
+        worktreeId: 'wt-new',
+        status: 'active',
+        lastActivityAt: T0 + 45_000,
+        agents: [agent({ paneKey: 'pane-new', state: 'done' })]
+      })
+    ]
+    nowRef.value = T0 + 45_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toEqual([])
+  })
+
+  it('disables cleanly and resumes polling when re-enabled', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = { 'remote-a': [worktree({ agents: [agent({ state: 'working' })] })] }
+    const { tracker, changes } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getStatus()).toMatchObject({ enabled: true, servers: 1, items: 1 })
+
+    tracker.setEnabled(false)
+    expect(tracker.getStatus()).toMatchObject({
+      enabled: false,
+      servers: 0,
+      agents: 0,
+      items: 0,
+      lastPolledAt: null
+    })
+    expect(tracker.getEntries()).toEqual([])
+    const callsBefore = cli.calls.worktrees.length
+    await tracker.pollNow()
+    expect(cli.calls.worktrees).toHaveLength(callsBefore)
+
+    tracker.setEnabled(true)
+    await tracker.pollNow()
+    expect(tracker.getStatus()).toMatchObject({ enabled: true, servers: 1, items: 1 })
+    expect(changes).toContain('disabled')
+    expect(changes).toContain('enabled')
+  })
+
+  it('starts and stops its timer loop with the adaptive interval', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = { 'remote-a': [] }
+    const timers: { callback: () => void; ms: number; cleared: boolean }[] = []
+    const { tracker } = makeTracker(cli, {
+      setTimer: (callback, ms) => {
+        const entry = { callback, ms, cleared: false }
+        timers.push(entry)
+        return entry as unknown as ReturnType<typeof setTimeout>
+      },
+      clearTimer: (timer) => {
+        ;(timer as unknown as { cleared: boolean }).cleared = true
+      }
+    })
+    tracker.start()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(timers).toHaveLength(1)
+    expect(timers[0].ms).toBe(15_000)
+    tracker.setAdaptiveState({ islandVisible: false, orcaVisible: true, orcaFocused: true })
+    expect(timers[0].cleared).toBe(true)
+    expect(timers[1].ms).toBe(60_000)
+    tracker.stop()
+    expect(timers[1].cleared).toBe(true)
+  })
+})
+
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitUntil timed out')
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+}
+
+describe('P1 regressions — failure outcomes, recovery, generation and backoff timing', () => {
+  it('P1-1 maps real worktree ps done + mainAgent.outcome failure to failed and notifies as failure', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let state = 'working'
+    let outcome: string | undefined
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          status: 'active',
+          lastActivityAt: T0,
+          agents: [agent({ paneKey: 'pane-1', state, ...(outcome ? { outcome } : {}) })]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0].state).toBe('working')
+
+    state = 'done'
+    outcome = 'failure'
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'failed', unread: true })
+    expect(tracker.getCounts()).toMatchObject({ failed: 1, done: 0 })
+    expect(notified).toHaveLength(1)
+    expect(notified[0][0]).toMatchObject({ state: 'failed' })
+  })
+
+  it('P1-2 preserves previous states across failures/backoff so recovery never re-notifies or flips read rows', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let mode: 'working' | 'done' | 'offline' = 'working'
+    let lastActivity = T0
+    cli.worktrees = {
+      'remote-a': async () => {
+        if (mode === 'offline') throw new Error('remote-a unreachable')
+        return [
+          worktree({
+            worktreeId: 'wt-1',
+            status: 'active',
+            lastActivityAt: lastActivity,
+            agents: [agent({ paneKey: 'pane-1', state: mode })]
+          })
+        ]
+      }
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'working' })
+
+    mode = 'done'
+    nowRef.value = T0 + 1_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(1)
+
+    // Server fails, then is skipped in backoff, then recovers with the same done row.
+    mode = 'offline'
+    nowRef.value = T0 + 2_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
+    expect(notified).toHaveLength(1)
+    expect(tracker.getStatus().lastError).toContain('remote-a unreachable')
+
+    const callsBeforeSkip = cli.calls.worktrees.length
+    nowRef.value = T0 + 10_000
+    await tracker.pollNow()
+    expect(cli.calls.worktrees).toHaveLength(callsBeforeSkip)
+    expect(tracker.getEntries()).toEqual([])
+
+    mode = 'done'
+    nowRef.value = T0 + 32_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(1)
+
+    // Now chase the read state through another failure/backoff/recovery cycle.
+    expect(tracker.markRead('remote:agent:remote-a:pane-1')).toBe(true)
+    mode = 'offline'
+    nowRef.value = T0 + 33_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
+    expect(notified).toHaveLength(1)
+
+    // Even if lastActivityAt advanced while the server was offline, recovery
+    // must not flip the read row back to unread or re-notify.
+    lastActivity = T0 + 40_000
+    mode = 'done'
+    nowRef.value = T0 + 63_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toHaveLength(1)
+  })
+
+  it('P1-2 initializes each server independently: an offline-then-online server baselines quietly', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a'), env('env-b', 'remote-b')]
+    let remoteAOnline = false
+    let remoteBState = 'working'
+    cli.worktrees = {
+      'remote-a': async () => {
+        if (!remoteAOnline) throw new Error('remote-a offline')
+        return [
+          worktree({
+            worktreeId: 'wt-a',
+            environment: { id: 'env-a', name: 'remote-a' },
+            unread: true,
+            lastActivityAt: T0,
+            agents: [agent({ paneKey: 'pane-a', state: 'done' })]
+          })
+        ]
+      },
+      'remote-b': () => [
+        worktree({
+          worktreeId: 'wt-b',
+          environment: { id: 'env-b', name: 'remote-b' },
+          lastActivityAt: T0,
+          agents: [agent({ paneKey: 'pane-b', state: remoteBState })]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries().map((item) => item.id)).toEqual(['remote:agent:remote-b:pane-b'])
+    expect(notified).toEqual([])
+
+    // remote-a succeeds for the first time (quiet baseline despite source unread);
+    // remote-b performs a real working -> done transition and notifies.
+    remoteAOnline = true
+    remoteBState = 'done'
+    // remote-a is still in its 30 s backoff from the failed first poll.
+    nowRef.value = T0 + 30_000
+    await tracker.pollNow()
+    const rows = tracker.getEntries()
+    expect(rows.find((row) => row.id === 'remote:agent:remote-a:pane-a')).toMatchObject({
+      state: 'done',
+      unread: true
+    })
+    expect(rows.find((row) => row.id === 'remote:agent:remote-b:pane-b')).toMatchObject({
+      state: 'done',
+      unread: true
+    })
+    expect(notified).toHaveLength(1)
+    expect(notified[0].map((item) => item.id)).toEqual(['remote:agent:remote-b:pane-b'])
+
+    // A repeat poll keeps the baseline quiet too.
+    nowRef.value = T0 + 45_000
+    await tracker.pollNow()
+    expect(notified).toHaveLength(1)
+  })
+
+  it('P1-2 still notifies when a visible terminal row gets a newer updatedAt', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let lastActivity = T0
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          lastActivityAt: lastActivity,
+          agents: [agent({ paneKey: 'pane-1', state: 'done' })]
+        })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: false })
+    expect(notified).toEqual([])
+
+    lastActivity = T0 + 1_000
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'done', unread: true })
+    expect(notified).toHaveLength(1)
+
+    nowRef.value = T0 + 30_000
+    await tracker.pollNow()
+    expect(notified).toHaveLength(1)
+  })
+
+  it('P1-3 discards an in-flight poll when disabled or stopped mid-flight', async () => {
+    const makeDeferredCli = () => {
+      const cli = makeCli()
+      cli.environments = [env('env-a', 'remote-a')]
+      let resolveTrees: (value: OrcaRemoteWorktree[]) => void = () => {}
+      cli.worktrees = {
+        'remote-a': () =>
+          new Promise<OrcaRemoteWorktree[]>((resolve) => {
+            resolveTrees = resolve
+          })
+      }
+      return { cli, resolve: (value: OrcaRemoteWorktree[]) => resolveTrees(value) }
+    }
+
+    // setEnabled(false) mid-flight must not resurrect rows.
+    const disabled = makeDeferredCli()
+    const { tracker: t1 } = makeTracker(disabled.cli)
+    const pending1 = t1.pollNow()
+    await waitUntil(() => disabled.cli.calls.worktrees.length === 1)
+    t1.setEnabled(false)
+    disabled.resolve([worktree({ agents: [agent({ state: 'working' })] })])
+    await pending1
+    expect(t1.getEntries()).toEqual([])
+    expect(t1.getStatus()).toMatchObject({ enabled: false, items: 0, servers: 0 })
+
+    // stop() mid-flight must also discard the late result.
+    const stopped = makeDeferredCli()
+    const { tracker: t2 } = makeTracker(stopped.cli)
+    t2.start()
+    const pending2 = t2.pollNow()
+    await waitUntil(() => stopped.cli.calls.worktrees.length === 1)
+    t2.stop()
+    stopped.resolve([worktree({ agents: [agent({ state: 'working' })] })])
+    await pending2
+    expect(t2.getEntries()).toEqual([])
+  })
+
+  it('P1-4 commits and notifies a healthy server while another server hangs', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a'), env('env-b', 'remote-b')]
+    let stateA = 'working'
+    let stateB = 'working'
+    let resolveA: ((value: OrcaRemoteWorktree[]) => void) | null = null
+    cli.worktrees = {
+      'remote-a': () => {
+        if (resolveA === null) {
+          return [worktree({ worktreeId: 'wt-a', environment: { id: 'env-a', name: 'remote-a' }, agents: [agent({ paneKey: 'pane-a', state: stateA })] })]
+        }
+        return new Promise<OrcaRemoteWorktree[]>((resolve) => {
+          resolveA = (value) => {
+            resolveA = null
+            resolve(value)
+          }
+        })
+      },
+      'remote-b': () => [
+        worktree({ worktreeId: 'wt-b', environment: { id: 'env-b', name: 'remote-b' }, agents: [agent({ paneKey: 'pane-b', state: stateB })] })
+      ]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toHaveLength(2)
+
+    // Make remote-a hang; remote-b finishes working -> done.
+    let releaseA: (value: OrcaRemoteWorktree[]) => void = () => {}
+    cli.worktrees['remote-a'] = () =>
+      new Promise<OrcaRemoteWorktree[]>((resolve) => {
+        releaseA = resolve
+      })
+    stateB = 'done'
+    nowRef.value = T0 + 15_000
+    let settled = false
+    const pending = tracker.pollNow().then(() => {
+      settled = true
+    })
+    await waitUntil(() => notified.length === 1)
+    // remote-b's done row + notification landed while remote-a is still pending.
+    expect(tracker.getEntries().find((row) => row.id === 'remote:agent:remote-b:pane-b')).toMatchObject({
+      state: 'done',
+      unread: true
+    })
+    expect(notified[0][0].id).toBe('remote:agent:remote-b:pane-b')
+    expect(settled).toBe(false)
+
+    stateA = 'working'
+    releaseA([worktree({ worktreeId: 'wt-a', environment: { id: 'env-a', name: 'remote-a' }, agents: [agent({ paneKey: 'pane-a', state: stateA })] })])
+    await pending
+    expect(tracker.getEntries().some((row) => row.id === 'remote:agent:remote-a:pane-a')).toBe(true)
+  })
+
+  it('P1-4 measures backoff from failure completion time, not poll start', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let rejectCall: (error: unknown) => void = () => {}
+    cli.worktrees = {
+      'remote-a': () =>
+        new Promise<OrcaRemoteWorktree[]>((_resolve, reject) => {
+          rejectCall = reject
+        })
+    }
+    const { tracker, nowRef } = makeTracker(cli)
+    const pending = tracker.pollNow()
+    await waitUntil(() => cli.calls.worktrees.length === 1)
+    // The call hangs for 15 s before failing.
+    nowRef.value = T0 + 15_000
+    rejectCall(new Error('timeout after 15s'))
+    await pending
+    const server = tracker.getStatus().serverList[0]
+    expect(server).toMatchObject({
+      state: 'backoff',
+      consecutiveFailures: 1,
+      nextRetryAt: T0 + 15_000 + 30_000
+    })
+
+    // Inside the window (T0 + 40_000) the retry is skipped; at +30 s it runs.
+    nowRef.value = T0 + 44_999
+    await tracker.pollNow()
+    expect(cli.calls.worktrees).toHaveLength(1)
+    nowRef.value = T0 + 45_000
+    rejectCall = () => {}
+    cli.worktrees['remote-a'] = () => [worktree({ worktreeId: 'wt-1', agents: [agent({ state: 'working' })] })]
+    await tracker.pollNow()
+    expect(cli.calls.worktrees).toHaveLength(2)
+  })
+
+  it('P2 freezes terminal elapsedMs, keeps null-timestamp rows stable and sanitizes error codes', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let state = 'working'
+    let lastActivity: number | null = T0
+    cli.worktrees = {
+      'remote-a': () => [
+        worktree({
+          worktreeId: 'wt-1',
+          lastActivityAt: lastActivity,
+          agents: [agent({ paneKey: 'pane-1', state })]
+        })
+      ]
+    }
+    const { tracker, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ updatedAt: T0 })
+    const workingElapsed = tracker.getEntries()[0].elapsedMs
+    nowRef.value = T0 + 10_000
+    expect(tracker.getEntries()[0].elapsedMs).toBeGreaterThan(workingElapsed)
+
+    state = 'done'
+    nowRef.value = T0 + 15_000
+    await tracker.pollNow()
+    const terminal = tracker.getEntries()[0]
+    expect(terminal.state).toBe('done')
+    const frozen = terminal.elapsedMs
+    nowRef.value = T0 + 3600_000
+    expect(tracker.getEntries()[0].elapsedMs).toBe(frozen)
+
+    // lastActivityAt null must not rewrite updatedAt to now on every poll.
+    lastActivity = null
+    state = 'working'
+    nowRef.value = T0 + 3600_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ updatedAt: 0, startedAt: 0 })
+    nowRef.value = T0 + 3600_000 + 60_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()[0]).toMatchObject({ updatedAt: 0, startedAt: 0 })
+
+    // OrcaCliError codes are sanitized like messages.
+    cli.worktrees = {
+      'remote-a': async () => {
+        throw new OrcaCliError('bad\u001b[31m\u0000code', 'fail\u001b[0m')
+      }
+    }
+    nowRef.value += 60_000
+    await tracker.pollNow()
+    const status = tracker.getStatus()
+    expect(status.lastError).not.toContain('\u001b')
+    expect(status.lastError).not.toContain('\u0000')
+    expect(status.lastError).toContain('bad')
+    expect(status.lastError).toContain('code')
+  })
+})

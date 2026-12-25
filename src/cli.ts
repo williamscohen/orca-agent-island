@@ -20,6 +20,12 @@ import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { win32 as winPath } from 'node:path'
 
+export interface BotServerInfo {
+  name: string
+  /** Selector accepted by `--environment` (usually the paired server name). */
+  on: string
+}
+
 export interface BotInfo {
   id: string
   name: string
@@ -27,6 +33,8 @@ export interface BotInfo {
   paused: boolean
   /** True when the bot is paired to a remote Orca server (`server` object). */
   remote: boolean
+  /** Paired remote server details, present only for remote bots. */
+  server?: BotServerInfo
 }
 
 export type BotItemStatus = 'planned' | 'in_progress' | 'waiting' | 'needs_you' | 'done' | 'canceled'
@@ -63,6 +71,50 @@ export interface BotChat {
   closed: boolean
 }
 
+export interface OrcaEnvironmentEndpoint {
+  id: string
+  kind: string
+  label: string
+  endpoint: string
+}
+
+export interface OrcaEnvironment {
+  id: string
+  name: string
+  hostPlatform: string
+  runtimeId: string
+  endpoints: OrcaEnvironmentEndpoint[]
+}
+
+export interface OrcaRemoteAgent {
+  paneKey: string
+  address: string
+  state: string
+  agentType: string
+  displayName: string | null
+  conversationName: string | null
+  taskTitle: string | null
+  orcaSessionId: string | null
+  /** `mainAgent.outcome` (e.g. `failure`); used to map failed completions. */
+  outcome?: string | null
+}
+
+export interface OrcaRemoteWorktree {
+  worktreeId: string
+  displayName: string
+  repo: string
+  path: string
+  branch: string | null
+  status: string
+  workspaceStatus: string
+  sidebarStatus: string
+  unread: boolean
+  lastActivityAt: number | null
+  liveTerminalCount: number
+  environment: { id: string; name: string }
+  agents: OrcaRemoteAgent[]
+}
+
 export type CliErrorCode =
   | 'cli_not_found'
   | 'cli_timeout'
@@ -72,6 +124,38 @@ export type CliErrorCode =
   | 'invalid_bot'
   | 'invalid_chat'
   | 'invalid_item'
+  | 'invalid_environment'
+
+export const MAX_ENVIRONMENT_SELECTOR_LENGTH = 128
+
+/**
+ * Strictly validates an `--environment <selector>` value. Rejects:
+ *   * non-strings, empty strings and values longer than 128 characters;
+ *   * a leading `-` (would be parsed as a CLI flag);
+ *   * control characters (C0/C1, DEL, U+2028/U+2029);
+ *   * any whitespace (spaces, tabs, newlines, Unicode spaces);
+ *   * path separators (`/` and `\`).
+ */
+export function isValidEnvironmentSelector(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length === 0 || value.length > MAX_ENVIRONMENT_SELECTOR_LENGTH) return false
+  if (value.startsWith('-')) return false
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return false
+  if (/\s/.test(value)) return false
+  if (/[\\/]/.test(value)) return false
+  return true
+}
+
+function assertEnvironmentSelector(environment: unknown): string | undefined {
+  if (environment === undefined) return undefined
+  if (!isValidEnvironmentSelector(environment)) {
+    throw new OrcaCliError(
+      'invalid_environment',
+      '远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。'
+    )
+  }
+  return environment
+}
 
 export class OrcaCliError extends Error {
   constructor(
@@ -345,10 +429,108 @@ function toChat(raw: unknown): BotChat | null {
   }
 }
 
+function optionalText(value: unknown, max = 512): string | null {
+  if (typeof value !== 'string') return null
+  const cleaned = sanitizeCliText(value, max)
+  return cleaned ? cleaned : null
+}
+
+function textField(value: unknown, max = 512): string {
+  return sanitizeCliText(value, max)
+}
+
+function toEnvironment(raw: unknown): OrcaEnvironment | null {
+  if (!isRecord(raw)) return null
+  const id = textField(raw.id, 200)
+  const name = textField(raw.name, 200)
+  if (!id && !name) return null
+  const endpoints = Array.isArray(raw.endpoints)
+    ? raw.endpoints.flatMap((entry) => {
+        if (!isRecord(entry)) return []
+        const endpoint = textField(entry.endpoint, 512)
+        if (!endpoint) return []
+        return [
+          {
+            id: textField(entry.id, 200),
+            kind: textField(entry.kind, 64),
+            label: textField(entry.label, 120),
+            endpoint
+          }
+        ]
+      })
+    : []
+  return {
+    id,
+    name: name || id,
+    hostPlatform: textField(raw.hostPlatform, 64),
+    runtimeId: textField(raw.runtimeId, 200),
+    endpoints
+  }
+}
+
+function toRemoteAgent(raw: unknown): OrcaRemoteAgent | null {
+  if (!isRecord(raw)) return null
+  const paneKey = textField(raw.paneKey, 512)
+  const address = textField(raw.address, 512)
+  if (!paneKey && !address) return null
+  const mainAgent = isRecord(raw.mainAgent) ? raw.mainAgent : null
+  const outcome = mainAgent ? optionalText(mainAgent.outcome, 64) : null
+  return {
+    paneKey,
+    address,
+    state: textField(raw.state, 64),
+    agentType: textField(raw.agentType, 128),
+    displayName: optionalText(raw.displayName, 300),
+    conversationName: optionalText(raw.conversationName, 300),
+    taskTitle: optionalText(raw.taskTitle, 300),
+    orcaSessionId: optionalText(raw.orcaSessionId, 256),
+    ...(outcome ? { outcome } : {})
+  }
+}
+
+function toRemoteWorktree(raw: unknown): OrcaRemoteWorktree | null {
+  if (!isRecord(raw)) return null
+  const worktreeId = textField(raw.worktreeId, 512) || textField(raw.id, 512)
+  if (!worktreeId) return null
+  const rawEnvironment = isRecord(raw.environment) ? raw.environment : null
+  const environmentId = rawEnvironment ? textField(rawEnvironment.id, 200) : ''
+  const environmentName = rawEnvironment ? textField(rawEnvironment.name, 200) : ''
+  const lastActivityAt = asNullableNumber(raw.lastActivityAt)
+  const liveTerminalCountRaw = asNullableNumber(raw.liveTerminalCount)
+  const liveTerminalCount =
+    liveTerminalCountRaw !== null && liveTerminalCountRaw >= 0
+      ? Math.trunc(liveTerminalCountRaw)
+      : 0
+  const displayName = textField(raw.displayName, 300)
+  const repo = textField(raw.repo, 300)
+  return {
+    worktreeId,
+    displayName: displayName || repo || worktreeId.slice(0, 300),
+    repo,
+    path: textField(raw.path, 1024),
+    branch: optionalText(raw.branch, 300),
+    status: textField(raw.status, 64),
+    workspaceStatus: textField(raw.workspaceStatus, 64),
+    sidebarStatus: textField(raw.sidebarStatus, 64),
+    unread: raw.unread === true,
+    lastActivityAt,
+    liveTerminalCount,
+    environment: { id: environmentId, name: environmentName },
+    agents: Array.isArray(raw.agents)
+      ? raw.agents.flatMap((entry) => {
+          const agent = toRemoteAgent(entry)
+          return agent ? [agent] : []
+        })
+      : []
+  }
+}
+
 export interface ListItemsOptions {
   status?: string
   limit?: number
   all?: boolean
+  /** Paired Remote Orca Server selector (`--environment`). */
+  environment?: string
 }
 
 export interface ExecResult {
@@ -489,13 +671,20 @@ export class OrcaCli {
       if (!isRecord(raw)) return []
       const name = asString(raw.name).trim()
       if (!name) return []
+      const server = isRecord(raw.server)
+        ? {
+            name: textField(raw.server.name, 160) || textField(raw.server.on, 160),
+            on: textField(raw.server.on, 160) || textField(raw.server.name, 160)
+          }
+        : null
       return [
         {
           id: asString(raw.id),
           name,
           agent: asString(raw.agent),
           paused: raw.paused === true,
-          remote: isRecord(raw.server)
+          remote: isRecord(raw.server),
+          ...(server && (server.name || server.on) ? { server } : {})
         }
       ]
     })
@@ -504,7 +693,10 @@ export class OrcaCli {
   /** Lists one bot's open items (`orca bot item list --bot <name> --json`). */
   async listItems(bot: string, options: ListItemsOptions = {}): Promise<OrcaCliItem[]> {
     if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
-    const args = ['bot', 'item', 'list', '--bot', bot.trim()]
+    const environment = assertEnvironmentSelector(options.environment)
+    const args = ['bot', 'item', 'list']
+    if (environment) args.push('--environment', environment)
+    args.push('--bot', bot.trim())
     const status = typeof options.status === 'string' ? options.status.trim() : ''
     if (status) args.push('--status', status)
     if (options.all === true) args.push('--all')
@@ -523,10 +715,13 @@ export class OrcaCli {
     })
   }
 
-  /** Lists a bot's chats (`orca bot chats --bot <name> --json`). */
-  async listChats(bot: string, options: { all?: boolean } = {}): Promise<BotChat[]> {
+  /** Lists a bot's chats (`orca bot chats [--environment <selector>] --bot <name> --json`). */
+  async listChats(bot: string, options: { all?: boolean; environment?: string } = {}): Promise<BotChat[]> {
     if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
-    const args = ['bot', 'chats', '--bot', bot.trim()]
+    const environment = assertEnvironmentSelector(options.environment)
+    const args = ['bot', 'chats']
+    if (environment) args.push('--environment', environment)
+    args.push('--bot', bot.trim())
     if (options.all === true) args.push('--all')
     args.push('--json')
     const result = await this.call(args)
@@ -579,11 +774,41 @@ export class OrcaCli {
     await this.call(['window', 'focus', 'main', '--json'])
   }
 
-  /** Opens a bot chat tab and focuses it. */
-  async openBotChat(chatId: string, bot: string): Promise<void> {
+  /** Opens a bot chat tab and focuses it (local or paired remote server). */
+  async openBotChat(chatId: string, bot: string, environment?: string): Promise<void> {
     if (!chatId.trim()) throw new OrcaCliError('invalid_chat', '会话 id 为空。')
     if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
-    await this.call(['bot', 'chats', 'open', chatId.trim(), '--bot', bot.trim(), '--focus', '--json'])
+    const selector = assertEnvironmentSelector(environment)
+    const args = ['bot', 'chats', 'open', chatId.trim(), '--bot', bot.trim()]
+    if (selector) args.push('--environment', selector)
+    args.push('--focus', '--json')
+    await this.call(args)
+  }
+
+  /** Lists paired Remote Orca Servers (`orca environment list --json`). */
+  async listEnvironments(): Promise<OrcaEnvironment[]> {
+    const result = await this.call(['environment', 'list', '--json'])
+    if (!isRecord(result) || !Array.isArray(result.environments)) {
+      throw new OrcaCliError('cli_bad_output', 'orca environment list 返回的服务器列表格式异常。')
+    }
+    return result.environments.flatMap((raw) => {
+      const environment = toEnvironment(raw)
+      return environment ? [environment] : []
+    })
+  }
+
+  /** Lists a remote server's worktrees and agents (`orca worktree ps --environment <selector> --json`). */
+  async listWorktreePs(environment: string): Promise<OrcaRemoteWorktree[]> {
+    const selector = assertEnvironmentSelector(environment)
+    if (!selector) throw new OrcaCliError('invalid_environment', '未指定远程服务器选择器。')
+    const result = await this.call(['worktree', 'ps', '--environment', selector, '--json'])
+    if (!isRecord(result) || !Array.isArray(result.worktrees)) {
+      throw new OrcaCliError('cli_bad_output', 'orca worktree ps 返回的工作区列表格式异常。')
+    }
+    return result.worktrees.flatMap((raw) => {
+      const worktree = toRemoteWorktree(raw)
+      return worktree ? [worktree] : []
+    })
   }
 
   private async call(args: string[]): Promise<unknown> {
@@ -596,7 +821,7 @@ export class OrcaCli {
     const envelope = parseEnvelope(result.stdout)
     if (envelope?.ok === true) return envelope.result ?? null
     if (envelope?.ok === false) {
-      const code = asString(envelope.error?.code) || 'cli_error'
+      const code = sanitizeCliText(envelope.error?.code, 128) || 'cli_error'
       const message =
         sanitizeCliText(envelope.error?.message) || `orca 退出码 ${result.code}`
       throw new OrcaCliError(code, message)

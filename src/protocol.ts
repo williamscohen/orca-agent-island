@@ -235,6 +235,21 @@ function isOptionalText(value: unknown, max = 2048): value is string | undefined
   return value === undefined || isText(value, 0, max)
 }
 
+/** Mirrors `isValidEnvironmentSelector` without pulling Node-only CLI code
+ *  into the panel/helper bundle: no leading `-`, control chars, whitespace or
+ *  path separators; 1..128 chars. */
+function isEnvironmentSelector(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= 128 &&
+    !value.startsWith('-') &&
+    !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value) &&
+    !/\s/.test(value) &&
+    !/[\\/]/.test(value)
+  )
+}
+
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
@@ -265,6 +280,7 @@ function isHelperPlatform(value: unknown): value is HelperPlatform {
 
 function isJumpTarget(value: unknown): value is JumpTarget {
   if (!isRecord(value)) return false
+  if (value.environment !== undefined && !isEnvironmentSelector(value.environment)) return false
   if (value.type === 'terminal') {
     return (
       isText(value.terminalId, 1, 512) &&
@@ -303,6 +319,7 @@ function isIslandItem(value: unknown): value is IslandItemView {
   if (!isOptionalText(value.question, 4000)) return false
   if (!isOptionalText(value.botName, 256)) return false
   if (value.itemNumber !== undefined && !isFiniteNumber(value.itemNumber)) return false
+  if (!isOptionalText(value.hostLabel, 256)) return false
   if (value.avatarKey !== undefined && !isAvatarKey(value.avatarKey)) return false
   if (value.avatarBg !== undefined && !isAvatarBg(value.avatarBg)) return false
   if (value.avatarEmoji !== undefined && !isAvatarEmoji(value.avatarEmoji)) return false
@@ -782,23 +799,35 @@ function finiteOr(value: unknown, fallback: number): number {
 
 function sanitizeSnapshotTarget(target: JumpTarget | undefined): JumpTarget | undefined {
   if (!target || typeof target !== 'object') return undefined
+  const environment =
+    target.environment !== undefined && isEnvironmentSelector(target.environment)
+      ? target.environment
+      : undefined
+  const withEnvironment = <T extends JumpTarget>(next: T): T =>
+    environment ? ({ ...next, environment } as T) : next
   if (target.type === 'terminal') {
     const terminalId = clipRawText(target.terminalId ?? '', 512)
     if (!terminalId.trim()) return undefined
     const workspaceId = target.workspaceId === undefined ? undefined : clipRawText(target.workspaceId, 512)
     if (workspaceId !== undefined) {
-      return workspaceId.trim() ? { type: 'terminal', terminalId, workspaceId } : { type: 'terminal', terminalId }
+      return workspaceId.trim()
+        ? withEnvironment({ type: 'terminal', terminalId, workspaceId })
+        : withEnvironment({ type: 'terminal', terminalId })
     }
-    return { type: 'terminal', terminalId }
+    return withEnvironment({ type: 'terminal', terminalId })
   }
   if (target.type === 'workspace') {
     const workspaceId = clipRawText(target.workspaceId ?? '', 512)
-    return workspaceId.trim() ? { type: 'workspace', workspaceId } : undefined
+    return workspaceId.trim()
+      ? withEnvironment({ type: 'workspace', workspaceId })
+      : undefined
   }
   if (target.type === 'bot_chat') {
     const bot = clipRawText(target.bot ?? '', 256)
     const chatId = clipRawText(target.chatId ?? '', 512)
-    return bot.trim() && chatId.trim() ? { type: 'bot_chat', bot, chatId } : undefined
+    return bot.trim() && chatId.trim()
+      ? withEnvironment({ type: 'bot_chat', bot, chatId })
+      : undefined
   }
   return undefined
 }
@@ -825,7 +854,16 @@ function sanitizeSnapshotItem(item: IslandItemView): IslandItemView | null {
     elapsedMs: finiteOr(item.elapsedMs, 0)
   }
   const optionalText = (
-    key: 'subtitle' | 'agent' | 'workspaceId' | 'workspaceName' | 'terminalId' | 'sessionId' | 'question' | 'botName',
+    key:
+      | 'subtitle'
+      | 'agent'
+      | 'workspaceId'
+      | 'workspaceName'
+      | 'terminalId'
+      | 'sessionId'
+      | 'question'
+      | 'botName'
+      | 'hostLabel',
     max: number
   ): void => {
     const value = item[key]
@@ -839,6 +877,7 @@ function sanitizeSnapshotItem(item: IslandItemView): IslandItemView | null {
   optionalText('sessionId', 512)
   optionalText('question', 4000)
   optionalText('botName', 256)
+  optionalText('hostLabel', 256)
   if (isAvatarKey(item.avatarKey)) out.avatarKey = item.avatarKey
   if (isAvatarBg(item.avatarBg)) out.avatarBg = item.avatarBg
   if (isAvatarEmoji(item.avatarEmoji)) out.avatarEmoji = item.avatarEmoji

@@ -17,7 +17,7 @@ import {
   type SnapshotMessage,
   type WorkerToHelperMessage
 } from '../src/protocol'
-import type { IslandItemView } from '../src/types'
+import type { IslandItemView, JumpTarget } from '../src/types'
 
 function makeItem(index = 1): IslandItemView {
   return {
@@ -867,5 +867,114 @@ describe('remote Bot home target protocol support (Issue #21)', () => {
     }
     const fitted = fitSnapshotMessage({ ...SNAPSHOT, seq: 14, items: [item] })
     expect(fitted.items[0].target).toBeUndefined()
+  })
+})
+
+describe('round 2 open_bot_chat and target hardening (Issue #21)', () => {
+  it('accepts chat-less open_bot_chat with itemId and preserves optional chatId', () => {
+    const chatless: HelperToWorkerMessage = {
+      type: 'open_bot_chat',
+      itemId: 'remote:agent:remote-a:pane-bot',
+      bot: 'RemoteAlpha'
+    }
+    const decoded = decodeHelperLine(JSON.stringify(chatless))
+    expect(decoded.ok).toBe(true)
+    if (decoded.ok) expect(decoded.message).toEqual(chatless)
+    const line = encodeHelperMessage(chatless)
+    expect(line).toBe(
+      '{"type":"open_bot_chat","itemId":"remote:agent:remote-a:pane-bot","bot":"RemoteAlpha"}\n'
+    )
+    expect(line).not.toContain('chatId')
+    expect(decodeHelperLine(line).ok).toBe(true)
+
+    const withChat: HelperToWorkerMessage = {
+      type: 'open_bot_chat',
+      bot: 'LocalBot',
+      chatId: 'chat-1'
+    }
+    const decodedChat = decodeHelperLine(JSON.stringify(withChat))
+    expect(decodedChat.ok).toBe(true)
+    if (decodedChat.ok) expect(decodedChat.message).toEqual(withChat)
+  })
+
+  it('rejects local chat-less and malformed open_bot_chat payloads', () => {
+    const bad: unknown[] = [
+      { type: 'open_bot_chat', bot: 'LocalBot' },
+      { type: 'open_bot_chat', bot: 'LocalBot', chatId: '' },
+      { type: 'open_bot_chat', bot: 'LocalBot', chatId: '-flag' },
+      { type: 'open_bot_chat', bot: 'LocalBot', chatId: 'chat\n1' },
+      { type: 'open_bot_chat', bot: 'LocalBot', itemId: '', chatId: 'chat-1' },
+      { type: 'open_bot_chat', bot: 'LocalBot', itemId: 'bad\nitem', chatId: 'chat-1' },
+      { type: 'open_bot_chat', bot: '', itemId: 'i1' },
+      { type: 'open_bot_chat', bot: '   ', itemId: 'i1' },
+      { type: 'open_bot_chat', bot: 'bad\nbot', itemId: 'i1' },
+      { type: 'open_bot_chat', bot: 'RemoteAlpha', itemId: 'i1', chatId: 42 }
+    ]
+    for (const payload of bad) {
+      const result = decodeHelperLine(JSON.stringify(payload))
+      expect(result.ok, JSON.stringify(payload)).toBe(false)
+    }
+  })
+
+  it('rejects control characters and flag-like ids in bot_chat targets', () => {
+    const baseItem = (target: JumpTarget): IslandItemView => ({
+      ...makeItem(1),
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'RemoteAlpha',
+      hostLabel: 'remote-a',
+      title: 'RemoteAlpha',
+      target
+    })
+    const validRemote: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      environment: 'remote-a',
+      botId: 'bot-1',
+      environmentId: 'env-a',
+      workspaceId: 'wt-bot'
+    }
+    const badTargets: JumpTarget[] = [
+      { ...validRemote, bot: 'bad\u0000bot' },
+      { ...validRemote, chatId: 'bad\nchat' },
+      { ...validRemote, botId: 'bad\u0001id' },
+      { ...validRemote, environmentId: 'bad\u007fid' },
+      { ...validRemote, workspaceId: 'bad\u2028id' },
+      { type: 'bot_chat', bot: 'LocalBot', chatId: '-flag' },
+      { ...validRemote, chatId: '-flag' }
+    ]
+    for (const target of badTargets) {
+      const snapshot: SnapshotMessage = { ...SNAPSHOT, seq: 20, items: [baseItem(target)] }
+      expect(decodeWorkerLine(JSON.stringify(snapshot)).ok, JSON.stringify(target)).toBe(false)
+    }
+
+    const fitted = fitSnapshotMessage({
+      ...SNAPSHOT,
+      seq: 21,
+      items: [
+        baseItem({
+          type: 'bot_chat',
+          bot: 'RemoteAlpha',
+          environment: 'remote-a',
+          chatId: 'bad\u0000chat',
+          botId: 'bad\u0001id',
+          environmentId: 'bad\u0002id',
+          workspaceId: 'wt-bot'
+        })
+      ]
+    })
+    expect(fitted.items[0].target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      environment: 'remote-a',
+      workspaceId: 'wt-bot'
+    })
+
+    const badBot = fitSnapshotMessage({
+      ...SNAPSHOT,
+      seq: 22,
+      items: [baseItem({ ...validRemote, bot: 'bad\u0000bot' })]
+    })
+    expect(badBot.items[0].target).toBeUndefined()
   })
 })

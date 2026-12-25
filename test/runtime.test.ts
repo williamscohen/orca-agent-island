@@ -3616,3 +3616,221 @@ describe('remote Bot kind, snapshot target and dedupe rules (Issue #21)', () => 
     )
   })
 })
+
+describe('round 2 remote Bot dedupe across environment spellings (Issue #21)', () => {
+  const homeRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'remote:agent:remote-a:pane-bot',
+    kind: 'bot',
+    source: 'terminal',
+    state: 'working',
+    unread: false,
+    title: '远程 Bot 任务',
+    subtitle: '远程 remote-a · RemoteAlpha',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    workspaceId: 'wt-bot',
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      workspaceId: 'wt-bot',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  const botItemRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:item:runtime:env-a:RemoteAlpha:7',
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'blocked',
+    unread: false,
+    title: '远程 Bot 事项',
+    subtitle: '远程 remote-a · Bot · RemoteAlpha · #7',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    itemNumber: 7,
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'runtime:env-a',
+      environmentId: 'env-a',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  const botChatRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:chat:runtime:env-a:RemoteAlpha:chat-1',
+    kind: 'bot',
+    source: 'bot_chat',
+    state: 'working',
+    unread: false,
+    title: '远程会话标题',
+    subtitle: '远程 remote-a · Bot 会话 · RemoteAlpha',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'runtime:env-a',
+      environmentId: 'env-a',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  it('dedupes BotTracker runtime:env-a rows with RemoteTracker remote-a rows by environmentId', () => {
+    const rich = botItemRow()
+    const deduped = dedupeBotItems([], [rich], [homeRow()])
+    expect(deduped.map((row) => row.id)).toEqual([rich.id])
+
+    const merged = dedupeBotItems([], [botChatRow()], [homeRow({ agent: undefined })])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({
+      id: homeRow().id,
+      kind: 'bot',
+      botName: 'RemoteAlpha',
+      title: '远程会话标题',
+      agent: 'claude',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        environmentId: 'env-a'
+      }
+    })
+    expect(merged.map((row) => row.id)).not.toContain(botChatRow().id)
+  })
+
+  it('folds remote history across environment spellings and isolates other environment ids', () => {
+    const older = homeRow({
+      id: 'remote:agent:remote-a:old',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 3000
+    })
+    const newer = homeRow({
+      id: 'remote:agent:remote-a:new',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 1000
+    })
+    const active = botItemRow({
+      id: 'bot:item:runtime:env-a:RemoteAlpha:9',
+      state: 'blocked',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'runtime:env-a',
+        environmentId: 'env-a',
+        botId: 'bot-1'
+      }
+    })
+    const withActive = dedupeBotItems([], [active], [older, newer])
+    expect(withActive.map((row) => row.id)).toEqual([active.id])
+
+    const otherEnvActive = botItemRow({
+      id: 'bot:item:runtime:env-b:RemoteAlpha:9',
+      state: 'blocked',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'runtime:env-b',
+        environmentId: 'env-b',
+        botId: 'bot-2'
+      }
+    })
+    const isolated = dedupeBotItems([], [otherEnvActive], [older, newer])
+    expect(isolated.map((row) => row.id).sort()).toEqual([otherEnvActive.id, newer.id].sort())
+  })
+
+  it('falls back to the raw selector when environmentId is missing', () => {
+    const older = homeRow({
+      id: 'remote:agent:remote-a:old',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 3000,
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        botId: 'bot-1'
+      }
+    })
+    const newer = homeRow({
+      id: 'remote:agent:remote-a:new',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 1000,
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        botId: 'bot-1'
+      }
+    })
+    // Different spellings without an environmentId stay separate, so the
+    // runtime:env-a active row does not hide remote-a history.
+    const otherSpelling = botItemRow({
+      id: 'bot:item:runtime:env-a:RemoteAlpha:9',
+      state: 'blocked',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'runtime:env-a',
+        botId: 'bot-1'
+      }
+    })
+    const folded = dedupeBotItems([], [otherSpelling], [older, newer])
+    expect(folded.map((row) => row.id).sort()).toEqual([otherSpelling.id, newer.id].sort())
+  })
+
+  it('drops flag-like chat ids in snapshot targets', () => {
+    const remote = toSnapshotItem(
+      homeRow({
+        target: {
+          type: 'bot_chat',
+          bot: 'RemoteAlpha',
+          chatId: '-flag',
+          environment: 'remote-a',
+          botId: 'bot-1'
+        }
+      })
+    )
+    expect(remote.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      environment: 'remote-a',
+      botId: 'bot-1'
+    })
+    const local = toSnapshotItem(
+      homeRow({
+        target: { type: 'bot_chat', bot: 'LocalBot', chatId: '-flag', botId: 'bot-local' }
+      })
+    )
+    expect(local.target).toBeUndefined()
+  })
+})

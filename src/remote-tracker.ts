@@ -383,6 +383,13 @@ function resolveRemoteBotId(
   }
 }
 
+function remoteBotChatId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.startsWith('-')) return undefined
+  return clipText(trimmed, 500)
+}
+
 function remoteBotTarget(
   worktree: OrcaRemoteWorktree,
   botName: string,
@@ -392,10 +399,11 @@ function remoteBotTarget(
 ): JumpTarget {
   const environmentId = (worktree.environment?.id ?? '').trim()
   const workspaceId = clipText(worktree.worktreeId, 500)
+  const chatId = remoteBotChatId(agent?.orcaSessionId)
   return {
     type: 'bot_chat',
     bot: botName,
-    ...(agent?.orcaSessionId ? { chatId: clipText(agent.orcaSessionId, 500) } : {}),
+    ...(chatId ? { chatId } : {}),
     environment: selector,
     ...(environmentId ? { environmentId: clipText(environmentId, 200) } : {}),
     ...(workspaceId ? { workspaceId } : {}),

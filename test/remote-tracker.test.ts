@@ -2201,3 +2201,57 @@ describe('remote Bot home projection (Issue #21)', () => {
     expect(tracker.getEntries()[0].title).toBe('Second remote bot task')
   })
 })
+
+describe('remote Bot chatId flag hardening (Issue #21 round 2)', () => {
+  it('omits flag-like orcaSessionId chat ids from remote bot_chat targets', () => {
+    for (const orcaSessionId of ['-flag', ' -flag', '  --all']) {
+      const items = projectRemoteWorktree(
+        worktree({
+          worktreeId: 'wt-bot',
+          displayName: 'RemoteAlpha',
+          bot: 'RemoteAlpha',
+          botHome: true,
+          status: 'working',
+          agents: [
+            agent({
+              paneKey: 'pane-bot',
+              state: 'working',
+              taskTitle: 'Task',
+              orcaSessionId
+            })
+          ]
+        }),
+        'remote-a',
+        'remote-a',
+        T0
+      )
+      expect(items).toHaveLength(1)
+      expect(items[0].target).toMatchObject({
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        environment: 'remote-a',
+        workspaceId: 'wt-bot'
+      })
+      expect(items[0].target && 'chatId' in items[0].target).toBe(false)
+    }
+  })
+
+  it('keeps a normal orcaSessionId as chatId', () => {
+    const items = projectRemoteWorktree(
+      worktree({
+        worktreeId: 'wt-bot',
+        displayName: 'RemoteAlpha',
+        bot: 'RemoteAlpha',
+        botHome: true,
+        status: 'working',
+        agents: [
+          agent({ paneKey: 'pane-bot', state: 'working', taskTitle: 'Task', orcaSessionId: 'chat-1' })
+        ]
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(items[0].target).toMatchObject({ type: 'bot_chat', bot: 'RemoteAlpha', chatId: 'chat-1' })
+  })
+})

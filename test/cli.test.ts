@@ -1237,3 +1237,33 @@ describe('OrcaCli desktop windows and Bot window opener (Issue #21)', () => {
     expect(percentCalls.calls[0].args[3]).toContain('--bot "50 done bot"')
   })
 })
+
+describe('openBotChat flag-like chat id rejection (Issue #21 round 2)', () => {
+  it('rejects chat ids starting with - before spawning', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { opened: true } })
+    const cli = makeCli(exec)
+    for (const chatId of ['-flag', ' -flag', '  --all']) {
+      await expect(cli.openBotChat(chatId, 'RemoteAlpha')).rejects.toMatchObject({
+        code: 'invalid_chat'
+      })
+    }
+    await expect(cli.openBotChat('-flag', 'RemoteAlpha', 'remote-a')).rejects.toMatchObject({
+      code: 'invalid_chat'
+    })
+    expect(calls).toHaveLength(0)
+    // Non-flag chat ids keep their normal command shape.
+    await cli.openBotChat('chat-1', 'RemoteAlpha', 'remote-a')
+    expect(calls[0].args).toEqual([
+      'bot',
+      'chats',
+      'open',
+      'chat-1',
+      '--bot',
+      'RemoteAlpha',
+      '--environment',
+      'remote-a',
+      '--focus',
+      '--json'
+    ])
+  })
+})

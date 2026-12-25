@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { OrcaCli } from '../src/cli'
@@ -17,7 +17,7 @@ import {
   type RuntimeOverrides
 } from '../src/main'
 import type { IslandActionResult, IslandStateView, JumpResponse } from '../src/types'
-import { createMockOrca, waitFor, type MockOrca } from './helpers/fakes'
+import { createFakeSpawn, createMockOrca, waitFor, type MockOrca } from './helpers/fakes'
 
 let tempRoot = ''
 const clock = { t: 1_700_000_000_000 }
@@ -683,5 +683,136 @@ describe('remote Bot home rows in runtime state and jumps (Issue #21)', () => {
     ])
     expect(extraCalls.openBotWindow).toEqual([['bot-1', 'runtime:env-a']])
     expect(backend.calls.focusMainWindow).toBe(0)
+  })
+})
+
+describe('round 2 chatless remote open_bot_chat helper messages (Issue #21)', () => {
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'issue21-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  it('focuses a remote Bot window from a chat-less open_bot_chat and rejects local chat-less targets', async () => {
+    const custom = await createCustomHelper()
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    const extraCalls = {
+      listWindows: 0,
+      focusWindow: [] as string[],
+      openBotWindow: [] as (string | undefined)[][]
+    }
+    Object.assign(backend.cli as object, {
+      async listWindows() {
+        extraCalls.listWindows += 1
+        return [
+          {
+            windowKey: 'bot-win',
+            kind: 'bot',
+            title: 'RemoteAlpha (remote-a)',
+            focused: true,
+            live: true,
+            claims: [{ kind: 'bot', hostId: 'runtime:env-a', botId: 'bot-1' }],
+            view: { activeWorkspace: null }
+          }
+        ]
+      },
+      async focusWindow(windowKey: string) {
+        extraCalls.focusWindow.push(windowKey)
+      },
+      async openBotWindow(bot: string, host?: string) {
+        extraCalls.openBotWindow.push([bot, host])
+      }
+    })
+    backend.state.environments = [
+      { id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }
+    ]
+    backend.state.bots = [
+      {
+        id: 'bot-1',
+        name: 'RemoteAlpha',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      }
+    ]
+    backend.state.items = { RemoteAlpha: [] }
+    backend.state.chats = { RemoteAlpha: [] }
+    backend.state.worktrees = {
+      'remote-a': [
+        remoteWorktree({
+          worktreeId: 'wt-helper',
+          displayName: 'RemoteAlpha',
+          repo: 'remotealpha-home',
+          workspaceKind: 'bot-home',
+          bot: 'RemoteAlpha',
+          botHome: true,
+          botOwner: { botId: 'bot-1' },
+          status: 'working',
+          agents: [
+            {
+              paneKey: 'pane-helper',
+              address: 'term_helper',
+              state: 'working',
+              agentType: 'claude',
+              displayName: null,
+              conversationName: null,
+              taskTitle: 'Helper 跳转任务',
+              orcaSessionId: null
+            }
+          ]
+        })
+      ]
+    }
+
+    const spawn = createFakeSpawn((child) => {
+      child.sendReady('win32-x64', '0.1.1')
+    })
+    const runtime = await boot(mock, backend, { spawn: spawn.spawn })
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    const child = spawn.records[0].child
+
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-helper')
+    )
+    const row = runtime.getState().items.find(
+      (item) => item.id === 'remote:agent:remote-a:pane-helper'
+    )!
+    expect(row.target).toMatchObject({ type: 'bot_chat', bot: 'RemoteAlpha', environment: 'remote-a' })
+    expect(row.target && 'chatId' in row.target).toBe(false)
+
+    child.emitStdout(
+      `${JSON.stringify({ type: 'open_bot_chat', itemId: row.id, bot: 'RemoteAlpha' })}\n`
+    )
+    await waitFor(() => extraCalls.focusWindow.length === 1)
+    expect(extraCalls.focusWindow).toEqual(['bot-win'])
+    expect(backend.calls.openBotChat).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([])
+    expect(backend.calls.focusMainWindow).toBe(0)
+
+    // A local target without a chatId is rejected cleanly (no throw, no calls).
+    const callsBefore = {
+      focusMain: backend.calls.focusMainWindow,
+      openChat: backend.calls.openBotChat.length,
+      focusWindow: extraCalls.focusWindow.length,
+      openWindow: extraCalls.openBotWindow.length
+    }
+    const localRejected = await runtime.runJump({ type: 'bot_chat', bot: 'LocalBot' })
+    expect(localRejected.ok).toBe(false)
+    expect(localRejected.error?.code).toBe('invalid_target')
+    child.emitStdout(
+      `${JSON.stringify({ type: 'open_bot_chat', itemId: 'missing-local-item', bot: 'LocalBot' })}\n`
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(backend.calls.focusMainWindow).toBe(callsBefore.focusMain)
+    expect(backend.calls.openBotChat.length).toBe(callsBefore.openChat)
+    expect(extraCalls.focusWindow.length).toBe(callsBefore.focusWindow)
+    expect(extraCalls.openBotWindow.length).toBe(callsBefore.openWindow)
+    expect(runtime.getState().helper.running).toBe(true)
   })
 })

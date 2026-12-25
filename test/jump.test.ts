@@ -1015,3 +1015,129 @@ describe('executeJump — local Bot side windows (Issue #21)', () => {
     expect(callNames(h)).toEqual(['listWindows', 'focusWindow', 'openBotChat'])
   })
 })
+
+describe('round 2 remote Bot jump hardening (Issue #21)', () => {
+  const remoteTarget = {
+    type: 'bot_chat' as const,
+    bot: 'RemoteAlpha',
+    chatId: 'chat-1',
+    environment: 'remote-a',
+    environmentId: 'env-a',
+    botId: 'bot-1',
+    workspaceId: 'wt-1'
+  }
+
+  it('rejects flag-like chat ids for local and remote targets', () => {
+    expect(isJumpTarget({ type: 'bot_chat', bot: 'LocalBot', chatId: '-flag' })).toBe(false)
+    expect(isJumpTarget({ type: 'bot_chat', bot: 'LocalBot', chatId: '  -flag' })).toBe(false)
+    expect(
+      isJumpTarget({ type: 'bot_chat', bot: 'RemoteAlpha', chatId: '-flag', environment: 'remote-a' })
+    ).toBe(false)
+    expect(
+      isJumpTarget({ type: 'bot_chat', bot: 'RemoteAlpha', chatId: 'chat-1', environment: 'remote-a' })
+    ).toBe(true)
+  })
+
+  it('ignores local claims when a remote target has no environmentId', async () => {
+    const h = makeWindowHarness({
+      windows: [
+        win({
+          windowKey: 'local-claim-win',
+          kind: 'bot',
+          focused: true,
+          claims: [
+            { kind: 'bot', hostId: 'local', botId: 'bot-1', homeWorkspaceKey: 'wt-1' }
+          ]
+        })
+      ]
+    })
+    const { environmentId: _environmentId, ...target } = remoteTarget
+    const result = await executeJump(h.deps, target)
+    expect(result.ok).toBe(true)
+    expect(result.steps.map((step) => `${step.step}:${step.ok}`)).toEqual([
+      'open-bot-chat:true',
+      'open-bot-window:true'
+    ])
+    expect(h.calls.some((call) => call.name === 'focusWindowByKey')).toBe(false)
+    expect(h.calls.find((call) => call.name === 'openBotWindow')?.args).toEqual([
+      'bot-1',
+      'remote-a'
+    ])
+  })
+
+  it('still accepts a runtime claim without environmentId when botId/workspaceId matches', async () => {
+    const h = makeWindowHarness({
+      windows: [
+        win({
+          windowKey: 'runtime-win',
+          kind: 'bot',
+          claims: [{ kind: 'bot', hostId: 'runtime:env-other', botId: 'bot-1' }]
+        })
+      ]
+    })
+    const { environmentId: _environmentId, ...target } = remoteTarget
+    const result = await executeJump(h.deps, target)
+    expect(result.ok).toBe(true)
+    expect(result.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'focus-bot-window', ok: true }
+    ])
+    expect(h.calls.find((call) => call.name === 'focusWindowByKey')?.args).toEqual(['runtime-win'])
+  })
+
+  it('ignores a live:false main window when matching activeWorkspace', async () => {
+    const h = makeWindowHarness({
+      windows: [
+        win({
+          windowKey: 'main',
+          kind: 'main',
+          live: false,
+          focused: true,
+          view: {
+            activeWorkspace: { hostId: 'runtime:env-a', workspaceKey: 'wt-1' }
+          }
+        })
+      ]
+    })
+    const result = await executeJump(h.deps, remoteTarget)
+    expect(result.ok).toBe(true)
+    expect(result.steps.map((step) => `${step.step}:${step.ok}`)).toEqual([
+      'open-bot-chat:true',
+      'open-bot-window:true'
+    ])
+    expect(h.calls.some((call) => call.name === 'focusWindowByKey')).toBe(false)
+    expect(h.calls.find((call) => call.name === 'openBotWindow')?.args).toEqual([
+      'bot-1',
+      'runtime:env-a'
+    ])
+  })
+
+  it('still matches a live main window when another dead main entry exists', async () => {
+    const h = makeWindowHarness({
+      windows: [
+        win({
+          windowKey: 'main',
+          kind: 'main',
+          live: false,
+          view: { activeWorkspace: null }
+        }),
+        win({
+          windowKey: 'main',
+          kind: 'main',
+          live: true,
+          view: {
+            activeWorkspace: { hostId: 'runtime:env-a', workspaceKey: 'wt-1' }
+          }
+        })
+      ]
+    })
+    const result = await executeJump(h.deps, remoteTarget)
+    expect(result.ok).toBe(true)
+    expect(result.steps).toMatchObject([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'focus-bot-window', ok: true }
+    ])
+    expect(h.calls.find((call) => call.name === 'focusWindowByKey')?.args).toEqual(['main'])
+    expect(h.calls.some((call) => call.name === 'openBotWindow')).toBe(false)
+  })
+})

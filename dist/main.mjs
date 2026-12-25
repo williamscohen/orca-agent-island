@@ -454,6 +454,16 @@ function isText(value, min = 0, max = 2048) {
 function isOptionalText(value, max = 2048) {
   return value === void 0 || isText(value, 0, max);
 }
+var CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+function hasControlChars(value) {
+  return CONTROL_CHARS_PATTERN.test(value);
+}
+function isBoundedSafeText(value, max) {
+  return isText(value, 1, max) && value.trim() !== "" && !hasControlChars(value);
+}
+function isSafeChatId(value, max = 512) {
+  return isBoundedSafeText(value, max) && !value.trim().startsWith("-");
+}
 function isEnvironmentSelector(value) {
   return typeof value === "string" && value.length >= 1 && value.length <= 128 && !value.startsWith("-") && !/[^A-Za-z0-9._:@+-]/.test(value);
 }
@@ -488,13 +498,15 @@ function isJumpTarget(value) {
     return isText(value.workspaceId, 1, 512);
   }
   if (value.type === "bot_chat") {
-    if (!isText(value.bot, 1, 256)) return false;
+    if (!isBoundedSafeText(value.bot, 256)) return false;
     const remote = value.environment !== void 0;
-    if (value.chatId !== void 0 && !isText(value.chatId, 1, 512)) return false;
+    if (value.chatId !== void 0 && !isSafeChatId(value.chatId)) return false;
     if (!remote && value.chatId === void 0) return false;
-    if (value.botId !== void 0 && !isText(value.botId, 1, 256)) return false;
-    if (value.environmentId !== void 0 && !isText(value.environmentId, 1, 256)) return false;
-    if (value.workspaceId !== void 0 && !isText(value.workspaceId, 1, 512)) return false;
+    if (value.botId !== void 0 && !isBoundedSafeText(value.botId, 256)) return false;
+    if (value.environmentId !== void 0 && !isBoundedSafeText(value.environmentId, 256)) {
+      return false;
+    }
+    if (value.workspaceId !== void 0 && !isBoundedSafeText(value.workspaceId, 512)) return false;
     return true;
   }
   return false;
@@ -612,14 +624,13 @@ function parseHelperToWorker(value) {
       return message;
     }
     case "open_bot_chat": {
-      if (!isText(value.bot, 1, 256) || !isText(value.chatId, 1, 512)) return null;
-      if (!isOptionalText(value.itemId, 512) || value.itemId === "") return null;
-      const message = {
-        type: "open_bot_chat",
-        bot: value.bot,
-        chatId: value.chatId
-      };
+      if (!isBoundedSafeText(value.bot, 256)) return null;
+      if (value.itemId !== void 0 && !isBoundedSafeText(value.itemId, 512)) return null;
+      if (value.chatId !== void 0 && !isSafeChatId(value.chatId)) return null;
+      if (value.chatId === void 0 && value.itemId === void 0) return null;
+      const message = { type: "open_bot_chat", bot: value.bot };
       if (value.itemId !== void 0) message.itemId = value.itemId;
+      if (value.chatId !== void 0) message.chatId = value.chatId;
       return message;
     }
     case "dismiss_done": {
@@ -856,6 +867,16 @@ function clipRawText(value, max) {
   if (code >= 55296 && code <= 56319) end -= 1;
   return `${value.slice(0, Math.max(0, end))}…`;
 }
+function cleanSnapshotTargetId(value, max) {
+  if (typeof value !== "string") return void 0;
+  const clipped = clipRawText(value, max);
+  if (!clipped.trim() || hasControlChars(clipped)) return void 0;
+  return clipped;
+}
+function cleanSnapshotChatId(value, max) {
+  const id = cleanSnapshotTargetId(value, max);
+  return id && !id.trim().startsWith("-") ? id : void 0;
+}
 function finiteOr(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -877,13 +898,13 @@ function sanitizeSnapshotTarget(target) {
     return workspaceId.trim() ? withEnvironment({ type: "workspace", workspaceId }) : void 0;
   }
   if (target.type === "bot_chat") {
-    const bot = clipRawText(target.bot ?? "", 256);
-    if (!bot.trim()) return void 0;
-    const chatId = target.chatId === void 0 ? "" : clipRawText(target.chatId, 512);
+    const bot = cleanSnapshotTargetId(target.bot, 256);
+    if (!bot) return void 0;
+    const chatId = cleanSnapshotChatId(target.chatId, 512) ?? "";
     if (!environment && !chatId.trim()) return void 0;
-    const botId = target.botId === void 0 ? "" : clipRawText(target.botId, 256);
-    const environmentId = target.environmentId === void 0 ? "" : clipRawText(target.environmentId, 256);
-    const workspaceId = target.workspaceId === void 0 ? "" : clipRawText(target.workspaceId, 512);
+    const botId = cleanSnapshotTargetId(target.botId, 256) ?? "";
+    const environmentId = cleanSnapshotTargetId(target.environmentId, 256) ?? "";
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512) ?? "";
     return withEnvironment({
       type: "bot_chat",
       bot,
@@ -2088,7 +2109,7 @@ import { existsSync } from "node:fs";
 import { win32 as winPath } from "node:path";
 var MAX_BOT_NAME_LENGTH = 256;
 var MAX_WINDOW_KEY_LENGTH = 128;
-var CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+var CONTROL_CHARS_PATTERN2 = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 function isValidWindowKey(value) {
   if (typeof value !== "string") return false;
   if (value.length === 0 || value.length > MAX_WINDOW_KEY_LENGTH) return false;
@@ -2100,7 +2121,7 @@ function isValidBotName(value) {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > MAX_BOT_NAME_LENGTH) return false;
   if (trimmed.startsWith("-")) return false;
-  return !CONTROL_CHARS_PATTERN.test(value);
+  return !CONTROL_CHARS_PATTERN2.test(value);
 }
 var MAX_ENVIRONMENT_SELECTOR_LENGTH = 128;
 function isValidEnvironmentSelector(value) {
@@ -2657,10 +2678,14 @@ var OrcaCli = class {
   }
   /** Opens a bot chat tab and focuses it (local or paired remote server). */
   async openBotChat(chatId, bot, environment) {
-    if (!chatId.trim()) throw new OrcaCliError("invalid_chat", "会话 id 为空。");
+    const normalizedChatId = chatId.trim();
+    if (!normalizedChatId) throw new OrcaCliError("invalid_chat", "会话 id 为空。");
+    if (normalizedChatId.startsWith("-")) {
+      throw new OrcaCliError("invalid_chat", "会话 id 无效：不能以 - 开头。");
+    }
     if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
     const selector = assertEnvironmentSelector(environment);
-    const args = ["bot", "chats", "open", chatId.trim(), "--bot", bot.trim()];
+    const args = ["bot", "chats", "open", normalizedChatId, "--bot", bot.trim()];
     if (selector) args.push("--environment", selector);
     args.push("--focus", "--json");
     await this.call(args);
@@ -2929,13 +2954,20 @@ function resolveRemoteBotId(worktree, selector, botName, resolveBotId) {
     return void 0;
   }
 }
+function remoteBotChatId(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("-")) return void 0;
+  return clipText(trimmed, 500);
+}
 function remoteBotTarget(worktree, botName, agent, selector, botId) {
   const environmentId = (worktree.environment?.id ?? "").trim();
   const workspaceId = clipText(worktree.worktreeId, 500);
+  const chatId = remoteBotChatId(agent?.orcaSessionId);
   return {
     type: "bot_chat",
     bot: botName,
-    ...agent?.orcaSessionId ? { chatId: clipText(agent.orcaSessionId, 500) } : {},
+    ...chatId ? { chatId } : {},
     environment: selector,
     ...environmentId ? { environmentId: clipText(environmentId, 200) } : {},
     ...workspaceId ? { workspaceId } : {},
@@ -6845,14 +6877,17 @@ function configsEqual(a, b) {
 }
 
 // src/jump.ts
-var CONTROL_CHARS_PATTERN2 = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+var CONTROL_CHARS_PATTERN3 = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 function isBoundedTargetText(value, max) {
   if (typeof value !== "string") return false;
   if (!value.trim() || value.length > max) return false;
-  return !CONTROL_CHARS_PATTERN2.test(value);
+  return !CONTROL_CHARS_PATTERN3.test(value);
 }
 function isOptionalBoundedTargetText(value, max) {
   return value === void 0 || isBoundedTargetText(value, max);
+}
+function isBoundedChatId(value, max = 512) {
+  return isBoundedTargetText(value, max) && !value.trim().startsWith("-");
 }
 function hasValidEnvironment(value) {
   return value === void 0 || isValidEnvironmentSelector(value);
@@ -6870,8 +6905,8 @@ function isJumpTarget2(value) {
   if (record.type === "bot_chat") {
     if (!isBoundedTargetText(record.bot, 256)) return false;
     const remote = record.environment !== void 0;
-    if (!remote && !isBoundedTargetText(record.chatId, 512)) return false;
-    if (record.chatId !== void 0 && !isBoundedTargetText(record.chatId, 512)) return false;
+    if (!remote && !isBoundedChatId(record.chatId)) return false;
+    if (record.chatId !== void 0 && !isBoundedChatId(record.chatId)) return false;
     if (!isOptionalBoundedTargetText(record.botId, 256)) return false;
     if (!isOptionalBoundedTargetText(record.environmentId, 256)) return false;
     if (!isOptionalBoundedTargetText(record.workspaceId, 512)) return false;
@@ -6947,7 +6982,11 @@ function pickDeterministicWindow(windows) {
 }
 function claimMatchesRemoteBot(claim, target) {
   if (claim.kind !== "bot") return false;
-  if (target.environmentId && claim.hostId !== `runtime:${target.environmentId}`) return false;
+  if (target.environmentId) {
+    if (claim.hostId !== `runtime:${target.environmentId}`) return false;
+  } else if (!claim.hostId.startsWith("runtime:")) {
+    return false;
+  }
   if (target.botId && claim.botId === target.botId) return true;
   if (target.workspaceId && claim.homeWorkspaceKey === target.workspaceId) return true;
   return false;
@@ -7088,7 +7127,9 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
         safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`);
       }
     }
-    const mainWindow = windows.find((win) => win.windowKey === "main" || win.kind === "main");
+    const mainWindow = liveWindows.find(
+      (win) => win.windowKey === "main" || win.kind === "main"
+    );
     const activeWorkspace = mainWindow?.view.activeWorkspace ?? null;
     if (mainWindow && target.environmentId && target.workspaceId && activeWorkspace && activeWorkspace.hostId === `runtime:${target.environmentId}` && activeWorkspace.workspaceKey === target.workspaceId) {
       try {
@@ -7504,15 +7545,18 @@ function canonicalBotChatId(chatId) {
   const trimmed = chatId.trim();
   return trimmed ? trimmed.toLowerCase() : null;
 }
-function itemBotChatEnvironment(item) {
+function itemBotChatEnvironmentKey(item) {
   if (item.target?.type !== "bot_chat") return "";
-  return typeof item.target.environment === "string" ? item.target.environment.trim() : "";
+  const selector = typeof item.target.environment === "string" ? item.target.environment.trim() : "";
+  if (!selector) return "";
+  const environmentId = typeof item.target.environmentId === "string" ? item.target.environmentId.trim() : "";
+  return environmentId ? `env:${environmentId.toLowerCase()}` : selector;
 }
 function itemBotChatKey(item) {
   if (item.target?.type !== "bot_chat") return null;
   const chatId = canonicalBotChatId(item.target.chatId);
   if (!chatId) return null;
-  const environment = itemBotChatEnvironment(item);
+  const environment = itemBotChatEnvironmentKey(item);
   if (!environment) return `local\0${chatId}`;
   const botName = (item.botName ?? item.target.bot ?? "").trim().toLowerCase();
   return `remote\0${environment}\0${botName}\0${chatId}`;
@@ -7520,7 +7564,7 @@ function itemBotChatKey(item) {
 function botHistoryKey(item) {
   const botName = (item.botName ?? "").trim();
   if (!botName) return null;
-  const environment = itemBotChatEnvironment(item);
+  const environment = itemBotChatEnvironmentKey(item);
   return environment ? `remote\0${environment}\0${botName.toLowerCase()}` : `local\0${botName}`;
 }
 function isPlaceholderBotChatTitle(title, botName) {
@@ -7762,7 +7806,8 @@ function sanitizeJumpTarget(target) {
   if (target.type === "bot_chat") {
     const bot = sanitizeTargetId(target.bot, 256);
     if (!bot) return void 0;
-    const chatId = sanitizeTargetId(target.chatId, 512);
+    const rawChatId = sanitizeTargetId(target.chatId, 512);
+    const chatId = rawChatId && !rawChatId.startsWith("-") ? rawChatId : void 0;
     if (!environment && !chatId) return void 0;
     const botId = sanitizeTargetId(target.botId, 256);
     const environmentId = sanitizeTargetId(target.environmentId, 256);
@@ -8191,7 +8236,7 @@ var AgentIslandRuntime = class {
         void this.runJump({
           type: "bot_chat",
           bot: message.bot,
-          chatId: message.chatId,
+          ...message.chatId ? { chatId: message.chatId } : {},
           ...environment ? { environment } : {},
           ...entryTarget?.botId ? { botId: entryTarget.botId } : {},
           ...entryTarget?.environmentId ? { environmentId: entryTarget.environmentId } : {},

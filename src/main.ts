@@ -209,9 +209,16 @@ function canonicalBotChatId(chatId: string | undefined): string | null {
   return trimmed ? trimmed.toLowerCase() : null
 }
 
-function itemBotChatEnvironment(item: IslandItemView): string {
+/** Stable environment identity for remote rows: prefer the environment id
+ *  (so BotTracker `runtime:env-a` and RemoteTracker `remote-a` cross-spellings
+ *  dedupe together) and only fall back to the raw selector string. */
+function itemBotChatEnvironmentKey(item: IslandItemView): string {
   if (item.target?.type !== 'bot_chat') return ''
-  return typeof item.target.environment === 'string' ? item.target.environment.trim() : ''
+  const selector = typeof item.target.environment === 'string' ? item.target.environment.trim() : ''
+  if (!selector) return ''
+  const environmentId =
+    typeof item.target.environmentId === 'string' ? item.target.environmentId.trim() : ''
+  return environmentId ? `env:${environmentId.toLowerCase()}` : selector
 }
 
 /** Matching key for Bot conversation dedupe:
@@ -222,18 +229,19 @@ function itemBotChatKey(item: IslandItemView): string | null {
   if (item.target?.type !== 'bot_chat') return null
   const chatId = canonicalBotChatId(item.target.chatId)
   if (!chatId) return null
-  const environment = itemBotChatEnvironment(item)
+  const environment = itemBotChatEnvironmentKey(item)
   if (!environment) return `local\u0000${chatId}`
   const botName = (item.botName ?? item.target.bot ?? '').trim().toLowerCase()
   return `remote\u0000${environment}\u0000${botName}\u0000${chatId}`
 }
 
 /** History folding key: local rows keep the original Bot-name key; remote rows
- *  include the environment selector to keep same-named remote Bots separate. */
+ *  include the stable environment identity to keep same-named remote Bots
+ *  separate. */
 function botHistoryKey(item: IslandItemView): string | null {
   const botName = (item.botName ?? '').trim()
   if (!botName) return null
-  const environment = itemBotChatEnvironment(item)
+  const environment = itemBotChatEnvironmentKey(item)
   return environment
     ? `remote\u0000${environment}\u0000${botName.toLowerCase()}`
     : `local\u0000${botName}`
@@ -598,7 +606,9 @@ function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefi
   if (target.type === 'bot_chat') {
     const bot = sanitizeTargetId(target.bot, 256)
     if (!bot) return undefined
-    const chatId = sanitizeTargetId(target.chatId, 512)
+    const rawChatId = sanitizeTargetId(target.chatId, 512)
+    // Chat ids that look like flags are rejected (positional CLI safety).
+    const chatId = rawChatId && !rawChatId.startsWith('-') ? rawChatId : undefined
     // Remote targets may omit chatId (opening the Bot's desktop window);
     // local targets still require a specific chat id.
     if (!environment && !chatId) return undefined
@@ -1124,7 +1134,7 @@ export class AgentIslandRuntime {
         void this.runJump({
           type: 'bot_chat',
           bot: message.bot,
-          chatId: message.chatId,
+          ...(message.chatId ? { chatId: message.chatId } : {}),
           ...(environment ? { environment } : {}),
           ...(entryTarget?.botId ? { botId: entryTarget.botId } : {}),
           ...(entryTarget?.environmentId ? { environmentId: entryTarget.environmentId } : {}),

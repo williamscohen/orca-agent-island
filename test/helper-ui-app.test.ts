@@ -1885,6 +1885,8 @@ describe('helper app.js brand token resolution guard', () => {
       '<svg class="brand-icon"'
     )
     expect(rowFor('valid-hyphenated').querySelector('.avatar-brand')).not.toBeNull()
+  })
+})
 describe('helper app.js remote Bot title display (Issue #21)', () => {
   it('shows botName for kind bot rows even without a cached avatar and falls back cleanly', () => {
     const app = bootApp()

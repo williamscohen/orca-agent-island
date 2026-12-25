@@ -953,10 +953,14 @@ export class OrcaCli {
 
   /** Opens a bot chat tab and focuses it (local or paired remote server). */
   async openBotChat(chatId: string, bot: string, environment?: string): Promise<void> {
-    if (!chatId.trim()) throw new OrcaCliError('invalid_chat', '会话 id 为空。')
+    const normalizedChatId = chatId.trim()
+    if (!normalizedChatId) throw new OrcaCliError('invalid_chat', '会话 id 为空。')
+    if (normalizedChatId.startsWith('-')) {
+      throw new OrcaCliError('invalid_chat', '会话 id 无效：不能以 - 开头。')
+    }
     if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
     const selector = assertEnvironmentSelector(environment)
-    const args = ['bot', 'chats', 'open', chatId.trim(), '--bot', bot.trim()]
+    const args = ['bot', 'chats', 'open', normalizedChatId, '--bot', bot.trim()]
     if (selector) args.push('--environment', selector)
     args.push('--focus', '--json')
     await this.call(args)

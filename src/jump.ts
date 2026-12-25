@@ -70,6 +70,12 @@ function isOptionalBoundedTargetText(value: unknown, max: number): boolean {
   return value === undefined || isBoundedTargetText(value, max)
 }
 
+/** Chat ids are positional CLI arguments; reject values that could be parsed
+ *  as a flag once passed to `orca bot chats open`. */
+function isBoundedChatId(value: unknown, max = 512): value is string {
+  return isBoundedTargetText(value, max) && !value.trim().startsWith('-')
+}
+
 function hasValidEnvironment(value: unknown): boolean {
   return value === undefined || isValidEnvironmentSelector(value)
 }
@@ -87,8 +93,8 @@ export function isJumpTarget(value: unknown): value is JumpTarget {
   if (record.type === 'bot_chat') {
     if (!isBoundedTargetText(record.bot, 256)) return false
     const remote = record.environment !== undefined
-    if (!remote && !isBoundedTargetText(record.chatId, 512)) return false
-    if (record.chatId !== undefined && !isBoundedTargetText(record.chatId, 512)) return false
+    if (!remote && !isBoundedChatId(record.chatId)) return false
+    if (record.chatId !== undefined && !isBoundedChatId(record.chatId)) return false
     if (!isOptionalBoundedTargetText(record.botId, 256)) return false
     if (!isOptionalBoundedTargetText(record.environmentId, 256)) return false
     if (!isOptionalBoundedTargetText(record.workspaceId, 512)) return false
@@ -187,7 +193,13 @@ function pickDeterministicWindow(windows: readonly OrcaWindowInfo[]): OrcaWindow
 
 function claimMatchesRemoteBot(claim: OrcaWindowClaim, target: BotChatTarget): boolean {
   if (claim.kind !== 'bot') return false
-  if (target.environmentId && claim.hostId !== `runtime:${target.environmentId}`) return false
+  if (target.environmentId) {
+    if (claim.hostId !== `runtime:${target.environmentId}`) return false
+  } else if (!claim.hostId.startsWith('runtime:')) {
+    // Without an environment id only remote runtime claims are eligible; a
+    // local claim must never satisfy a remote Bot target.
+    return false
+  }
   if (target.botId && claim.botId === target.botId) return true
   if (target.workspaceId && claim.homeWorkspaceKey === target.workspaceId) return true
   return false
@@ -363,9 +375,11 @@ async function jumpRemoteBotChat(
       }
     }
 
-    // No separate Bot window: when the main window already shows the exact
+    // No separate Bot window: when a live main window already shows the exact
     // remote workspace for this Bot, focus it instead of opening a duplicate.
-    const mainWindow = windows.find((win) => win.windowKey === 'main' || win.kind === 'main')
+    const mainWindow = liveWindows.find(
+      (win) => win.windowKey === 'main' || win.kind === 'main'
+    )
     const activeWorkspace = mainWindow?.view.activeWorkspace ?? null
     if (
       mainWindow &&

@@ -1,39 +1,65 @@
-# Agent Island（`agent-island`）
+**English** | [简体中文](README.zh-CN.md)
+
+# Agent Island (`agent-island`)
 
 [![CI](https://github.com/williamscohen/orca-agent-island/actions/workflows/ci.yml/badge.svg)](https://github.com/williamscohen/orca-agent-island/actions/workflows/ci.yml)
 
-一款面向 **Windows** 与 **macOS** 的 Orca 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以垂直胶囊悬浮岛实时展示 **Orca 终端 Agent** 与 **Orca Bot** 的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应终端或 Bot 对话。
+<p align="center">
+  <img src="assets/icon.png" width="104" height="104" alt="Agent Island icon">
+</p>
 
-- 零遥测、零统计、零数据上报
-- 零网络端口：插件与桌面 Helper 只通过父子进程 `stdin/stdout` 的 NDJSON 通信
-- 控制面板零外链：所有样式、脚本、图标均内联打包进单文件 `dist/panel.html`
-- Helper 不打包 Chromium：复用系统 WebView（Windows WebView2 / macOS WKWebView）
-- 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
-- MIT 许可
+<p align="center">
+  <img src="docs/screenshots/cover.png" alt="Agent Island v0.1.0 overview: dark right-docked island, light bottom-docked island, console, and 11 Coding Agent brand icons">
+</p>
 
-> 当前状态：**v0.1**。TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。Helper 二进制**不提交进仓库**，由 Release workflow 构建分发。`src/helper-manifest.ts` 中 `HELPER_SHA256['0.1.0']` 仍为占位：在 Owner 打 tag 触发 Release 并回填真实 SHA-256 之前，插件不会下载或执行 Helper（保持降级模式）。
+Agent Island is a floating-island plugin for **Orca** on **Windows** and **macOS**. When Orca is minimized or unfocused, a borderless capsule at your desktop edge shows live progress for **Orca terminal Agents** and **Orca Bots**, completion and `Needs you` alerts, and one-click jump back to the matching terminal, workspace, or Bot chat.
 
-## 功能概览
+- Zero telemetry, zero analytics, zero usage reporting
+- Zero listening ports: the plugin and the desktop Helper communicate only over parent/child `stdin/stdout` NDJSON
+- Zero external resources in the console: all styles, scripts, and built-in icons are inlined into `dist/panel.html`
+- No bundled Chromium: the Helper uses the system WebView (Windows WebView2 / macOS WKWebView)
+- Graceful degraded mode without the Helper: status-bar counts, console panel, and system notifications keep working
+- MIT License
 
-- **Agent 状态机**：把 Orca 的 `working / blocked / waiting / done`（+ `outcome=failure`）统一为五态 `working / blocked / waiting / done / failed`，并追踪：
-  - 初始快照（`workspace.list({ includeStatus: true })`、`agents.list({ workspaceId })`、`agent.listSessions({ limit: 50 })`）
-  - 4 个实时事件：`agent.status.changed`、`workspace.created`、`workspace.removed`、`workspace.changed`
-  - 完工/失败的**未读标记**：在面板点击跳转、显式清除（单条/全部）、或切回目标工作区（`workspace.changed`）时清除；Orca 回到前台不会清空未读
-- **Bot 监控与真实头像**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid`、`lastActivityAt` 有效且距今不超过 5 分钟（默认活跃窗口，容忍 60 秒时钟偏移）的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。Bot 头像完全本地只读解析（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json` 及 Orca 安装资源里的透明吉祥物 WebP（`mascot:<ID>`）或 Bot 目录 `avatar.png`（`upload:<version>:<digest>`），也支持旧式 emoji；只接受经过 magic/大小/符号链接/路径包含校验的 PNG/WebP 与严格 `#rrggbb` 背景，零网络、零 SVG。桌面悬浮岛与面板列表优先显示圆形真实头像，加载失败或缺失时回退到 emoji、内置 Agent 品牌图标或首字母；品牌图标覆盖 Claude、Codex/OpenAI、DeepSeek（`dsh`/`reasonix`）、Antigravity（`agy`）、Gemini、Cursor、OpenCode、Hermes、Copilot、Kimi、Qwen 等，双端均为高辨识度静态内联 SVG + 严格 `#rrggbb` 品牌底色、白色前景，零网络/零 `xmlns`，Bot 条目同样适用。Bot 显示名优先取 `botName` 而非 `agent`。展示前 `getState()` 会合并同一 Bot chatId 的 Agent 与 Bot 条目：有 Bot 事项时仅保留失败 Agent，有 Bot 会话时优先保留活跃/未读/最新 Agent 并补齐真实标题与 Bot 名称；同一 Bot 的历史已读 `done` 条目折叠为最新一条（存在活跃/未读/失败条目时隐藏），`jumpToItem` 继续按相同 chatId 富化且合并后的条目 ID 可正常跳转与清除未读。`AgentTracker` 条目同样在主进程内与 `BotAvatarStore` 只读索引匹配：工作区路径须严格位于 `<botsRoot>/<record.folder>` 目录边界内（拒绝前缀子串误匹配），否则按 `workspaceName`（或 `agent:pane:` 条目标题）精确匹配，命中后补齐 Bot 头像字段、`botName` 与 `bot_chat` 跳转目标（从 `structured-agent-session-<uuid>:` 提取 chatId），并在后续事件带入 `terminalId` 时把缺失或仅有 `workspace` 的回退目标升级为终端/Bot 会话目标；Agent 名称优先取事件或会话元数据，缺失时按标题/终端 ID 做安全词边界推断（跳过路径样式文本，避免以项目目录名误判），新建非 Bot 条目仍缺 agent 时按工作区去抖、非阻塞、只读调用 `agents.list({ workspaceId })` 回填，错误仅记日志；完整工作区路径仅保留为内部字段，绝不进入 UI、快照或日志；面板状态与点击跳转（`island.jump`）共用同一富化逻辑，确保面板显示「打开 Bot 会话」的条目点击后确实调用 `openBotChat`。插件激活时先刷新一次头像索引，首帧即可显示本地 Bot 头像；`island.state.avatars` 只下发当前条目实际引用的头像键。
-- **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。
-- **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
-- **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与悬停卡片 UI：
-  - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
-  - 胶囊按 `dockEdge` 停靠左 / 右（垂直居中）或上 / 下（水平居中，默认 `right`，`bottom` 贴底居中），也可从胶囊/槽位任意位置自由拖拽到屏幕任意位置（4 px 启动阈值，松手或 30 秒超时后钳制到所在显示器工作区并上报 `dock_moved { edge, x, y }`）；松手时按自由拖拽落点智能定边（`settle_free_drag`）：落在顶部/底部 96 px（乘 DPI 缩放）横带内且比左右更近则切换水平 `top`/`bottom`，否则按屏幕左右半区保持垂直 `left`/`right`；换向时保留落点的水平中心或垂直中心（贴近边缘时保留侧边位置，切到底部时对齐原底边），**绝不强制回弹到屏幕中心**。自由位置持久化到 `storage:own` 的 `islandPosition`，重启/显示器移除后钳制到最近或主显示器工作区，面板“重置居中”或用户主动更改 `dockEdge` 可恢复边缘居中（拖拽触发的 `dock_moved` 设置回写不会误清自由位置）。悬停展开卡片时保持胶囊屏幕坐标不变，按胶囊中心相对工作区中心自动选择卡片在左/右/上/下哪一侧（底部贴边时卡片向上展开）。双端均使用光标跟踪与非阻塞事件循环轮询（16 ms `WaitUntil`，Windows/macOS 均不阻塞主事件循环），不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按包含光标/目标点的显示器工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸。
-  - 显示缩放：设置项 `islandScale`（0.6–1.3，0.01 精度，默认 0.8，面板滑块 `step=1` 实时调节且不静默取整）；同一份 `ScaledMetrics` 用于窗口布局尺寸与内嵌 UI 的 CSS 变量/悬停卡片尺寸，0.8 参考比例下胶囊厚度 48、槽 36、头像 28、徽标 13、卡片 286×286，0.6/0.8/1.0/1.3 单调缩放且不裁切。窗口四周阴影透明边距 `SHADOW_PAD` 固定为 16 逻辑像素（不随 UI 缩放缩小）；内联 CSS 的阴影最大传播范围严格小于该值、移除 `backdrop-filter` 并提高表面不透明度，溢出按钮盒与槽位尺寸对齐，避免悬停卡片阴影与控件在窗口边缘被裁切
-  - 严格逐字段实现 `docs/protocol.md`（256 KiB 行上限、CRLF 剥离、空行忽略、未知字段忽略、非法消息丢弃不退出），首条 stdout 消息为 `ready`
-  - WebView 心跳（2 s）、页面就绪超时（10 s）与进程失败看门狗：自动重建并退避，多次失败后上报 `error { fatal: true }`
-  - 不监听端口、无外链、无遥测；不打包 Chromium
-- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（24×24 圆形真实头像、内置 Agent/Bot 品牌静态 SVG 图标——白色图形居中于 15×15 品牌色圆底，覆盖 Claude / Codex / DeepSeek / Antigravity / Gemini / Cursor / OpenCode / Hermes / Copilot / Kimi / Qwen 等——或 emoji/首字母、耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置（含“悬浮岛大小”滑块 + 重置、自由位置提示 + “重置居中”）、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；采用固定分区骨架 `#slot-*`（真实 flex/块级布局盒，不使用 `display: contents`）与去抖增量更新：按稳定签名仅重绘变化分区，面板状态签名忽略 Bot 轮询时间戳 `lastPolledAt`，`slot-settings` 的 `data-relative-ts` 属性与文本统一归一化；`#slot-items` 按 `data-item-id` keyed 协调 DOM（复用/移动/增量更新 `.item`，内容更新时保留已加载头像节点并在分组/排序变化时复用节点），头部计数与分组可见性原位同步，已聚焦元素跳过重复 `focus()`；耗时/相对时间由 `tick()` 原位更新属性和文本，滑块拖动时保护设置分区，避免周期性轮询导致闪烁与滚动跳动；头像内联 data URI 使用同步解码且不再懒加载；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义，只有严格校验通过的 PNG/WebP base64 data URI 可进入 `<img src>`。
-- **命令**：`Agent Island: 切换悬浮岛显示`、`打开控制台`、`重新检测并重启 Helper`、`刷新状态`。
-- **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（`left` / `right` / `top` / `bottom`，默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableNotifications`（默认 `true`）、`helperBinaryPath`（默认空）、`islandScale`（number，0.6–1.3，0.01 精度，默认 0.8）。此外在 `storage:own` 中持久化 `islandVisible`、`helperEnabled`、`islandTheme` 与 `islandPosition`（自由位置 `{x,y} | null`）。
+> **Status: v0.1.0.** The TypeScript Worker, console panel, local `orca` CLI wrapper, jump logic, Helper download/verification/process management (`src/`), the Rust native Helper (`helper/`), CI, and the Release workflow (`.github/workflows/`) are implemented. Tag `v0.1.0` has been pushed, the Release workflow built and verified all three Helper assets plus `SHA256SUMS.txt`, and the three SHA-256 digests are backfilled in `src/helper-manifest.ts`. The GitHub Release is currently a **draft** awaiting manual Publish by the maintainer; once published, the `releases/download/v0.1.0/...` links become public and “Download & enable desktop island” downloads, verifies, caches, and starts the Helper. Helper binaries are **not** committed to this repository; they are built by the Release workflow from source.
 
-## 架构
+## Screenshots
+
+All screenshots below are rendered from the real `dist/panel.html` and the real `helper/src/ui/` assets with 100% **fictional demo data** (for example `Example Project Alpha`, `Example Project Beta`, `Example Studio Gamma`, and `Example Bot`); they contain no real workspace names, user names, local paths, private sessions, or account data. The legacy `docs/screenshots/console-narrow-520.png` narrow preview is kept for history but is not part of the store screenshot list.
+
+| Dark desktop · right dock | Light desktop · bottom dock |
+| --- | --- |
+| ![Dark desktop with right-side vertical capsule and hover card](docs/screenshots/island-dark.png) | ![Light desktop with bottom horizontal capsule and hover card](docs/screenshots/island-light.png) |
+| Right-side vertical capsule + hover details card, with Claude, Codex, DeepSeek, Antigravity brand icons, a cartoon Bot avatar, and needs-attention / working / done states. | Bottom-docked horizontal capsule + upward details card, showing the 16 px uncut soft shadow and complete horizontal layout. |
+
+| Dark console | Light console |
+| --- | --- |
+| ![Dark console panel with brand icons, Bot avatars, scale slider and running Helper](docs/screenshots/console-dark.png) | ![Light console panel with brand icons, Bot avatars, scale slider and running Helper](docs/screenshots/console-light.png) |
+| Real control panel with multiple Agent brands, cartoon and emoji Bot avatars, island size slider, running Helper status, and the real built-in SHA-256 digest ready. | Light theme of the same real control panel with the same v0.1.0 features. |
+
+The screenshots, cover, and icon are reproducible with `node scripts/capture-panel-demo.mjs` using a local headless Chromium browser (see [Development and build](#development-and-build)).
+
+## Features
+
+- **Agent state machine**: normalizes Orca’s `working / blocked / waiting / done` (+ `outcome=failure`) into five states `working / blocked / waiting / done / failed`, and tracks:
+  - Initial snapshot (`workspace.list({ includeStatus: true })`, `agents.list({ workspaceId })`, `agent.listSessions({ limit: 50 })`)
+  - Four live events: `agent.status.changed`, `workspace.created`, `workspace.removed`, `workspace.changed`
+  - **Unread marks** for finished/failed items: cleared when jumping from the panel, explicitly dismissing one/all items, or switching back to the target workspace (`workspace.changed`); bringing Orca to the foreground does not clear unread marks
+- **Bot monitoring and real avatars**: read-only calls to the local `orca` CLI (`bot list`, `bot item list`, `bot chats`) surface `Needs you` (mapped to needs-attention), in-progress items, and active Bot chats (not closed, `lastAsked` non-empty and not yet answered by `lastSaid`, valid `lastActivityAt` within the default 5-minute active window tolerating a 60-second clock skew, including running Home chats); remote paired Bots (`server` field) are not polled locally; polling backs off adaptively when the island is hidden and Orca is in the foreground. Bot avatars are resolved locally and read-only (`src/bot-avatar.ts`): `~/.orca/bots/<folder>/bot.json`, the transparent mascot WebP in Orca’s installation resources (`mascot:<ID>`), or `avatar.png` in the Bot folder (`upload:<version>:<digest>`), plus legacy emoji; only PNG/WebP validated by magic bytes, size, symlink and path-containment checks, and strict `#rrggbb` backgrounds are accepted — zero network, zero SVG. The island and console prefer circular real avatars, falling back to emoji, built-in Agent **brand icons** or initials; brand icons cover Claude, Codex/OpenAI, DeepSeek (`dsh`/`reasonix`), Antigravity (`agy`), Gemini, Cursor, OpenCode, Hermes, Copilot, Kimi, Qwen, and more, rendered on both ends as high-contrast static inline SVG on a strict `#rrggbb` brand color with white foreground, no network and no `xmlns`, and Bot items fall back the same way. Bot display names prefer `botName` over `agent`. Before presentation, `getState()` merges duplicate Agent and Bot entries sharing a canonical Bot chatId: a `bot_item` suppresses non-failed Agents and duplicate Bot chats; a `bot_chat` keeps the live/unread/newest Agent and fills in the real title and Bot name; historical read `done` rows for the same Bot collapse to the newest one (hidden while that Bot has an active/unread/failed row); failed Agents are always preserved. `jumpToItem` enriches by the same chatId and merged item IDs still jump and dismiss unread correctly. `AgentTracker` entries are enriched against the same local `BotAvatarStore` index in the worker: workspace paths must be strictly inside `<botsRoot>/<record.folder>` (rejecting prefix-substring false matches), otherwise matching is exact by `workspaceName` (or `agent:pane:` title); matches fill Bot avatar fields, `botName`, and the `bot_chat` jump target (chatId extracted from `structured-agent-session-<uuid>:`), and later events carrying `terminalId` upgrade a missing or `workspace`-only fallback target to the terminal/Bot target. Agent names come from event or session metadata first; when missing, a safe word-boundary inference checks title/paneKey/terminalId while skipping path-like strings so ordinary project directory names are not misclassified; a newly created non-Bot entry that still lacks an agent triggers one debounced, non-blocking, read-only `agents.list({ workspaceId })` backfill per workspace, logging errors quietly. Full workspace paths remain internal and never enter UI, snapshots, or logs. Panel state and click-to-jump (`island.jump`) share the same enrichment so an item displayed as “Open Bot chat” really calls `openBotChat`. The avatar index is refreshed once on activation so the first frame already shows local Bot avatars; `island.state.avatars` only sends keys actually referenced by current items.
+- **Click to jump**: `orca window focus main` restores the window, then host `terminal.focus` / `workspace.open`, or `orca bot chats open <chat-id> --bot <name> --focus`; failures return stable error codes and fall back safely.
+- **Desktop Helper management**: platform-specific download from GitHub Releases (HTTPS only, host `github.com` or `*.githubusercontent.com`, up to 5 manual redirects, streaming read aborted as soon as the size limit is exceeded) → SHA-256 verification (on-disk temporary file; timeout covers the whole response body) → atomic move into the per-user cache directory → spawn without a shell; cached files are re-hashed before launch to prevent swap-after-detect, and verification failures are never executed; a Helper `fatal` error terminates and reaps the process without blocking later starts/restarts. Supports a custom `helperBinaryPath` for local development; when macOS Gatekeeper or Windows SmartScreen blocks the binary, the console shows three-step unsigned-binary guidance.
+- **Rust floating-island Helper**: borderless, transparent, always-on-top, non-activating native window with an embedded WebView capsule and hover card:
+  - Shown only when Orca is minimized/unfocused/always according to `visibility` and the master switch is enabled; Orca minimize/restore/focus changes are driven by OS hooks (Windows `SetWinEventHook` + fallback polling; macOS `NSWorkspace` notifications + polling), hidden by default and never shown when there is no Orca window; both platforms use strict identity (`Orca.exe` / macOS `com.stablyai.orca*` or exact `Orca`/`Orca DEV` names) and exclude the Helper itself, aggregating all top-level windows for visibility and focus (macOS uses CoreGraphics on-screen window `layer == 0`, covering `Cmd+H`/`Cmd+M`).
+  - Docks to `left` / `right` (vertically centered) or `top` / `bottom` (horizontally centered; default `right`, `bottom` docks to the bottom edge and expands the card upward), and can be freely dragged from anywhere on the capsule/slots (4 px start threshold; on release or 30 s timeout clamps into the monitor work area and reports `dock_moved { edge, x, y }`). Free-drag settle (`settle_free_drag`): a drop within 96 px (times DPI scale) of the top/bottom edge and closer to top/bottom than left/right switches to horizontal `top`/`bottom`; otherwise it stays vertical `left`/`right` by screen half; direction changes preserve the drop’s horizontal or vertical center (keeping the side position near an edge, aligning to the original bottom edge when switching to bottom) and **never force-snap to screen center**. Free position persists in `storage:own` as `islandPosition`, clamps to the nearest/primary monitor after restart or display removal, and can be reset by the panel’s reset-to-center action or a user-changed `dockEdge` (the `dock_moved` settings write-back never clears the free position). Expanding the hover card keeps the capsule’s screen coordinates fixed and picks left/right/top/bottom relative to the capsule center and work-area center (bottom dock opens upward). Both platforms use cursor tracking and a non-blocking event loop (16 ms `WaitUntil`, never blocking the UI thread) rather than racy native window dragging; multi-monitor and mixed-DPI setups use the work area containing the cursor/target point (excluding taskbar/Dock), and Windows WebView2 re-applies bounds explicitly in physical pixels.
+  - Display scale: setting `islandScale` (0.6–1.3, 0.01 precision, default 0.8, console slider `step=1`, live, never silently rounded); one shared `ScaledMetrics` drives window geometry and embedded CSS variables/hover card size. At the 0.8 reference: capsule thickness 48, slot 36, avatar 28, badge 13, card 286×286; 0.6/0.8/1.0/1.3 scale monotonically without clipping. The window’s transparent shadow margin `SHADOW_PAD` is fixed at 16 logical pixels (does not shrink with UI scale); inline CSS shadow spread is strictly below that value, `backdrop-filter` is removed with more opaque surfaces, and the overflow button box aligns to the slot size, so hover-card shadows and controls are never clipped at the window edge.
+  - Strictly mirrors `docs/protocol.md` field by field (256 KiB line limit, CRLF stripping, blank-line skip, unknown fields ignored, invalid messages dropped without exiting); the first stdout message is `ready`.
+  - WebView heartbeat (2 s), page-ready timeout (10 s), and process-failure watchdog: rebuilds with backoff and reports `error { fatal: true }` after repeated failures.
+  - No listening ports, no external resources, no telemetry, no bundled Chromium.
+- **Console panel**: KPI cards (working / needs attention / done / failed), item list (24×24 circular real avatars or built-in Agent/Bot static brand SVG icons — white glyph centered on a 15×15 brand-color circle covering Claude / Codex / DeepSeek / Antigravity / Gemini / Cursor / OpenCode / Hermes / Copilot / Kimi / Qwen — or emoji/initials, elapsed time, tokens, message count, question, jump, dismiss unread), island switch and settings (island-size slider + reset, custom-position hint + reset-to-center), Helper status card and error guidance; follows Orca `--orca-*` theme tokens for light/dark (`island.theme.sync` persists the latest theme and sends it to the Helper), with no horizontal overflow from 520 px to 1440 px; uses a fixed partition skeleton `#slot-*` (real flex/block boxes, no `display: contents`) with debounced incremental updates: only sections with changed stable signatures are recomputed, the panel state signature ignores the Bot poll timestamp `lastPolledAt`, `slot-settings` normalizes both `data-relative-ts` attributes and text, `#slot-items` coordinates DOM by `data-item-id` (reusing/moving/updating `.item` nodes, preserving loaded avatar nodes on content updates, reusing nodes across group/order changes, using an advancing-cursor child-order reconciler so nodes are never misordered by a fixed anchor), header counts and group visibility update in place, already-focused elements skip redundant `focus()`, and elapsed/relative times update in place via `tick()`; settings are protected while dragging the slider; avatar inline data URIs decode synchronously with no lazy loading; all dynamic text (including Bot errors and relative times) is HTML-escaped, and only strictly validated PNG/WebP base64 data URIs can become `<img src>`.
+- **Commands**: `Agent Island: Toggle island visibility`, `Open console`, `Re-detect and restart Helper`, `Refresh status`.
+- **Settings**: `visibility` (default `when-minimized`), `dockEdge` (`left` / `right` / `top` / `bottom`, default `right`), `enableBotMonitor` (default `true`), `enableNotifications` (default `true`), `helperBinaryPath` (default empty), `islandScale` (number, 0.6–1.3, 0.01 precision, default 0.8). Also persists `islandVisible`, `helperEnabled`, `islandTheme`, and `islandPosition` (`{x,y} | null`) in `storage:own`.
+
+## Architecture
 
 ```text
 ┌────────────────────────── Orca Host ──────────────────────────┐
@@ -44,179 +70,191 @@
 └───────────────┬──────────────────────────────┬────────────────┘
                 │ OrcaWorkerApi                │ window.orca (frame)
         ┌───────▼────────┐            ┌────────▼─────────┐
-        │ Worker 进程     │            │ panel.html 面板   │
-        │ dist/main.mjs  │◄─plugin────┤ (沙箱 HTML frame) │
-        │  AgentTracker  │  .request  │  仅内联资源       │
+        │ Worker process │            │ panel.html panel │
+        │ dist/main.mjs  │◄─plugin────┤ (sandboxed HTML) │
+        │  AgentTracker  │  .request  │ inline assets    │
         │  BotTracker    │  /on state └──────────────────┘
         │  HelperManager │
-        │  jump / CLI    │      stdin/stdout NDJSON（无端口）
+        │  jump / CLI    │      stdin/stdout NDJSON (no ports)
         └───┬────────┬───┘───────────────────────────────┐
             │        │                                   │
      ┌──────▼───┐ ┌──▼──────────────┐          ┌─────────▼────────┐
-     │ orca CLI │ │ Helper 进程      │          │ 用户缓存目录      │
-     │ (只读)   │ │ Rust 原生悬浮岛   │◄─下载校验─┤ %LOCALAPPDATA% / │
+     │ orca CLI │ │ Helper process   │          │ user cache dir   │
+     │ (read)   │ │ Rust native UI   │◄─download─┤ %LOCALAPPDATA% / │
      └──────────┘ │ (tao + wry)     │  SHA-256 │ Application      │
                   └─────────────────┘          │ Support          │
                                                └──────────────────┘
 ```
 
-- **Worker**（`src/main.ts`）是唯一接触 Orca host API、本机 `orca` CLI 与 Helper 进程的地方；所有 host 方法调用前都先 `host.has(...)` 检查，失败统一记录日志并降级，不产生未处理拒绝。
-- **面板**（`src/panel/`）是 Orca 沙箱中的 HTML frame，只通过 `orca.plugin.request` 与 Worker 通信（`island.getState / refresh / toggle / dismiss / jump / settings.update / theme.sync / helper.download / helper.restart / position.reset`），并通过 `island.state` 事件接收状态推送。
-- **Helper**（`helper/`，Rust 2021）：独立可执行文件，由 Worker 以子进程启动（`shell: false`）。`stdin` 接收 `snapshot / config / avatar / theme / shutdown`，`stdout` 输出 `ready / error / orca_visibility_changed / dock_moved / focus_* / open_bot_chat / dismiss_done`，`stderr` 仅作诊断。平台层：Windows `tao` + `wry`（WebView2）+ `windows-sys`；macOS `tao` + `wry`（WKWebView）+ `objc2` 自定义非激活 `NSPanel`；其他平台为无窗口 stub（供 CI/Linux 单测）。
-- **Helper 协议**：严格类型化的单行 JSON（NDJSON）协议 v1，字段级契约与校验以 `src/protocol.ts` / `docs/protocol.md` 为准；Rust 侧 `helper/src/protocol.rs` 逐字段镜像，并由 `scripts/helper-smoke.mjs` 做真实可执行文件互通冒烟。
-- **Helper 分发**：资产名、下载地址、缓存路径与 SHA-256 回填流程详见 [`docs/helper-release.md`](docs/helper-release.md)。
+- **Worker** (`src/main.ts`) is the only component touching Orca host APIs, the local `orca` CLI, and the Helper process; every host method is guarded by `host.has(...)`, failures are logged and downgraded, and no unhandled rejection is produced.
+- **Panel** (`src/panel/`) is an HTML frame inside Orca’s sandbox; it talks to the Worker only through `orca.plugin.request` (`island.getState / refresh / toggle / dismiss / jump / settings.update / theme.sync / helper.download / helper.restart / position.reset`) and receives state pushes via the `island.state` event.
+- **Helper** (`helper/`, Rust 2021): a standalone executable started by the Worker as a child process (`shell: false`). `stdin` accepts `snapshot / config / avatar / theme / shutdown`; `stdout` emits `ready / error / orca_visibility_changed / dock_moved / focus_* / open_bot_chat / dismiss_done`; `stderr` is diagnostics only. Platform layer: Windows `tao` + `wry` (WebView2) + `windows-sys`; macOS `tao` + `wry` (WKWebView) + `objc2` custom non-activating `NSPanel`; other platforms compile a windowless stub for CI/Linux unit tests.
+- **Helper protocol**: strictly typed single-line JSON (NDJSON) protocol v1; the field-level contract lives in `src/protocol.ts` / `docs/protocol.md`, mirrored field by field in `helper/src/protocol.rs`, with real-binary interoperability smoke-tested by `scripts/helper-smoke.mjs`.
+- **Helper distribution**: asset names, download URLs, cache paths, and SHA-256 backfill are documented in [`docs/helper-release.md`](docs/helper-release.md).
 
-### 目录结构
+### Directory structure
 
 ```text
-orca-plugin.json          Orca 插件清单（manifest v2, trusted-worker, 7 项能力）
-build.mjs                 esbuild 构建：Worker + 单文件内联控制面板
+orca-plugin.json          Orca plugin manifest (format 2, trusted-worker, 7 capabilities, store icon/cover/screenshots)
+build.mjs                 esbuild build: Worker + single-file inline console panel
+assets/
+  icon.png                512x512 plugin/store icon (generated by capture-panel-demo.mjs)
 src/
-  main.ts                 Worker 入口 activate/deactivate、状态汇总、事件/命令/面板请求
-  agent-tracker.ts        终端 Agent 快照、五态状态机、未读标记
-  bot-tracker.ts          Orca Bot 只读轮询与自适应节流
-  bot-avatar.ts           Bot 本地头像只读解析（bot.json / mascot WebP / avatar.png / emoji，严格校验与缓存）
-  cli.ts                  安全的本地 orca CLI 封装（args 数组、无 shell、超时、输出上限）
-  jump.ts                 点击跳转命令编排与错误分类
-  protocol.ts             Worker ⇄ Helper NDJSON 协议（校验、编解码、流式容错解码器、快照字节预算裁剪）
-  helper-manager.ts       Helper 检测、下载、SHA-256 校验、缓存、进程生命周期、降级
-  helper-manifest.ts      资产名、下载 URL、缓存路径、内嵌 SHA-256 清单（含 TODO(release)）
-  helper-errors.ts        启动失败分类与未签名三步放行指引
-  settings.ts             设置默认值、校验、补丁合并
-  panel-contract.ts       面板请求名、事件名与类型
-  types.ts                共享类型
-  panel/                  控制台面板（index.html / styles.css / main.ts / format.ts / render.ts）
-helper/                   Rust Helper crate（orca-agent-island-helper 0.1.0，不提交二进制）
+  main.ts                 Worker activate/deactivate, state aggregation, events/commands/panel requests
+  agent-tracker.ts        terminal Agent snapshots, five-state machine, unread marks, safe agent inference/backfill
+  bot-tracker.ts          read-only Orca Bot polling and adaptive throttling
+  bot-avatar.ts           local read-only Bot avatar resolver (bot.json / mascot WebP / avatar.png / emoji)
+  cli.ts                  safe local orca CLI wrapper (arg arrays, no shell, timeouts, output limits)
+  jump.ts                 click-to-jump orchestration and error classification
+  protocol.ts             Worker ⇄ Helper NDJSON protocol (validation, codec, streaming decoder, snapshot budget)
+  helper-manager.ts       Helper detection, download, SHA-256 verification, cache, process lifecycle, degradation
+  helper-manifest.ts      asset names, download URLs, cache paths, embedded v0.1.0 SHA-256 digests
+  helper-errors.ts        launch failure classes and three-step unsigned binary guidance
+  settings.ts             setting defaults, validation, patch merge
+  panel-contract.ts       panel request/event names and types
+  types.ts                shared types
+  panel/                  console panel (index.html / styles.css / main.ts / format.ts / render.ts / reconcile.ts)
+helper/                   Rust Helper crate (orca-agent-island-helper 0.1.0; binaries are not committed)
   Cargo.toml / Cargo.lock
-  src/main.rs             入口（platform::run）
-  src/protocol.rs         协议字段校验、编解码、有界行读取（与 src/protocol.ts 镜像）
-  src/visibility.rs       纯函数可见性判定与原因分类
-  src/layout.rs           胶囊/卡片缩放尺寸、停靠边缘与自由位置布局、卡片侧选择、工作区钳制、最近边缘吸附
-  src/state.rs            revision/seq 单调、配置/主题/快照/Orca 可见性状态机
-  src/engine.rs           UI 更新、IPC 命令、心跳/重建看门狗（平台无关，可单测）
-  src/ipc.rs              WebView → Rust 页内 IPC 命令解析
-  src/ui.rs               内嵌资源打包、转义、状态 payload 构造
-  src/ui/                 index.html / styles.css / app.js（经 include_str! 内嵌）
-  src/platform/mod.rs     事件循环事件定义与平台分派
-  src/platform/win.rs     Windows 窗口/WebView2/Orca 检测/全局钩子
-  src/platform/mac.rs     macOS NSPanel/WKWebView/NSWorkspace 监听
-  src/platform/stub.rs    非 Windows/macOS 的无窗口 stub（Linux 单测）
+  src/main.rs             entry (platform::run)
+  src/protocol.rs         protocol field validation, codec, bounded line reader (mirrors src/protocol.ts)
+  src/visibility.rs       pure visibility decisions and reason classification
+  src/layout.rs           capsule/card scale, dock edges, free-position layout, card side, work-area clamp, smart settle
+  src/state.rs            revision/seq monotonicity, config/theme/snapshot/Orca visibility state machine
+  src/engine.rs           UI updates, IPC commands, heartbeat/rebuild watchdog (platform-independent, unit-tested)
+  src/ipc.rs              WebView → Rust IPC command parser
+  src/ui.rs               embedded asset packing, escaping, state payload builder
+  src/ui/                 index.html / styles.css / app.js (embedded via include_str!)
+  src/platform/mod.rs     event loop events and platform dispatch
+  src/platform/win.rs     Windows window/WebView2/Orca detection/global hooks
+  src/platform/mac.rs     macOS NSPanel/WKWebView/NSWorkspace monitoring
+  src/platform/stub.rs    windowless stub for non-Windows/macOS (Linux unit tests)
 scripts/
-  validate-plugin.mjs     CI 用离线校验：官方插件 JSON Schema 副本 + 打包/LF/能力/UI 网络扫描
-  orca-plugin.v2.schema.json  官方 orca-plugin v2 schema 离线副本
-  helper-smoke.mjs        Helper 可执行文件 NDJSON 冒烟测试（不扰动画窗）
-  capture-panel-demo.mjs  用虚构演示数据无头渲染控制台截图（脱敏）
-test/                     Vitest 单元与集成测试（不依赖真实 Orca 或网络）
+  validate-plugin.mjs     CI offline validation: bundled official schema + packaging/LF/capability/UI network scan
+  orca-plugin.v2.schema.json  offline copy of the official orca-plugin v2 schema
+  helper-smoke.mjs        Helper executable NDJSON smoke test (does not pop a window)
+  capture-panel-demo.mjs  reproducible fictional demo assets: icon, cover, 1440x900 panel/island screenshots
+test/                     Vitest unit/integration tests (no real Orca or network access)
 docs/
-  protocol.md             协议字段级契约（Worker 与 Rust Helper 对齐）
-  helper-release.md       Helper 发布、SHA-256 回填、未签名指引
-  screenshots/            控制台浅色 / 深色 / 窄屏截图（虚构演示数据）
-dist/                     构建产物（需提交）：main.mjs、panel.html
+  protocol.md             field-level protocol contract (Worker and Rust Helper)
+  helper-release.md       Helper release, SHA-256 backfill, unsigned guidance, store asset notes
+  screenshots/            cover + 4 latest 1440x900 store screenshots (+ legacy console-narrow-520.png)
+dist/                     committed build output: main.mjs, panel.html
+README.md                 English documentation (this file)
+README.zh-CN.md           Simplified Chinese documentation
 .github/workflows/
-  ci.yml                  插件检查 + Helper Linux/Windows/macOS 单测 + 三平台 Release 构建
-  release.yml             推送 v* tag 时构建资产、生成 SHA256SUMS.txt 并创建 draft Release
+  ci.yml                  plugin checks + Helper Linux/Windows/macOS tests + three-platform Release builds
+  release.yml             on v* tag: build assets, generate SHA256SUMS.txt, create draft Release
 ```
 
-## 开发与构建
+## Development and build
 
-环境要求：
+Requirements:
 
-- Node.js ≥ 20（本仓库在 Node 26 下开发与验证），npm
-- Orca 桌面端 ≥ 1.4.260（清单 `engines.orca`；实际使用的最高 host API 为 1.10 的 `agents.list({ workspaceId })`，`Since` 标注见 Orca 生成的类型 `.orca/types`）
-- 本机可用 `orca` CLI（`orca plugin validate / dev load / shot / types` 等，随 Orca 桌面端安装）
-- Rust ≥ 1.92（`rustup` stable；本地验证使用 1.100.0），Windows 需 WebView2 Runtime（Windows 11 自带）
+- Node.js ≥ 20 (developed and verified on Node 26 here), npm
+- Orca desktop ≥ 1.4.260 (manifest `engines.orca`; highest host API used is 1.10 `agents.list({ workspaceId })`; see the `Since` annotations in the Orca-generated `.orca/types`)
+- Local `orca` CLI (`orca plugin validate / dev load / shot / types`, etc., installed with Orca desktop)
+- Rust ≥ 1.92 (`rustup` stable; verified locally with 1.100.0); Windows requires the WebView2 Runtime (included in Windows 11)
 
 ```bash
-# 安装依赖（仅开发依赖：typescript、esbuild、vitest、@types/node；无运行时依赖）
+# Install dependencies (dev dependencies only: typescript, esbuild, vitest, @types/node; no runtime dependencies)
 npm ci
 
-# 生成 Orca host 插件类型（输出到 .orca/types，已被 git 忽略）
+# Generate Orca host plugin types (output under .orca/types, git-ignored)
 npm run types
 
-# 类型检查（源码 + 测试；依赖 .orca/types）
+# Type check (source + tests; requires .orca/types)
 npm run typecheck
 
-# 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
+# Build: dist/main.mjs (Worker) and dist/panel.html (inline panel)
 npm run build
 
-# 全部单元测试（344 个用例，14 个测试文件；不访问真实 Orca / 网络）
+# Full unit suite (347 tests in 14 test files; no real Orca or network access)
 npm run test
 
-# 清单校验（本地使用随 Orca 安装的官方 CLI）
-npm run validate          # 等价于 orca plugin validate .
+# Manifest validation (official CLI installed with Orca)
+npm run validate          # equivalent to: orca plugin validate .
 
-# 离线校验（CI 同款，不依赖 orca CLI）
+# Offline validation (same as CI, no orca CLI needed)
 node scripts/validate-plugin.mjs
 
-# 一键：类型检查 + 构建 + 测试 + 校验
+# One-shot: typecheck + build + tests + validation
 npm run verify
 ```
 
-### Helper 构建、测试与预览
+### Helper build, tests, and preview
 
 ```bash
 cd helper
 
-# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 103 个用例）
+# Platform-independent unit tests (protocol/state/layout/engine/Orca detection/drag/UI asset scan, etc.; 103 tests locally on Windows)
 cargo test --locked
 
-# 格式检查
+# Format check
 cargo fmt --all -- --check
 
-# 构建当前平台 Release 二进制
+# Build the current platform Release binary
 cargo build --release --locked
-# Windows 产物：helper/target/release/orca-agent-island-helper.exe
-# macOS 产物：  helper/target/release/orca-agent-island-helper
+# Windows output: helper/target/release/orca-agent-island-helper.exe
+# macOS output:   helper/target/release/orca-agent-island-helper
 
-# 跨目标类型检查（无需 Apple 工具链；CI 会在真实 macOS runner 上编译链接）
+# Cross-target type checks (no Apple toolchain needed; CI compiles and links on real macOS runners)
 DOCS_RS=1 cargo check --target aarch64-apple-darwin
 cargo check --target x86_64-unknown-linux-gnu
 ```
 
-- **预览悬浮岛**：设置环境变量 `AGENT_ISLAND_PREVIEW=1` 启动 Helper，会以空闲态显示悬浮岛（无 Orca 窗口也可查看外观）；正常启动则默认隐藏，等待 Orca 窗口状态与 `config`。
-- **协议冒烟**：在仓库根目录运行 `node scripts/helper-smoke.mjs`（默认使用 `helper/target/release/orca-agent-island-helper.exe` / 无扩展名 macOS 路径）。脚本启动真实 Helper，断言首行 `ready`、发送 `config/theme/snapshot` 与畸形行、验证 JSON 输出与退出码，并检查无残留进程。可传位置参数指定其他构建路径（例如 `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`）。
-- **接入真实 Orca**：Worker 会在 Helper 校验清单为占位时拒绝下载；本地通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)` 即可测试完整联动（需 Owner 在本机手动验证，见下文清单）。
+- **Preview the island**: setting `AGENT_ISLAND_PREVIEW=1` starts the Helper in idle state so the island is visible even without an Orca window; normal startup stays hidden until Orca window state and `config` arrive.
+- **Protocol smoke test**: from the repo root run `node scripts/helper-smoke.mjs` (uses `helper/target/release/orca-agent-island-helper.exe` / the extensionless macOS binary by default). It starts the real Helper, asserts the first line is `ready`, sends `config/theme/snapshot` and malformed lines, validates JSON output and exit codes, and checks for residual processes. Pass a positional binary path to test another build, e.g. `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`.
+- **Connect to real Orca**: for local end-to-end testing, set `helperBinaryPath` to `helper/target/release/orca-agent-island-helper(.exe)` in settings (see the manual checklist below). With the published v0.1.0 manifest, the normal button downloads, verifies, and caches the GitHub Release asset instead.
+- **Regenerate screenshots and store assets**: from the repo root run `node scripts/capture-panel-demo.mjs [outDir]` (default `outDir` is `docs/screenshots`; it also writes `assets/icon.png`). It uses a local headless Chromium (`CHROME_PATH` / `EDGE_PATH` overrides; Chrome/Edge are auto-detected), renders the real `dist/panel.html` and the real `helper/src/ui/` page with mock data, and prints dimensions/bytes for every image. It never starts the Helper or touches Orca settings/storage; the legacy `console-narrow-520.png` is left untouched.
 
-### 在真实 Orca 中加载调试
+### Load in real Orca for debugging
 
 ```bash
-# 加载开发版插件（首次需按提示加 --approve <fingerprint>）
+# Load the development plugin (first time: approve the fingerprint as prompted)
 orca plugin dev load .
 
-# 查看 Worker 日志
+# View Worker logs
 orca plugin logs local.agent-island
 
-# 截取控制台面板截图（浅色 / 深色；需要时先把 Orca 窗口最小化以应用主题）
+# Capture console screenshots (light / dark; minimize Orca first if needed for theme)
 orca plugin shot local.agent-island --panel console --theme light --out .orca/shots/console-light.png --json
 orca plugin shot local.agent-island --panel console --theme dark  --out .orca/shots/console-dark.png  --json
 
-# 卸载开发版插件
+# Unload the development plugin
 orca plugin dev unload .
 ```
 
-说明：
+Notes:
 
-- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；在 Helper 校验清单仍为占位时，下载按钮会给出明确中文提示且不会发起网络请求。
-- 开发验证期间不会触发真实系统通知：通知只在 Agent 状态真正发生 `→ blocked/waiting/done/failed` 转变或 Bot 首次出现新的 `Needs you` 时发送，初始快照与首次轮询保持安静。
-- `dist/` 已构建并提交；`.orca/`、`node_modules/`、`helper/target/` 已被 `.gitignore` 忽略，不会提交。
-- `docs/screenshots/` 下的三张图由 `scripts/capture-panel-demo.mjs` 使用**虚构演示数据**无头渲染生成（`示例项目` / `Claude 示例` / `Codex 示例` / `示例 Bot` 等），不含任何真实工作区名、路径、PID 或账号信息。
+- First activation never downloads or starts the Helper automatically; only after clicking **Download & enable desktop island** in the console and a successful start is the enabled state remembered. With the v0.1.0 digests backfilled, that action fetches the platform asset from the GitHub Release and starts it only after the on-disk SHA-256 matches. To test the placeholder rejection path, inject an empty/invalid manifest digest (as the unit tests do).
+- Development verification does not fire real notifications: notifications only fire on genuine transitions into `blocked/waiting/done/failed` or the first new Bot `Needs you`, and initial snapshots/first polls stay quiet.
+- `dist/` is built and committed; `.orca/`, `node_modules/`, and `helper/target/` are git-ignored and never committed.
+- All images under `docs/screenshots/` referenced by the manifest (`cover.png`, `island-dark.png`, `island-light.png`, `console-dark.png`, `console-light.png`) are generated by `scripts/capture-panel-demo.mjs` from **fictional demo data** (examples such as `Example Project Alpha`, `Example Project Beta`, `Example Studio Gamma`, `Example Bot`); no real workspace names, paths, PIDs, or account data are present. The legacy `console-narrow-520.png` is retained unchanged and excluded from the store manifest.
 
 ## CI / CD
 
-`.github/workflows/ci.yml`（PR 到 `main`、push 到 `main`、手动触发）：
+`.github/workflows/ci.yml` (pull requests to `main`, pushes to `main`, manual dispatch):
 
-- **Plugin 任务**（`ubuntu-latest`，Node 24）：`npm ci` → `node build.mjs` → `git diff --exit-code -- dist/`（验证 `dist/` 可复现）→ `npx vitest run` → `node --check helper/src/ui/app.js` → `node scripts/validate-plugin.mjs`（官方插件 JSON Schema 离线副本 + 打包/LF/能力/面板零网络扫描）→ LF 行尾检查 → 禁止提交 Helper 二进制 / `target/` 检查。
-- **Helper 测试**（矩阵 `ubuntu-latest / windows-latest / macos-15-intel`）：`cargo fmt --check`（Linux）与 `cargo test --locked`（三平台均真实编译运行平台代码）。
-- **Helper 构建**（矩阵 Windows x64、macOS arm64、macOS x64）：`cargo build --release --locked --target ...`，Windows 任务额外以 `HELPER_BIN=<矩阵二进制路径>` 运行 `node scripts/helper-smoke.mjs` 冒烟验证，macOS 二进制执行 ad-hoc `codesign --force --sign -` 并 `codesign --verify`，随后上传资产 artifact。
+- **Plugin job** (`ubuntu-latest`, Node 24): `npm ci` → `node build.mjs` → `git diff --exit-code -- dist/` (reproducibility) → `npx vitest run` → `node --check helper/src/ui/app.js` → `node scripts/validate-plugin.mjs` (bundled official JSON Schema + packaging/LF/capabilities/panel zero-network scan) → LF line-ending check → reject committed Helper binaries / `target/`.
+- **Helper tests** (matrix `ubuntu-latest / windows-latest / macos-15-intel`): `cargo fmt --check` (Linux) and `cargo test --locked` (all three platforms compile and run platform code).
+- **Helper builds** (matrix Windows x64, macOS arm64, macOS x64): `cargo build --release --locked --target ...`; the Windows job also runs `node scripts/helper-smoke.mjs` with `HELPER_BIN=<matrix binary>`, macOS binaries run ad-hoc `codesign --force --sign -` and `codesign --verify`, then artifacts are uploaded.
 
-**如实说明**：CI 中没有官方 `orca` CLI（它随 Orca 桌面端分发，不在 npm 上）。因此 `npm run typecheck`（依赖 `orca plugin types .` 生成的 `.orca/types`）与 `orca plugin validate .` 只在本地执行；CI 用 `scripts/validate-plugin.mjs` 对提交的 schema 副本做离线等价校验，并运行全部 Vitest 测试与构建可复现检查。macOS 二进制在 CI 上真实编译链接，但 macOS 运行时行为在本机（Windows）无法执行，只做了类型检查（`DOCS_RS=1 cargo check --target aarch64-apple-darwin`）。
+**Honest coverage note**: CI has no official `orca` CLI (it ships with Orca desktop and is not on npm). `npm run typecheck` (needs `.orca/types` generated by `orca plugin types`) and `orca plugin validate .` run locally; CI uses `scripts/validate-plugin.mjs` against the bundled schema copy and runs all Vitest tests plus the dist reproducibility check. macOS binaries are really compiled and linked in CI, but macOS runtime behavior cannot run on the Windows dev machine; only cross-target type checking (`DOCS_RS=1 cargo check --target aarch64-apple-darwin`) is done locally.
 
-`.github/workflows/release.yml`（仅推送 `v*` tag 时触发，**不会**在 PR/CI 中触发）：
+### v0.1.0 release
 
-权限采用最小化配置：顶层 `permissions: contents: read`，仅 `release` 任务单独提升为 `contents: write`，构建与上传 artifact 任务保持只读。
+- `v0.1.0` tag was pushed once on the `main` squash commit `b8eba5034106b1c5ba754564bbab649dc8b2f312`.
+- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) completed successfully: three platform builds plus the draft Release job generated the checksums and assets.
+- The GitHub Release is currently a **draft** (`Agent Island v0.1.0`, tag `v0.1.0`, not yet published/prerelease). The maintainer performs the manual Publish step after reviewing the draft assets; do not move, delete, or re-push the `v0.1.0` tag because rebuild timestamps would change the binary hashes and invalidate the embedded digests.
+- The four release assets were downloaded and verified locally against `SHA256SUMS.txt`; their three SHA-256 values are embedded in `src/helper-manifest.ts` (`HELPER_SHA256['0.1.0']`).
 
-1. 三平台矩阵构建 Release 二进制并上传 artifact；
-2. `release` 任务下载全部 artifact，按固定顺序生成 `SHA256SUMS.txt`：
+`.github/workflows/release.yml` runs only for `v*` tag pushes (never for PR/CI):
+
+Permissions are least-privilege: top-level `permissions: contents: read`, with only the `release` job raised to `contents: write`; build/upload jobs stay read-only.
+
+1. Build Release binaries on the three-platform matrix and upload artifacts.
+2. The `release` job downloads all artifacts and writes `SHA256SUMS.txt` in fixed order:
 
    ```text
    orca-agent-island-helper-win32-x64.exe
@@ -224,75 +262,126 @@ orca plugin dev unload .
    orca-agent-island-helper-darwin-x64
    ```
 
-3. 使用 `gh release create "$TAG" ... --draft` 创建 **draft** Release 并上传 3 个二进制与 `SHA256SUMS.txt`（若同名 Release 已存在则 `gh release upload --clobber`）。
+3. Uses `gh release create "$TAG" ... --draft` to create a **draft** Release and uploads the three binaries plus `SHA256SUMS.txt` (or `gh release upload "$TAG" ... --clobber` if the Release already exists).
 
-> v0.1 目前**没有**打 tag、没有创建 Release；Owner 发布时按 [`docs/helper-release.md`](docs/helper-release.md) 打 tag、从 draft 校验资产、回填 `src/helper-manifest.ts` 的 SHA-256、重新构建并提交 `dist/`，再发布 Release。
+## Download and SHA-256 verification (v0.1.0)
 
-## Helper 分发与 SHA-256 回填（摘要）
+Supported platforms: `win32-x64`, `darwin-arm64`, `darwin-x64`. After the draft Release is published, assets are available from:
 
-- 支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。
-- Release 资产名：
-  - `orca-agent-island-helper-win32-x64.exe`
-  - `orca-agent-island-helper-darwin-arm64`
-  - `orca-agent-island-helper-darwin-x64`
-  - 以及 `SHA256SUMS.txt`
-- 下载地址：`https://github.com/williamscohen/orca-agent-island/releases/download/v<version>/<asset>`
-- 缓存路径：Windows `%LOCALAPPDATA%\orca-agent-island\bin\<version>\<asset>`；macOS `~/Library/Application Support/orca-agent-island/bin/<version>/<asset>`。
-- **SHA-256 回填位置**：`src/helper-manifest.ts` 中的 `HELPER_SHA256['0.1.0']`（当前三项为空占位，带 `TODO(release)` 标记）。空值或非 64 位小写十六进制会被判定为占位并**拒绝下载与执行**。
-- 回填后需要更新 `test/helper-manifest.test.ts` 的占位断言，重新执行 `npm run build` 并提交 `dist/`；详细发布清单见 [`docs/helper-release.md`](docs/helper-release.md)。
+```text
+https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/<asset>
+```
 
-## Owner 本机实测清单（v0.1 发布前）
+| Platform | Release asset | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| `win32-x64` | `orca-agent-island-helper-win32-x64.exe` | 622,080 | `e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019` |
+| `darwin-arm64` | `orca-agent-island-helper-darwin-arm64` | 859,072 | `be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb` |
+| `darwin-x64` | `orca-agent-island-helper-darwin-x64` | 879,040 | `114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6` |
 
-1. 在 Windows 本机 `cd helper && cargo build --release --locked`，确认生成 `helper/target/release/orca-agent-island-helper.exe`（不提交）。
-2. `node scripts/helper-smoke.mjs` 通过且无残留 `orca-agent-island-helper.exe` 进程。
-3. `AGENT_ISLAND_PREVIEW=1 helper/target/release/orca-agent-island-helper.exe`：确认悬浮岛以空闲胶囊出现在屏幕右缘、透明无边框、不抢焦点，可拖拽到任意位置（松手不回弹居中）、可拖拽换边。
-4. 在真实 Orca 中加载开发版插件，在设置 `helperBinaryPath` 指向本地 Helper；分别验证 `when-minimized`（最小化 Orca 出现、还原消失）、`when-unfocused`（切到其他应用出现、Orca 获得焦点消失）、`always`，以及自由拖拽到任意位置/边缘后重启仍记住、面板“重置居中”与更改停靠边缘清除自由位置。
-5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；Bot 真实头像（mascot/upload/emoji/Agent/Bot 品牌图标）与 Bot 名称显示；同一 Bot 会话不重复出现（Agent 与 Bot 条目合并、历史已读 done 折叠）；Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen 品牌图标可辨识且无裁切；控制台“悬浮岛大小”滑块实时缩放并重置回 80%；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片保持胶囊不动、移出收起；`visible` 总开关关闭后立即隐藏。
-6. 检查系统通知仅在状态真正变化时出现（初始加载保持安静），悬浮岛内不显示任何真实数据到日志/仓库。
-7. 只读检查 `orca plugin logs local.agent-island` 无错误后执行 `orca plugin dev unload .`，确认 Helper 进程随 Worker 退出。
-8. 发布时：打 `v0.1.0` tag 触发 `release.yml`，等待 draft Release 资产齐全，下载并核对 `SHA256SUMS.txt` 与二进制哈希，再按 `docs/helper-release.md` 回填 SHA-256 并提交 `dist/`，最后手动发布 Release。
-9. macOS 实机（Owner 有设备时）：下载 `darwin-arm64` / `darwin-x64` 资产，按 Gatekeeper 三步指引放行，验证悬浮岛显示/隐藏/点击跳转/拖拽与 Orca 窗口层级。
+`SHA256SUMS.txt` (311 bytes, SHA-256 `ecb17670ed912e40ee742988acd3001429ce23c3e002aac14a1ed1ee44ca2061`) contains:
 
-## 权限说明（capabilities）
+```text
+e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019  orca-agent-island-helper-win32-x64.exe
+be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb  orca-agent-island-helper-darwin-arm64
+114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6  orca-agent-island-helper-darwin-x64
+```
 
-清单只声明以下 7 项最小能力，均为对象形式：
+Verify locally after download (all three files in one directory, or verify one platform):
 
-| 能力 | 用途 |
+```bash
+# Linux / WSL / Git Bash: verify all downloaded assets against SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+
+# Verify one asset only
+grep orca-agent-island-helper-win32-x64.exe SHA256SUMS.txt | sha256sum -c -
+
+# macOS
+shasum -a 256 -c SHA256SUMS.txt
+
+# Windows PowerShell
+Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
+```
+
+The plugin uses the same digests through `digestFor('0.1.0', platform)` / `isDigestReady(...)`; any empty or malformed digest (including all three under an injected placeholder manifest) is refused with `manifest_placeholder` before any network request or process execution.
+
+Cache locations after a verified download:
+
+- Windows: `%LOCALAPPDATA%\orca-agent-island\bin\<version>\<asset>`
+- macOS: `~/Library/Application Support/orca-agent-island/bin/<version>\<asset>`
+
+Details of the release workflow, rollback/what-not-to-do rules, and future-version backfill steps live in [`docs/helper-release.md`](docs/helper-release.md).
+
+## Unsigned binary guidance
+
+v0.1.0 Helper binaries are **not** Windows code-signed and are **not** Apple-notarized (macOS CI only applies an ad-hoc signature). First launch may be blocked by Gatekeeper or SmartScreen/Defender; the console detects these failures and shows three-step guidance (also summarized here):
+
+**macOS Gatekeeper** (`macos_gatekeeper_killed`): the process is killed (stderr often `zsh: killed ...` / `killed: 9`, or exit code 137 / signal 9):
+
+1. Open **System Settings → Privacy & Security**, find the blocked `orca-agent-island-helper` under **Security**, and click **Open Anyway**.
+2. If still blocked, open Terminal and run `xattr -dr com.apple.quarantine "<Helper path>"` to clear the quarantine flag.
+3. Return to the Agent Island console and click **Re-detect / Start Helper**.
+
+**Windows SmartScreen / Defender / access denied** (`windows_smart_screen_blocked`, `windows_defender_blocked`, `windows_access_denied`): stderr matches the messages below, or `EACCES`/`EPERM`, or an `0xC000xxxx` NTSTATUS exit code:
+
+1. Open **Windows Security → Virus & threat protection → Protection history**, find blocked `orca-agent-island-helper`, and choose **Allow on device**.
+2. If **Windows protected your PC** appears, click **More info → Run anyway** (when trusting this plugin, an elevated PowerShell can also run `Add-MpPreference -ExclusionPath "<Helper directory>"`).
+3. Return to the Agent Island console and click **Re-detect / Start Helper**.
+
+Other failure classes (`lastError.code`): `manifest_placeholder`, `unsupported_platform`, `cache_unavailable`, `download_failed`, `checksum_mismatch`, `custom_path_missing`, `custom_path_not_executable`, `binary_missing`, `macos_not_executable`, `helper_exited`, `ready_timeout`, `spawn_failed`, etc. Whatever the failure, the Worker enters degraded mode (status-bar counts + console + notifications remain available). See [`docs/helper-release.md`](docs/helper-release.md) and [`docs/protocol.md`](docs/protocol.md).
+
+## Manual verification checklist
+
+1. On Windows run `cd helper && cargo build --release --locked`, confirm `helper/target/release/orca-agent-island-helper.exe` is produced (do not commit it).
+2. Run `node scripts/helper-smoke.mjs`; it passes with no residual `orca-agent-island-helper.exe` process.
+3. Run `AGENT_ISLAND_PREVIEW=1 helper/target/release/orca-agent-island-helper.exe`: the island appears in the idle state at the right screen edge, transparent/borderless/non-activating, draggable anywhere (no snap-back to center), and dockable to any edge including `bottom`.
+4. Load the development plugin in real Orca and point `helperBinaryPath` at the local Helper; verify `when-minimized` (appears on minimize, disappears on restore), `when-unfocused` (appears when switching away, disappears when Orca gains focus), and `always`; verify free drag remembers position across restart, reset-to-center, and clearing the free position by changing dock edge.
+5. Verify in order: clicking a running item jumps to its terminal/workspace; Bot `Needs you` shows and opens the Bot chat; real Bot avatars (mascot/upload/emoji/Agent/Bot brand icons) and Bot names display; duplicate Bot entries are merged and historical read `done` Bot rows collapse; Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen brand icons are recognizable and unclipped; the console island-size slider scales live and resets to 80%; finished items show the completion toast and unread dot; jumping clears unread; hover expands the card without moving the capsule and collapses on leave; the `visible` master switch hides immediately; the Helper card shows running status and the real built-in SHA-256 digest.
+6. Confirm system notifications appear only on real transitions (initial load stays quiet), and no real data is written to logs/repo.
+7. Read-only check `orca plugin logs local.agent-island` for no errors, then `orca plugin dev unload .` and confirm the Helper process exits with the Worker.
+8. After the maintainer publishes the v0.1.0 draft Release: verify the three public download URLs and `SHA256SUMS.txt` hashes, then click **Download & enable desktop island** on a clean cache and confirm verified download/cache/launch works end-to-end.
+9. On macOS hardware (when available): download `darwin-arm64` / `darwin-x64`, follow the Gatekeeper three-step guidance, and verify island visibility, click-to-jump, dragging, and Orca window layering.
+
+## Capabilities
+
+The manifest declares only these 7 least-privilege capabilities, all in object form:
+
+| Capability | Purpose |
 | --- | --- |
-| `agent:read` | 读取 Agent 状态与事件，用于状态机与提醒 |
-| `workspace:read` | `workspace.list` 读取工作区名称/分支/状态 |
-| `workspace:write` | 点击跳转时调用 `workspace.open` / `terminal.focus` |
-| `history:read` | `agent.listSessions` 读取历史会话的 Token 数与消息数 |
-| `notifications:show` | 发送完工 / 待确认 / `Needs you` 系统通知 |
-| `settings:own` | 读写本插件自己的 6 项设置 |
-| `storage:own` | 持久化悬浮岛开关、Helper 启用状态、最近主题与自由位置 |
+| `agent:read` | Read Agent status and events for the state machine and notifications |
+| `workspace:read` | `workspace.list` for workspace name/branch/status |
+| `workspace:write` | `workspace.open` / `terminal.focus` for click-to-jump |
+| `history:read` | `agent.listSessions` for historical token counts and message counts |
+| `notifications:show` | Completion / needs-attention / Bot `Needs you` system notifications |
+| `settings:own` | Read/write this plugin’s own 6 settings |
+| `storage:own` | Persist island visibility, Helper enabled state, latest theme, and free position |
 
-**不申请** `terminal:send`（不向终端输入任何内容）与 `secrets:own`（不接触任何密钥）。CLI 只调用只读子命令与跳转/打开命令，从不发送消息、不修改 Bot 事项。
+**Not requested**: `terminal:send` (never types into terminals) and `secrets:own` (never touches credentials). CLI calls use only read-only subcommands plus jump/open commands; they never send messages or modify Bot items.
 
-## 隐私与安全
+## Privacy and security
 
-- **零遥测**：不收集、不上报任何使用数据、崩溃数据、机器标识或统计信息；没有第三方 SDK。Helper 同样不发起任何网络请求。
-- **零端口**：不监听任何 TCP/UDP 端口，不运行本地 HTTP 服务；Worker 与 Helper 仅通过子进程管道交换 NDJSON。Helper 的 WebView 通过 `wry` 的 `with_html` 直接加载内联 HTML 字符串，并使用自定义 IPC（`window.ipc.postMessage`），不加载任何远程 URL。
-- **面板与 Helper UI 零外链**：`dist/panel.html` 与 `helper/src/ui/` 不包含任何外部资源引用、`fetch`/XHR/WebSocket 或跳转链接；图标为内联 SVG。Rust 单测与 `validate-plugin.mjs` 会扫描资源与 UI 脚本。
-- **唯一网络访问**：仅当用户明确点击「下载并启用桌面悬浮岛」时，从 `github.com/williamscohen/orca-agent-island` 的 Release 下载 Helper 资产；校验 SHA-256 通过后才执行。Helper 可执行文件本身只在构建/发布时从源码产出，运行时不联网。
-- **CLI 安全**：`orca` CLI 调用使用参数数组、`shell: false`；Windows 的 `.cmd` 启动器经 `cmd.exe /d /s /c` 时会先按规则转义参数；每次调用有超时与输出上限。
-- **最小权限**：不申请 `terminal:send`、`secrets:own`；不读写其它插件的数据或配置。
-- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入，头像 data URI 经严格 PNG/WebP base64 校验后通过 `setAvatar` 独立注入并在 `<img>` 加载失败时回退到 emoji / 静态内联品牌 SVG / 首字母；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义；面板增量更新按转义后的稳定签名逐分区比较，`slot-items` 使用 keyed DOM 协调，`data-elapsed-id`/`data-relative-ts` 属性与文本仅通过属性和 `textContent` 原位更新；品牌图标仅为编译内联静态 SVG 常量，不引入外部资源或 `xmlns`。
-- **本地头像只读**：`src/bot-avatar.ts` 只读取本机 Bot 配置、上传 PNG 与 Orca 安装资源的吉祥物 WebP，不读取 SVG、不访问网络、不写入 Bot 文件，也不在日志中输出 Bot 名称、ID 或本机路径；`AgentEntry` 的完整工作区路径仅作进程内严格目录边界匹配，快照/视图/日志均不输出，`island.state.avatars` 仅包含当前条目引用的键。
+- **Zero telemetry**: no usage, crash, machine identifier, or analytics data is collected or uploaded; no third-party SDK. The Helper makes no network requests at runtime.
+- **Zero ports**: no TCP/UDP listener and no local HTTP server; Worker and Helper exchange NDJSON only over child-process pipes. The Helper WebView loads an inline HTML string through `wry`’s `with_html` and uses custom IPC (`window.ipc.postMessage`), never remote URLs.
+- **Zero external resources in panel and Helper UI**: `dist/panel.html` and `helper/src/ui/` contain no external resource references, `fetch`/XHR/WebSocket, or navigation links; icons are inline SVG. Rust unit tests and `validate-plugin.mjs` scan the assets and UI scripts.
+- **Only network access**: when the user explicitly clicks **Download & enable desktop island**, the Worker downloads Helper assets from `github.com/williamscohen/orca-agent-island` Releases and executes only after SHA-256 verification. The Helper binary itself is produced at build/release time and never talks to the network.
+- **CLI safety**: `orca` CLI calls use argument arrays and `shell: false`; Windows `.cmd` launchers are passed through `cmd.exe /d /s /c` with arguments escaped by rule; every call has a timeout and output limit.
+- **Least privilege**: no `terminal:send` or `secrets:own`; no reading/writing other plugins’ data or settings.
+- **Untrusted input**: Worker and Helper validate protocol fields both ways, enforce the 256 KiB line limit, and drop invalid messages without crashing; Helper page scripts render via `textContent`/DOM APIs, state is injected only through escaped inline script, avatar data URIs are strictly validated PNG/WebP base64 and injected separately via `setAvatar` with fallback to emoji / static inline brand SVG / initials on `<img>` error; all dynamic fields and Bot guidance interpolated into the console panel `innerHTML` are `escapeHtml`-escaped; incremental panel updates compare escaped stable signatures per section, `slot-items` uses keyed DOM coordination with an advancing-cursor order reconciler, and `data-elapsed-id`/`data-relative-ts` attributes/text update in place; brand icons are compile-time inline SVG constants with no external resources or `xmlns`.
+- **Local read-only avatars**: `src/bot-avatar.ts` reads only local Bot config, uploaded PNGs, and mascot WebPs from Orca installation resources; it never reads SVG, never touches the network, never writes Bot files, and never logs Bot names, IDs, or local paths; the full workspace path on `AgentEntry` is used only for strict in-process directory-boundary matching and never appears in snapshots/views/logs; `island.state.avatars` contains only keys referenced by current items.
 
-## 已知限制与占位
+## Known limitations and risks
 
-- **Helper 尚未发布**：`src/helper-manifest.ts` 中 `HELPER_SHA256['0.1.0']` 三个平台的值为空占位，因此「下载并启用桌面悬浮岛」当前会返回 `manifest_placeholder` 并保持降级模式；本地开发可通过 `helperBinaryPath` 指向自建 Helper。
-- **macOS 运行时未经本机实测**：本机为 Windows。macOS 后端已实现并通过 `DOCS_RS=1 cargo check --target aarch64-apple-darwin` 类型检查与 CI 真实编译，但未在 macOS 实机上运行；`darwin-arm64` / `darwin-x64` 的交互（非激活 `NSPanel` 层级、全局拖拽轮询、NSWorkspace 通知）需 Owner 在有 macOS 设备时按上文清单验证。
-- **macOS 拖拽实现**：悬浮岛是自定义非激活 `NSPanel`，拖拽通过轮询 `NSEvent` 全局鼠标状态实现，而非 `performWindowDragWithEvent`；实机上极端多显示器切换场景可能有细微延迟。
-- **Windows 悬浮岛点击激活**：已通过 `WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`、子类化拦截 `WM_MOUSEACTIVATE` 与 `ShowWindow(SW_SHOWNOACTIVATE)` 尽量防止抢焦点；WebView2 子窗口在部分系统上仍可能短暂获得焦点，若出现可在实机反馈。
-- **未签名二进制**：v0.1 阶段 Helper 可能未做 Apple 公证 / Windows 代码签名（CI 仅对 macOS 做 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。
-- **Bot 监控依赖本机 `orca` CLI**：找不到 CLI、未登录或命令失败时，`botMonitor.lastError` 会展示原因，其余功能不受影响。
-- **历史会话字段**：`agent.listSessions` 需要 host API 1.9；旧版 Orca 上 Token / 消息数显示为 `—`。
-- **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响任务与 Bot 条目展示；远程配对 Bot 的本地配置不在本机时不显示真实头像。
-- **仅支持三个平台**：其他平台（Linux、Windows arm64 等）会报 `unsupported_platform`，但状态栏、控制台与通知仍可用；Linux 上 Rust crate 可编译为无窗口 stub 用于单测，不参与发布。
-- **CI 覆盖边界**：CI 不含官方 Orca CLI，因此不做 `orca plugin validate` 与依赖 `.orca/types` 的 `tsc` 类型检查；这两项在本地验证，离线 schema/打包校验由 `scripts/validate-plugin.mjs` 承担。
+- **v0.1.0 initial release**: Helper binaries are not Windows code-signed and not Apple-notarized (macOS uses ad-hoc signing only), so first launch may be blocked by Gatekeeper or SmartScreen; the console shows three-step guidance, and the user must trust the executable. The `v0.1.0` GitHub Release is a draft pending manual Publish at the time of this writing; the release assets and backfilled digests are already verified.
+- **macOS runtime not verified on this machine**: the development machine is Windows. The macOS backend is implemented, passes `DOCS_RS=1 cargo check --target aarch64-apple-darwin`, and is compiled/tested in CI, but has not been exercised on real macOS hardware; interaction with non-activating `NSPanel` levels, global drag polling, `NSWorkspace` notifications, and window layering needs verification on a Mac.
+- **macOS drag implementation**: the island is a custom non-activating `NSPanel`; dragging polls global `NSEvent` mouse state instead of `performWindowDragWithEvent`, so extreme multi-monitor switching may have slight latency on real hardware.
+- **Windows island click activation**: `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, `WM_MOUSEACTIVATE` subclassing, and `ShowWindow(SW_SHOWNOACTIVATE)` are used to prevent focus stealing; WebView2 child windows may still briefly gain focus on some systems — report if observed.
+- **Bot monitoring depends on the local `orca` CLI**: if the CLI is missing, not logged in, or a command fails, `botMonitor.lastError` shows the reason while other features keep working.
+- **Historical session fields**: `agent.listSessions` requires host API 1.9; older Orca shows `—` for tokens/messages.
+- **Bot avatar fallback**: if `~/.orca/bots`, the installation resource directory, or avatar files are missing/invalid/oversized, the island and panel fall back to emoji, built-in Agent brand icons, or initials without affecting Agent/Bot rows; remote paired Bots without local config show no real avatar.
+- **Brand icons are static approximations**: built-in brand glyphs are high-contrast inline SVG approximations on brand colors (no external assets, no network, no `xmlns`); they are not pixel copies of official trademark assets.
+- **Fixed 16 px shadow margin**: the transparent window margin is fixed at 16 logical pixels and does not shrink with UI scale; layout/CSS tests verify shadow spread stays inside it, and real desktop appearance should be checked manually.
+- **Three platforms only**: other platforms (Linux, Windows arm64, etc.) report `unsupported_platform`, while status bar, console, and notifications still work; on Linux the Rust crate compiles as a windowless stub for unit tests and is not released.
+- **CI coverage boundary**: CI has no official Orca CLI, so `orca plugin validate` and `.orca/types`-dependent `tsc` typechecking run locally; offline schema/packaging validation is covered by `scripts/validate-plugin.mjs`.
 
-## 许可
+## License
 
 [MIT](LICENSE) © 2026 williamscohen

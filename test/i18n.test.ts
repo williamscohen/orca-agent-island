@@ -8,7 +8,8 @@ import {
   languageLabel,
   languageOptions,
   normalizeLanguage,
-  t
+  t,
+  tPlural
 } from '../src/i18n'
 import { UI_LANGUAGES } from '../src/types'
 
@@ -45,11 +46,32 @@ describe('offline i18n dictionary completeness', () => {
     }
   })
 
+  it('aligns the {placeholder} set of every key across all four languages', () => {
+    const placeholders = (value: string): string[] =>
+      [...new Set(value.match(/\{(\w+)\}/g) ?? [])].sort()
+    for (const lang of UI_LANGUAGES) {
+      expect(Object.keys(MESSAGES[lang]).sort(), `${lang} keys`).toEqual(zhKeys)
+      for (const key of zhKeys) {
+        const expected = placeholders(MESSAGES['zh-CN'][key as keyof typeof MESSAGES['zh-CN']])
+        const actual = placeholders(
+          (MESSAGES[lang] as Record<string, string>)[key]
+        )
+        expect(actual, `${lang}:${key} placeholders`).toEqual(expected)
+      }
+    }
+  })
+
   it('interpolates placeholders consistently and safely', () => {
     expect(t('en', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('Blocked 2 · Waiting 3')
     expect(t('zh-CN', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('待确认 2 · 等待 3')
-    expect(t('ko', 'item.messages', { count: 4 })).toBe('메시지 4개')
-    expect(t('ja', 'item.messages', { count: 4 })).toBe('4 件のメッセージ')
+    expect(t('ko', 'item.messages.other', { count: 4 })).toBe('메시지 4개')
+    expect(t('ja', 'item.messages.other', { count: 4 })).toBe('4 件のメッセージ')
+    expect(tPlural('en', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 message')
+    expect(tPlural('en', 2, 'item.messages.one', 'item.messages.other', { count: 2 })).toBe('2 messages')
+    expect(tPlural('en', 1, 'item.tokens.one', 'item.tokens.other', { count: 1 })).toBe('1 token')
+    expect(tPlural('en', 1, 'items.subtitle.one', 'items.subtitle.other', { total: 1 })).toBe('1 item')
+    expect(tPlural('zh-CN', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 条消息')
+    expect(tPlural('ja', 1, 'item.tokens.one', 'item.tokens.other', { count: 1 })).toBe('1 トークン')
     // Missing variables stay literal instead of printing "undefined".
     expect(t('en', 'kpi.needsYouSub', { blocked: 1 })).toBe('Blocked 1 · Waiting {waiting}')
     // Unknown keys fall back to the key itself instead of throwing.
@@ -76,6 +98,42 @@ describe('offline i18n dictionary completeness', () => {
     expect(source).not.toMatch(/\bWebSocket\b/)
     expect(source).not.toMatch(/\bXMLHttpRequest\b/)
     expect(source).not.toContain('\r')
+  })
+
+  it('guards relative time against non-finite clocks and keeps dead keys removed', () => {
+    const now = 1_700_000_000_000
+    expect(formatRelativeTimeIn(now - 1000, Number.NaN, 'n/a')).toBe('n/a')
+    expect(formatRelativeTimeIn(now - 1000, Number.POSITIVE_INFINITY, 'n/a')).toBe('n/a')
+    expect(formatRelativeTimeIn(Number.NaN, now, 'n/a')).toBe('n/a')
+    for (const lang of UI_LANGUAGES) {
+      expect('status.degraded' in MESSAGES[lang]).toBe(false)
+      expect(MESSAGES[lang]['statusBar.needsYou']).toContain('{count}')
+    }
+    expect(t('en', 'statusBar.needsYou', { count: 2 })).toBe('2 needs you')
+  })
+
+  it('uses unified Korean Helper / 플로팅 아일랜드 and Japanese ヘルパー / アイランド terminology', () => {
+    for (const value of Object.values(MESSAGES.ko as Record<string, string>)) {
+      expect(value, 'ko leftover 도우미').not.toContain('도우미')
+      expect(value, 'ko leftover 섬').not.toMatch(/섬/)
+    }
+    const koValues = Object.values(MESSAGES.ko as Record<string, string>).join('\n')
+    expect(koValues).toContain('플로팅 아일랜드')
+    expect(koValues).toContain('Helper')
+    expect(koValues).not.toContain('(으)로')
+    const jaValues = Object.values(MESSAGES.ja as Record<string, string>).join('\n')
+    expect(jaValues).not.toMatch(/フローティング島|島が|島は/)
+    expect(jaValues).not.toContain('Helper')
+    expect(jaValues).toContain('フローティングアイランド')
+    expect(jaValues).toContain('ヘルパー')
+    expect(MESSAGES.ja['helper.notRunning']).toBe('未起動')
+    expect(MESSAGES.ja['phase.stopped']).toBe('停止')
+    expect(MESSAGES.ja['item.tokens.other']).toContain('トークン')
+    // Error-code suffixes avoid full-width parentheses in en/ko.
+    expect(t('en', 'error.codeSuffix', { code: 'E1' })).toBe(' (E1)')
+    expect(t('ko', 'error.codeSuffix', { code: 'E1' })).toBe(' (E1)')
+    expect(t('zh-CN', 'error.codeSuffix', { code: 'E1' })).toBe('（E1）')
+    expect(t('ja', 'error.codeSuffix', { code: 'E1' })).toBe('（E1）')
   })
 
   it('keeps the Chinese dictionary byte-compatible with the historical UI wording', () => {

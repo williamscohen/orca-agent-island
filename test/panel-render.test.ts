@@ -1403,11 +1403,11 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
     },
     {
       lang: 'ko',
-      pill: '섬 실행 중',
+      pill: '플로팅 아일랜드 실행 중',
       refresh: '상태 새로고침',
       items: '실시간 개요',
-      settings: '플로팅 섬 제어',
-      helper: '데스크톱 플로팅 섬 도우미',
+      settings: '플로팅 아일랜드 제어',
+      helper: '데스크톱 플로팅 아일랜드 Helper',
       dismissAll: '모두 읽음으로 표시(1)',
       footer: '데이터도 수집하지 않습니다',
       aria: '인터페이스 언어',
@@ -1418,8 +1418,8 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
       pill: 'アイランド実行中',
       refresh: '状態を更新',
       items: 'リアルタイム概要',
-      settings: 'フローティング島の制御',
-      helper: 'デスクトップフローティング島ヘルパー',
+      settings: 'フローティングアイランドの制御',
+      helper: 'デスクトップフローティングアイランドヘルパー',
       dismissAll: 'すべて既読にする（1）',
       footer: 'データを収集しません',
       aria: '表示言語',
@@ -1488,18 +1488,44 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
     }
   })
 
-  it('wires both language selectors through island.settings.update in panel/main.ts', () => {
-    const panelMain = readFileSync(new URL('../src/panel/main.ts', import.meta.url), 'utf8')
-    expect(panelMain).toContain("target.dataset.setting")
-    expect(panelMain).toContain("if (setting === 'language')")
-    expect(panelMain).toContain('setLanguageOptimistic(value)')
-    expect(panelMain).toContain("updateSettings(\n        'language',\n        { language: value }")
-    expect(panelMain).toContain("island.settings.update")
-    expect(panelMain).toContain('current.settings.language === value')
-    // A language switch triggers a one-shot full rebuild of the keyed items
-    // card so group headings and empty states re-render in the new language.
-    expect(panelMain).toContain('let itemsLanguage: UiLanguage | null = null')
-    expect(panelMain).toContain('if (itemsLanguage !== language)')
+  it('disables both language selectors while a language update is in flight', () => {
+    const state: IslandStateView = {
+      ...evilState(),
+      settings: { ...evilState().settings, language: 'en' }
+    }
+    const busy = parseHtml(renderView(state, { pending: new Set(['language']), now: NOW }))
+    expect('disabled' in byId(busy, 'topbar-language')!.attrs).toBe(true)
+    expect('disabled' in byId(busy, 'setting-language')!.attrs).toBe(true)
+    const idle = parseHtml(renderView(state, { pending: new Set(), now: NOW }))
+    expect('disabled' in byId(idle, 'topbar-language')!.attrs).toBe(false)
+    expect('disabled' in byId(idle, 'setting-language')!.attrs).toBe(false)
+  })
+
+  it('renders English singular counts for items, tokens and messages in rows', () => {
+    const one = botRow({
+      id: 'one',
+      title: 'One',
+      state: 'working',
+      tokens: 1,
+      messageCount: 1
+    })
+    const en: IslandStateView = {
+      ...stateWithItems([one]),
+      settings: { ...evilState().settings, language: 'en', islandScale: 0.8 }
+    }
+    const html = renderView(en, { now: NOW })
+    expect(html).toContain('1 item')
+    expect(html).toContain('1 token')
+    expect(html).toContain('1 message')
+    expect(html).not.toContain('1 items')
+    expect(html).not.toContain('1 tokens')
+    expect(html).not.toContain('1 messages')
+    const emptyEn: IslandStateView = {
+      ...stateWithItems([]),
+      settings: { ...evilState().settings, language: 'en', islandScale: 0.8 }
+    }
+    const emptyDoc = parseHtml(renderView(emptyEn, { now: NOW }))
+    expect(textOf(byClass(emptyDoc, 'card-subtitle')[0])).toBe('0 items · incl. Orca Bot')
   })
 
   it('localizes empty states, item badges, relative time and helper summaries', () => {
@@ -1525,13 +1551,13 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
 
     const ko: IslandStateView = { ...en, settings: { ...en.settings, language: 'ko' } }
     const koDoc = parseHtml(renderView(ko, { now: NOW }))
-    expect(textOf(byClass(koDoc, 'empty')[0])).toContain('섬이 조용합니다')
+    expect(textOf(byClass(koDoc, 'empty')[0])).toContain('플로팅 아일랜드가 조용합니다')
     expect(textOf(byClass(koDoc, 'helper-summary')[0])).toBe('다운로드 안 됨')
     expect(textOf(byClass(koDoc, 'setting-hint')[0])).toContain('마스터 스위치')
 
     const ja: IslandStateView = { ...en, settings: { ...en.settings, language: 'ja' } }
     const jaHtml = renderView(ja, { now: NOW })
-    expect(jaHtml).toContain('島は静かです')
+    expect(jaHtml).toContain('アイランドは静かです')
     expect(jaHtml).toContain('未ダウンロード')
     expect(jaHtml).toContain('30秒前')
   })

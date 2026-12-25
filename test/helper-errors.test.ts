@@ -3,7 +3,9 @@ import {
   classifyLaunchFailure,
   customPathMissing,
   customPathNotExecutable,
+  localizeErrorInfo,
   makeErrorInfo,
+  makeTemplateErrorInfo,
   toErrorInfo,
   unsignedGuidanceSteps
 } from '../src/helper-errors'
@@ -146,5 +148,95 @@ describe('classifyLaunchFailure', () => {
       steps: ['a', 'b']
     })
     expect(made).toMatchObject({ code: 'manifest_placeholder', title: '校验清单不可用', at: 99, steps: ['a', 'b'] })
+  })
+})
+
+describe('helper error localization (en / zh-CN / ko / ja)', () => {
+  it('localizes unsigned guidance steps while keeping commands intact', () => {
+    const en = unsignedGuidanceSteps('darwin-arm64', '/opt/helper', 'en')
+    expect(en).toHaveLength(3)
+    expect(en[0]).toContain('System Settings')
+    expect(en[1]).toContain('xattr -dr com.apple.quarantine "/opt/helper"')
+    expect(en[2]).toContain('Re-detect / start helper')
+    const ko = unsignedGuidanceSteps('win32-x64', 'C:\\Tools\\helper.exe', 'ko')
+    expect(ko[0]).toContain('Windows 보안')
+    expect(ko[1]).toContain('Add-MpPreference -ExclusionPath')
+    const ja = unsignedGuidanceSteps('darwin-arm64', undefined, 'ja')
+    expect(ja[0]).toContain('システム設定')
+    expect(ja[2]).toContain('再検出 / ヘルパーを起動')
+  })
+
+  it('classifies launch failures in the requested language and re-localizes stored templates', () => {
+    const en = classifyLaunchFailure(
+      { platform: 'darwin-arm64', exitCode: 137, binaryPath: '/opt/helper' },
+      'en'
+    )
+    expect(en.code).toBe('macos_gatekeeper_killed')
+    expect(en.title).toBe('macOS Gatekeeper blocked the unsigned Helper')
+    expect(en.steps?.[0]).toContain('System Settings')
+    // Raw process diagnostics stay verbatim.
+    expect(en.detail).toBe('exit 137')
+
+    const info = toErrorInfo(en, 42)
+    const ko = localizeErrorInfo(info, 'ko')
+    expect(ko.title).toContain('Gatekeeper')
+    expect(ko.steps?.[0]).toContain('시스템 설정')
+    expect(ko.detail).toBe('exit 137')
+    const ja = localizeErrorInfo(info, 'ja')
+    expect(ja.title).toContain('Gatekeeper')
+    expect(ja.message).toContain('Gatekeeper')
+    const zh = localizeErrorInfo(info, 'zh-CN')
+    expect(zh.title).toBe('macOS Gatekeeper 阻止了未签名的 Helper')
+    expect(zh.steps?.[0]).toContain('系统设置')
+  })
+
+  it('localizes composed exit messages and path details but preserves raw stderr', () => {
+    const exited = classifyLaunchFailure(
+      { platform: 'win32-x64', exitCode: 2, stderr: 'boom raw stderr' },
+      'en'
+    )
+    expect(exited.title).toBe('Helper exited unexpectedly')
+    expect(exited.message).toContain('exit code 2')
+    expect(exited.message).toContain('boom raw stderr')
+    expect(exited.detail).toBe('boom raw stderr')
+    expect(classifyLaunchFailure({ platform: 'win32-x64', exitCode: 2 }, 'ja').message).toContain(
+      '終了コード 2'
+    )
+
+    const missing = classifyLaunchFailure(
+      {
+        platform: 'win32-x64',
+        spawnError: { code: 'ENOENT', message: 'spawn helper ENOENT' },
+        binaryPath: 'C:\\Tools\\helper.exe'
+      },
+      'en'
+    )
+    expect(missing.title).toBe('Helper executable not found')
+    expect(missing.detail).toBe('Path: C:\\Tools\\helper.exe')
+    expect(classifyLaunchFailure({ platform: 'win32-x64', reason: 'binary_missing' }, 'ko').message).toContain(
+      'Helper 파일이 없습니다'
+    )
+
+    const custom = customPathMissing('C:\\missing.exe', 'ja')
+    expect(custom.title).toBe('カスタムヘルパーパスが存在しません')
+    expect(custom.message).toContain('C:\\missing.exe')
+    // Raw OS diagnostics are not translated or wrapped.
+    expect(custom.detail).toBe('C:\\missing.exe')
+  })
+
+  it('builds re-localizable template info for download/config errors', () => {
+    const info = makeTemplateErrorInfo(
+      'download_failed',
+      {
+        titleKey: 'helper.error.downloadTooLarge.title',
+        messageKey: 'helper.error.downloadTooLarge.message'
+      },
+      { language: 'zh-CN', detail: 'content-length 9 > 8' }
+    )
+    expect(info.title).toBe('下载的 Helper 过大')
+    expect(localizeErrorInfo(info, 'en').title).toBe('Downloaded Helper is too large')
+    expect(localizeErrorInfo(info, 'en').detail).toBe('content-length 9 > 8')
+    expect(localizeErrorInfo(info, 'ja').message).toContain('サイズ上限')
+    expect(localizeErrorInfo(info, 'ko').message).toContain('크기 한도')
   })
 })

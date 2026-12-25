@@ -15,12 +15,14 @@
 
 import {
   OrcaCliError,
+  formatCliError,
   isNeedsYou,
   type BotChat,
   type BotInfo,
   type ListItemsOptions,
   type OrcaCliItem
 } from './cli'
+import { t } from './i18n'
 import { clipText } from './protocol'
 import {
   applyBotAvatarFields,
@@ -33,7 +35,8 @@ import {
   type BotMonitorView,
   type IslandCounts,
   type IslandItemView,
-  type JumpTarget
+  type JumpTarget,
+  type UiLanguage
 } from './types'
 
 export const DEFAULT_BOT_POLL_INTERVAL_MS = 15_000
@@ -127,6 +130,15 @@ interface BotEntryInternal {
   item: IslandItemView
   /** Fingerprint used to detect a changed question on an existing Needs you item. */
   fingerprint: string
+  titleFallback?: 'botItem' | 'botChat'
+  fallbackBotName?: string
+  fallbackItemNumber?: number
+  chatSubtitleBotName?: string
+}
+
+interface BotPollError {
+  botName?: string
+  error: unknown
 }
 
 export interface BotAvatarResolver {
@@ -157,6 +169,8 @@ export interface BotTrackerOptions {
   /** Test seam for timers; defaults to global setTimeout/clearTimeout. */
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
+  /** Current UI language getter; defaults to zh-CN (tests/back-compat). */
+  getLanguage?: () => UiLanguage
 }
 
 export class BotTracker {
@@ -174,6 +188,7 @@ export class BotTracker {
   private readonly itemLimit: number
   private readonly setTimerFn: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimerFn: (timer: ReturnType<typeof setTimeout>) => void
+  private readonly getLanguage: () => UiLanguage
 
   private enabled: boolean
   private started = false
@@ -187,7 +202,7 @@ export class BotTracker {
   private previousNeedsYou = new Map<string, string>()
   private hasPolled = false
   private lastPolledAt: number | null = null
-  private lastError: string | null = null
+  private lastErrors: BotPollError[] = []
   private lastBotCount = 0
   private currentDelay: BotPollDelay
   private pollErrorCount = 0
@@ -207,6 +222,7 @@ export class BotTracker {
     this.itemLimit = options.itemLimit ?? DEFAULT_BOT_ITEM_LIMIT
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms))
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer))
+    this.getLanguage = options.getLanguage ?? (() => 'zh-CN')
     this.adaptive = options.adaptive ?? {
       islandVisible: true,
       orcaVisible: true,
@@ -260,7 +276,7 @@ export class BotTracker {
       this.avatarSnapshot = null
       this.previousNeedsYou.clear()
       this.hasPolled = false
-      this.lastError = null
+      this.lastErrors = []
       this.lastPolledAt = null
       this.lastBotCount = 0
       this.emitChange('disabled')
@@ -314,7 +330,7 @@ export class BotTracker {
   private pollAndReschedule(): void {
     void this.pollNow()
       .catch((error) => {
-        this.log(`Bot 轮询失败：${describeError(error)}`)
+        this.log(`Bot 轮询失败：${describeError(error, this.getLanguage())}`)
       })
       .finally(() => {
         this.scheduleNext()
@@ -352,8 +368,8 @@ export class BotTracker {
       bots = await this.cli.listBots()
     } catch (error) {
       this.pollErrorCount += 1
-      this.lastError = describeError(error)
-      this.log(`orca bot list 失败：${this.lastError}`)
+      this.lastErrors = [{ error }]
+      this.log(`orca bot list 失败：${describeError(error, this.getLanguage())}`)
       this.emitChange('poll-error')
       return
     }
@@ -372,7 +388,7 @@ export class BotTracker {
     // before slicing so they never consume a `maxBots` slot.
     const activeBots = bots.filter((bot) => !bot.remote && !bot.paused).slice(0, this.maxBots)
     const next: BotEntryInternal[] = []
-    const errors: string[] = []
+    const errors: BotPollError[] = []
     const itemChatIds = new Set<string>()
 
     for (const bot of activeBots) {
@@ -382,7 +398,7 @@ export class BotTracker {
         chats = await this.cli.listChats(bot.name)
       } catch (error) {
         chatsOk = false
-        errors.push(`${bot.name}: ${describeError(error)}`)
+        errors.push({ botName: bot.name, error })
       }
       const homeChat = chats.find((chat) => chat.home) ?? null
 
@@ -390,7 +406,7 @@ export class BotTracker {
       try {
         items = await this.cli.listItems(bot.name, { limit: this.itemLimit })
       } catch (error) {
-        errors.push(`${bot.name}: ${describeError(error)}`)
+        errors.push({ botName: bot.name, error })
       }
 
       for (const item of items) {
@@ -423,7 +439,7 @@ export class BotTracker {
     this.entries = next
     this.lastBotCount = activeBots.length
     this.lastPolledAt = now
-    this.lastError = errors.length > 0 ? errors.join('；') : null
+    this.lastErrors = errors
     this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0
 
     // Notify only for Needs you items that were not present (or changed) before.
@@ -441,7 +457,7 @@ export class BotTracker {
     this.hasPolled = true
 
     if (changed) this.emitChange(firstPoll ? 'initial-poll' : 'poll')
-    else if (this.lastError !== null) this.emitChange('poll-error')
+    else if (this.lastErrors.length > 0) this.emitChange('poll-error')
 
     if (!firstPoll && fresh.length > 0) {
       try {
@@ -459,8 +475,10 @@ export class BotTracker {
     homeChat: BotChat | null,
     now: number
   ): BotEntryInternal | null {
+    const explicitTitle = item.title || item.question
     const title = clipText(
-      item.title || item.question || `${bot.name} 事项 #${item.number}`,
+      explicitTitle ||
+        t('zh-CN', 'tracker.botItemFallbackTitle', { name: bot.name, number: item.number }),
       200
     )
     const target = itemTarget(bot.name, item, homeChat?.id ?? null)
@@ -484,11 +502,22 @@ export class BotTracker {
     }
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot))
     const fingerprint = `${state}|${item.updatedAt}|${question}|${item.rawStatus}`
-    return { item: view, fingerprint }
+    return {
+      item: view,
+      fingerprint,
+      ...(explicitTitle
+        ? {}
+        : {
+            titleFallback: 'botItem' as const,
+            fallbackBotName: bot.name,
+            fallbackItemNumber: item.number
+          })
+    }
   }
 
   private buildChatEntry(bot: BotInfo, chat: BotChat, now: number): BotEntryInternal {
-    const title = clipText(chat.title || '未命名 Bot 会话', 200)
+    const explicitTitle = chat.title || ''
+    const title = clipText(explicitTitle || t('zh-CN', 'tracker.unnamedBotChat'), 200)
     const baseView: IslandItemView = {
       id: `bot:chat:${bot.name}:${chat.id}`,
       kind: 'bot',
@@ -496,7 +525,7 @@ export class BotTracker {
       state: 'working',
       unread: false,
       title,
-      subtitle: `Bot 会话 · ${bot.name}`,
+      subtitle: t('zh-CN', 'tracker.botChatSubtitle', { name: bot.name }),
       agent: bot.agent || undefined,
       startedAt: chat.lastActivityAt ?? now,
       updatedAt: chat.lastActivityAt ?? now,
@@ -505,7 +534,12 @@ export class BotTracker {
       botName: bot.name
     }
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot))
-    return { item: view, fingerprint: `working|${chat.lastActivityAt ?? 0}` }
+    return {
+      item: view,
+      fingerprint: `working|${chat.lastActivityAt ?? 0}`,
+      ...(explicitTitle ? {} : { titleFallback: 'botChat' as const }),
+      chatSubtitleBotName: bot.name
+    }
   }
 
   private avatarFor(bot: BotInfo): BotAvatarRecord | undefined {
@@ -528,10 +562,32 @@ export class BotTracker {
 
   getEntries(): IslandItemView[] {
     const now = this.now()
-    return this.entries.map(({ item }) => ({
-      ...item,
-      elapsedMs: Math.max(0, now - item.startedAt)
-    }))
+    const language = this.getLanguage()
+    return this.entries.map((entry) => {
+      const item = entry.item
+      let title = item.title
+      if (entry.titleFallback === 'botChat') {
+        title = t(language, 'tracker.unnamedBotChat')
+      } else if (entry.titleFallback === 'botItem') {
+        title = clipText(
+          t(language, 'tracker.botItemFallbackTitle', {
+            name: entry.fallbackBotName ?? '',
+            number: entry.fallbackItemNumber ?? ''
+          }),
+          200
+        )
+      }
+      const subtitle =
+        entry.chatSubtitleBotName !== undefined
+          ? t(language, 'tracker.botChatSubtitle', { name: entry.chatSubtitleBotName })
+          : item.subtitle
+      return {
+        ...item,
+        title,
+        ...(subtitle !== undefined ? { subtitle } : {}),
+        elapsedMs: Math.max(0, now - item.startedAt)
+      }
+    })
   }
 
   getCounts(): IslandCounts {
@@ -539,17 +595,30 @@ export class BotTracker {
   }
 
   getStatus(): BotMonitorView {
+    const language = this.getLanguage()
+    const lastError = this.formatLastErrors(language)
     return {
       enabled: this.enabled,
-      ok: this.lastError === null,
+      ok: lastError === null,
       bots: this.lastBotCount,
       needsYou: this.entries.filter(({ item }) => item.state === 'blocked' || item.state === 'waiting').length,
       items: this.entries.length,
       lastPolledAt: this.lastPolledAt,
-      lastError: this.lastError,
+      lastError,
       pollIntervalMs: this.currentDelay.delayMs,
       throttled: this.currentDelay.throttled
     }
+  }
+
+  private formatLastErrors(language: UiLanguage): string | null {
+    if (this.lastErrors.length === 0) return null
+    const separator = t(language, 'bot.errorSeparator')
+    return this.lastErrors
+      .map(({ botName, error }) => {
+        const detail = describeError(error, language)
+        return botName ? `${botName}: ${detail}` : detail
+      })
+      .join(separator)
   }
 
   private emitChange(reason: string): void {
@@ -570,11 +639,11 @@ function entriesSignature(entries: readonly BotEntryInternal[]): string {
     .join('\n')
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof OrcaCliError) return clipText(`${error.code}: ${error.message}`, 300)
+function describeError(error: unknown, language: UiLanguage = 'zh-CN'): string {
+  if (error instanceof OrcaCliError) return clipText(formatCliError(error, language), 300)
   if (error && typeof error === 'object') {
     const value = error as { message?: unknown }
     if (typeof value.message === 'string' && value.message) return clipText(value.message, 300)
   }
-  return clipText(String(error ?? '未知错误'), 300)
+  return clipText(String(error ?? t(language, 'panel.unknownError')), 300)
 }

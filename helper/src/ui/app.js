@@ -227,7 +227,9 @@
      zh-CN. */
   var MESSAGES = {
     'zh-CN': {
-      summaryItems: '{count} 项',
+      capsuleAriaLabel: 'Agent Island 悬浮岛',
+      summaryItemsOne: '{count} 项',
+      summaryItemsMany: '{count} 项',
       summaryActive: '进行中 {count}',
       summaryNeeds: '需要你 {count}',
       summaryUnread: '未读完成 {count}',
@@ -239,10 +241,13 @@
       overflowBottom: '已到底部，点击展开全部详情',
       overflowMore: '还有 {count} 项，点击展开全部详情',
       dismissRow: '清除此通知',
-      messages: '{count} 条消息'
+      messagesOne: '{count} 条消息',
+      messagesMany: '{count} 条消息'
     },
     en: {
-      summaryItems: '{count} items',
+      capsuleAriaLabel: 'Agent Island floating island',
+      summaryItemsOne: '{count} item',
+      summaryItemsMany: '{count} items',
       summaryActive: 'Active {count}',
       summaryNeeds: 'Needs you {count}',
       summaryUnread: 'Unread done {count}',
@@ -254,10 +259,13 @@
       overflowBottom: 'At the bottom; click to expand all details',
       overflowMore: '{count} more; click to expand all details',
       dismissRow: 'Dismiss this notification',
-      messages: '{count} messages'
+      messagesOne: '{count} message',
+      messagesMany: '{count} messages'
     },
     ko: {
-      summaryItems: '{count}개 항목',
+      capsuleAriaLabel: 'Agent Island 플로팅 아일랜드',
+      summaryItemsOne: '{count}개 항목',
+      summaryItemsMany: '{count}개 항목',
       summaryActive: '진행 중 {count}',
       summaryNeeds: '확인 필요 {count}',
       summaryUnread: '미확인 완료 {count}',
@@ -269,10 +277,13 @@
       overflowBottom: '맨 끝입니다. 클릭하여 전체 상세 보기',
       overflowMore: '{count}개 더 있음. 클릭하여 전체 상세 보기',
       dismissRow: '이 알림 지우기',
-      messages: '메시지 {count}개'
+      messagesOne: '메시지 {count}개',
+      messagesMany: '메시지 {count}개'
     },
     ja: {
-      summaryItems: '{count} 項目',
+      capsuleAriaLabel: 'Agent Island フローティングアイランド',
+      summaryItemsOne: '{count} 項目',
+      summaryItemsMany: '{count} 項目',
       summaryActive: '実行中 {count}',
       summaryNeeds: '要確認 {count}',
       summaryUnread: '未読の完了 {count}',
@@ -284,7 +295,8 @@
       overflowBottom: '最下部です。クリックして全詳細を展開',
       overflowMore: 'あと {count} 件。クリックして全詳細を展開',
       dismissRow: 'この通知をクリア',
-      messages: '{count} 件のメッセージ'
+      messagesOne: '{count} 件のメッセージ',
+      messagesMany: '{count} 件のメッセージ'
     }
   };
 
@@ -338,8 +350,29 @@
       return template;
     }
     return template.replace(/\{(\w+)\}/g, function (match, name) {
-      return hasOwn(vars, name) ? String(vars[name]) : match;
+      if (!hasOwn(vars, name)) {
+        return match;
+      }
+      var value = vars[name];
+      return value === undefined || value === null ? '' : String(value);
     });
+  }
+
+  /* Singular/plural helper; zh/ko/ja dictionary pairs share the same wording. */
+  function tc(oneKey, manyKey, count, vars) {
+    return t(Math.abs(count) === 1 ? oneKey : manyKey, vars);
+  }
+
+  function applyLanguageMeta() {
+    if (document.documentElement) {
+      document.documentElement.lang = state.language;
+      if (typeof document.documentElement.setAttribute === 'function') {
+        document.documentElement.setAttribute('lang', state.language);
+      }
+    }
+    if (capsule) {
+      capsule.setAttribute('aria-label', t('capsuleAriaLabel'));
+    }
   }
 
   function send(message) {
@@ -523,7 +556,7 @@
     var counts = snapshot && isObject(snapshot.counts) ? snapshot.counts : null;
     var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
     if (!counts) {
-      return t('summaryItems', { count: items.length });
+      return tc('summaryItemsOne', 'summaryItemsMany', items.length, { count: items.length });
     }
     var parts = [];
     var active = (counts.working || 0) + (counts.blocked || 0) + (counts.waiting || 0);
@@ -1067,7 +1100,8 @@
       metaParts.push(tokens + ' tokens');
     }
     if (typeof item.messageCount === 'number' && isFinite(item.messageCount) && item.messageCount > 0) {
-      metaParts.push(t('messages', { count: Math.round(item.messageCount) }));
+      var messageCount = Math.round(item.messageCount);
+      metaParts.push(tc('messagesOne', 'messagesMany', messageCount, { count: messageCount }));
     }
     var subtitle = textOr(item.subtitle, '');
     if (subtitle && subtitle !== taskTitle(item)) {
@@ -1279,6 +1313,7 @@
     state.monitorBot = payload.monitorBot !== false;
     state.visible = payload.visible === true;
     state.language = normalizeLanguage(payload.language !== undefined ? payload.language : payload.locale);
+    applyLanguageMeta();
     if (typeof payload.receivedAtLocal === 'number' && isFinite(payload.receivedAtLocal)) {
       state.receivedAtLocal = payload.receivedAtLocal;
     }
@@ -1440,9 +1475,12 @@
 
   window.__agentIsland = {
     applyState: applyState,
-    setAvatar: setAvatar
+    setAvatar: setAvatar,
+    messages: MESSAGES,
+    t: t
   };
 
+  applyLanguageMeta();
   bindEvents();
   startTimers();
   send({ type: 'ready' });

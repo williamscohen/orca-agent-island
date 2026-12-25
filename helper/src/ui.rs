@@ -196,6 +196,13 @@ mod tests {
         assert!(html.contains("Agent Island"));
         assert!(html.contains(".capsule"));
         assert!(html.contains("__agentIsland"));
+        // Static shell text carries no hardcoded Chinese; app.js sets the
+        // localized aria-label / <html lang> dynamically.
+        assert!(INDEX_HTML.contains("aria-label=\"Agent Island\""));
+        assert!(!INDEX_HTML.contains("悬浮岛"));
+        assert!(!INDEX_HTML.contains("已完成"));
+        assert!(APP_JS.contains("capsuleAriaLabel"));
+        assert!(APP_JS.contains("document.documentElement.lang"));
     }
 
     #[test]

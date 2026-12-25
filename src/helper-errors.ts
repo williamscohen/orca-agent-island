@@ -1,6 +1,12 @@
 // Pure classification of helper launch/download failures and the unsigned
 // binary guidance shown in the panel. No I/O, no timers, easy to unit test.
-import type { HelperErrorInfo, HelperPlatform } from './types'
+import { t, type MessageKey, type MessageVars } from './i18n'
+import {
+  DEFAULT_UI_LANGUAGE,
+  type HelperErrorInfo,
+  type HelperPlatform,
+  type UiLanguage
+} from './types'
 
 export type HelperErrorCode =
   | 'unsupported_platform'
@@ -37,6 +43,31 @@ export interface LaunchFailureInput {
   detail?: string
 }
 
+/** A localized placeholder value; nested templates are resolved in the target
+ *  language so composed messages (e.g. exit codes) switch language cleanly. */
+export type TemplateVar =
+  | string
+  | number
+  | null
+  | undefined
+  | { i18nKey: MessageKey; vars?: Record<string, TemplateVar> }
+
+export interface HelperErrorTemplate {
+  titleKey: MessageKey
+  titleVars?: Record<string, TemplateVar>
+  messageKey?: MessageKey
+  messageVars?: Record<string, TemplateVar>
+  /** Verbatim helper-provided message (dynamic diagnostic, never translated). */
+  rawMessage?: string
+  messageSuffixKey?: MessageKey
+  messageSuffixVars?: Record<string, TemplateVar>
+  steps?:
+    | { kind: 'unsigned'; platform: string; binaryPath?: string }
+    | { kind: 'macChmod'; binaryPath?: string }
+  detailKey?: MessageKey
+  detailVars?: Record<string, TemplateVar>
+}
+
 export interface ClassifiedFailure {
   code: HelperErrorCode
   title: string
@@ -44,7 +75,12 @@ export interface ClassifiedFailure {
   unsignedGuidance: boolean
   steps?: string[]
   detail?: string
+  /** Machine-readable localization template retained for live language switches. */
+  template?: HelperErrorTemplate
 }
+
+/** HelperErrorInfo plus the optional localization template kept worker-internal. */
+export type ManagedErrorInfo = HelperErrorInfo & { template?: HelperErrorTemplate }
 
 function isMac(platform: string): boolean {
   return platform === 'darwin' || platform.startsWith('darwin')
@@ -59,23 +95,49 @@ function clip(text: string, max = 400): string {
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine
 }
 
+function resolveTemplateVars(
+  language: UiLanguage,
+  vars: Record<string, TemplateVar> | undefined
+): MessageVars | undefined {
+  if (!vars) return undefined
+  const resolved: MessageVars = {}
+  for (const [name, value] of Object.entries(vars)) {
+    if (value && typeof value === 'object' && 'i18nKey' in value) {
+      resolved[name] = t(language, value.i18nKey, resolveTemplateVars(language, value.vars))
+    } else {
+      resolved[name] = value
+    }
+  }
+  return resolved
+}
+
 /** Three-step instructions shown when an unsigned binary is blocked by macOS
  *  Gatekeeper or Windows SmartScreen/Defender. */
-export function unsignedGuidanceSteps(platform: string, binaryPath?: string): string[] {
-  const target = binaryPath ? `“${binaryPath}”` : 'Helper 可执行文件'
+export function unsignedGuidanceSteps(
+  platform: string,
+  binaryPath?: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string[] {
+  const target = binaryPath
+    ? `“${binaryPath}”`
+    : t(language, 'helper.steps.targetFallback')
   if (isMac(platform)) {
-    const quoted = binaryPath ? `"${binaryPath}"` : '"~/Library/Application Support/orca-agent-island/bin/<ver>/orca-agent-island-helper-darwin-arm64"'
+    const quoted = binaryPath
+      ? `"${binaryPath}"`
+      : '"~/Library/Application Support/orca-agent-island/bin/<ver>/orca-agent-island-helper-darwin-arm64"'
     return [
-      '打开「系统设置」→「隐私与安全性」，在「安全性」底部找到被阻止的 orca-agent-island-helper，点击「仍要打开」。',
-      `若仍被拦截，打开「终端」执行：xattr -dr com.apple.quarantine ${quoted}（清除下载隔离标记）。`,
-      `回到 Agent Island 控制台点击「重新检测 / 启动 Helper」，确认 ${target} 可以启动。`
+      t(language, 'helper.steps.mac.0'),
+      t(language, 'helper.steps.mac.1', { quoted }),
+      t(language, 'helper.steps.mac.2', { target })
     ]
   }
-  const dir = binaryPath ? binaryPath.replace(/[\\/][^\\/]+$/, '') : '%LOCALAPPDATA%\\orca-agent-island\\bin\\<ver>'
+  const dir = binaryPath
+    ? binaryPath.replace(/[\\/][^\\/]+$/, '')
+    : '%LOCALAPPDATA%\\orca-agent-island\\bin\\<ver>'
   return [
-    '打开「Windows 安全中心」→「病毒和威胁防护」→「保护历史记录」，找到被拦截的 orca-agent-island-helper，选择「允许在设备上」。',
-    `若出现「Windows 已保护你的电脑」(SmartScreen)，点击「更多信息」→「仍要运行」；信任本插件时也可在管理员 PowerShell 执行：Add-MpPreference -ExclusionPath "${dir}"。`,
-    `回到 Agent Island 控制台点击「重新检测 / 启动 Helper」，确认 ${target} 可以启动。`
+    t(language, 'helper.steps.win.0'),
+    t(language, 'helper.steps.win.1', { dir }),
+    t(language, 'helper.steps.win.2', { target })
   ]
 }
 
@@ -121,6 +183,97 @@ const WIN_ACCESS_MARKERS = [
   '被策略阻止'
 ]
 
+function renderSteps(
+  steps: HelperErrorTemplate['steps'],
+  language: UiLanguage
+): string[] | undefined {
+  if (!steps) return undefined
+  if (steps.kind === 'unsigned') {
+    return unsignedGuidanceSteps(steps.platform, steps.binaryPath, language)
+  }
+  const path = steps.binaryPath ?? t(language, 'helper.steps.pathFallback')
+  return [t(language, 'helper.steps.macChmod.0', { path }), t(language, 'helper.steps.macChmod.1')]
+}
+
+function renderTemplate(
+  template: HelperErrorTemplate,
+  language: UiLanguage
+): { title: string; message: string; steps?: string[]; detail?: string } {
+  const title = t(language, template.titleKey, resolveTemplateVars(language, template.titleVars))
+  let message = template.messageKey
+    ? t(language, template.messageKey, resolveTemplateVars(language, template.messageVars))
+    : template.rawMessage ?? ''
+  if (template.messageSuffixKey) {
+    message += t(
+      language,
+      template.messageSuffixKey,
+      resolveTemplateVars(language, template.messageSuffixVars)
+    )
+  }
+  const steps = renderSteps(template.steps, language)
+  const detail = template.detailKey
+    ? t(language, template.detailKey, resolveTemplateVars(language, template.detailVars))
+    : undefined
+  return {
+    title,
+    message,
+    ...(steps ? { steps } : {}),
+    ...(detail !== undefined ? { detail } : {})
+  }
+}
+
+function buildFailure(
+  code: HelperErrorCode,
+  unsignedGuidance: boolean,
+  template: HelperErrorTemplate,
+  rawDetail?: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): ClassifiedFailure {
+  const rendered = renderTemplate(template, language)
+  return {
+    code,
+    title: rendered.title,
+    message: rendered.message,
+    unsignedGuidance,
+    ...(rendered.steps ? { steps: rendered.steps } : {}),
+    ...(rendered.detail !== undefined
+      ? { detail: rendered.detail }
+      : rawDetail !== undefined
+        ? { detail: rawDetail }
+        : {}),
+    template
+  }
+}
+
+/** Localizes any helper error info that carries a template; raw OS/process
+ *  diagnostics in `detail` are preserved verbatim unless the template defines a
+ *  localized detail prefix/path. The returned object never exposes templates. */
+export function localizeErrorInfo(
+  info: ManagedErrorInfo,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): HelperErrorInfo {
+  const template = info.template
+  const out: HelperErrorInfo = {
+    code: info.code,
+    title: info.title,
+    message: info.message,
+    unsignedGuidance: info.unsignedGuidance,
+    at: info.at
+  }
+  if (template) {
+    const rendered = renderTemplate(template, language)
+    out.title = rendered.title
+    out.message = rendered.message
+    if (rendered.steps && rendered.steps.length > 0) out.steps = rendered.steps
+    if (rendered.detail !== undefined) out.detail = rendered.detail
+    else if (info.detail !== undefined) out.detail = info.detail
+  } else {
+    if (info.steps && info.steps.length > 0) out.steps = info.steps
+    if (info.detail !== undefined) out.detail = info.detail
+  }
+  return out
+}
+
 /**
  * Classifies why spawning or running the helper failed.
  *
@@ -129,7 +282,10 @@ const WIN_ACCESS_MARKERS = [
  * returns EACCES/EPERM. Recognized cases set `unsignedGuidance` so the panel
  * shows the three-step allow guide.
  */
-export function classifyLaunchFailure(input: LaunchFailureInput): ClassifiedFailure {
+export function classifyLaunchFailure(
+  input: LaunchFailureInput,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): ClassifiedFailure {
   const platform = String(input.platform)
   const detail = input.detail ?? [input.stderr, input.stdout].filter(Boolean).join('\n')
 
@@ -138,59 +294,73 @@ export function classifyLaunchFailure(input: LaunchFailureInput): ClassifiedFail
     const message = input.spawnError.message ?? ''
     if (code === 'ENOENT') {
       if (input.reason === 'custom_path' || input.detail === 'custom_path') {
-        return customPathMissing(input.binaryPath)
+        return customPathMissing(input.binaryPath, language)
       }
-      return {
-        code: 'binary_missing',
-        title: '找不到 Helper 可执行文件',
-        message: 'Helper 文件不存在，可能尚未下载或已被清理。请重新下载并启用悬浮岛。',
-        unsignedGuidance: false,
-        ...(input.binaryPath ? { detail: `路径：${input.binaryPath}` } : {})
+      const template: HelperErrorTemplate = {
+        titleKey: 'helper.error.binaryMissing.title',
+        messageKey: 'helper.error.binaryMissing.message',
+        ...(input.binaryPath
+          ? { detailKey: 'helper.error.pathPrefix', detailVars: { path: input.binaryPath } }
+          : {})
       }
+      return buildFailure('binary_missing', false, template, undefined, language)
     }
     if (code === 'EACCES' || code === 'EPERM') {
       if (isMac(platform)) {
-        return {
-          code: 'macos_not_executable',
-          title: 'Helper 没有执行权限',
-          message: '当前用户无法执行该 Helper 文件，请检查文件权限后重试。',
-          unsignedGuidance: false,
-          steps: [
-            `打开「终端」执行：chmod +x "${input.binaryPath ?? 'Helper 路径'}"。`,
-            '回到 Agent Island 控制台点击「重新检测 / 启动 Helper」。'
-          ],
-          detail: clip(message) || code
+        const template: HelperErrorTemplate = {
+          titleKey: 'helper.error.macNotExecutable.title',
+          messageKey: 'helper.error.macNotExecutable.message',
+          steps: { kind: 'macChmod', binaryPath: input.binaryPath }
         }
+        return buildFailure(
+          'macos_not_executable',
+          false,
+          template,
+          clip(message) || code,
+          language
+        )
       }
-      return windowsBlocked('windows_access_denied', input.binaryPath, clip(message) || code)
+      return windowsBlocked(
+        'windows_access_denied',
+        input.binaryPath,
+        clip(message) || code,
+        language
+      )
     }
-    return {
-      code: 'spawn_failed',
-      title: '无法启动 Helper 进程',
-      message: `启动 Helper 时出错：${clip(message) || code || '未知错误'}`,
-      unsignedGuidance: false,
-      detail: clip(message) || code || undefined
+    const errorDetail = clip(message) || code
+    const template: HelperErrorTemplate = {
+      titleKey: 'helper.error.spawnFailed.title',
+      messageKey: 'helper.error.spawnFailed.message',
+      messageVars: {
+        detail: errorDetail || { i18nKey: 'panel.unknownError' }
+      }
     }
+    return buildFailure('spawn_failed', false, template, errorDetail || undefined, language)
   }
 
   if (input.reason === 'timeout_ready') {
-    return {
-      code: 'ready_timeout',
-      title: 'Helper 启动超时',
-      message: 'Helper 已启动，但在限定时间内没有发送 ready 握手。请点击「重新检测 / 启动 Helper」。',
-      unsignedGuidance: false,
-      detail: detail ? clip(detail) : undefined
+    const template: HelperErrorTemplate = {
+      titleKey: 'helper.error.readyTimeout.title',
+      messageKey: 'helper.error.readyTimeout.message'
     }
+    return buildFailure(
+      'ready_timeout',
+      false,
+      template,
+      detail ? clip(detail) : undefined,
+      language
+    )
   }
 
   if (input.reason === 'binary_missing') {
-    return {
-      code: 'binary_missing',
-      title: '找不到 Helper 可执行文件',
-      message: 'Helper 文件不存在，可能尚未下载或已被清理。请重新下载并启用悬浮岛。',
-      unsignedGuidance: false,
-      detail: input.binaryPath ? `路径：${input.binaryPath}` : undefined
+    const template: HelperErrorTemplate = {
+      titleKey: 'helper.error.binaryMissing.title',
+      messageKey: 'helper.error.binaryMissing.message',
+      ...(input.binaryPath
+        ? { detailKey: 'helper.error.pathPrefix', detailVars: { path: input.binaryPath } }
+        : {})
     }
+    return buildFailure('binary_missing', false, template, undefined, language)
   }
 
   const signal = (input.signal ?? '').toUpperCase()
@@ -203,99 +373,130 @@ export function classifyLaunchFailure(input: LaunchFailureInput): ClassifiedFail
     const mentionsKill = /\bkilled\b/.test(haystack) || /signal\s*9\b/.test(haystack)
     const marker = MAC_GATEKEEPER_MARKERS.some((m) => haystack.includes(m))
     if (killedBySignal || mentionsKill || marker) {
-      return {
-        code: 'macos_gatekeeper_killed',
-        title: 'macOS Gatekeeper 阻止了未签名的 Helper',
-        message:
-          'Helper 未经过 Apple 公证，首次运行时会被 Gatekeeper 拦截并结束进程。请按下方三步放行后再重试。',
-        unsignedGuidance: true,
-        steps: unsignedGuidanceSteps(platform, input.binaryPath),
-        detail: detail ? clip(detail) : signal ? `signal ${signal}` : `exit ${exitCode}`
+      const template: HelperErrorTemplate = {
+        titleKey: 'helper.error.gatekeeper.title',
+        messageKey: 'helper.error.gatekeeper.message',
+        steps: { kind: 'unsigned', platform, binaryPath: input.binaryPath }
       }
+      const rawDetail = detail
+        ? clip(detail)
+        : signal
+          ? `signal ${signal}`
+          : exitCode !== null
+            ? `exit ${exitCode}`
+            : undefined
+      return buildFailure('macos_gatekeeper_killed', true, template, rawDetail, language)
     }
   }
 
   if (isWindows(platform)) {
     if (WIN_SMARTSCREEN_MARKERS.some((m) => haystack.includes(m))) {
-      return windowsBlocked('windows_smart_screen_blocked', input.binaryPath, detail)
+      return windowsBlocked('windows_smart_screen_blocked', input.binaryPath, detail, language)
     }
     if (WIN_DEFENDER_MARKERS.some((m) => haystack.includes(m))) {
-      return windowsBlocked('windows_defender_blocked', input.binaryPath, detail)
+      return windowsBlocked('windows_defender_blocked', input.binaryPath, detail, language)
     }
     if (WIN_ACCESS_MARKERS.some((m) => haystack.includes(m))) {
-      return windowsBlocked('windows_access_denied', input.binaryPath, detail)
+      return windowsBlocked('windows_access_denied', input.binaryPath, detail, language)
     }
     // A helper killed by Windows on launch often exits with an NTSTATUS code
     // (e.g. 0xC0000135 / 0xC0000005 / 0xC0000409) and no usable stderr.
-    if (
-      exitCode !== null &&
-      ((exitCode >>> 16) & 0xffff) === 0xc000
-    ) {
-      return windowsBlocked('windows_defender_blocked', input.binaryPath, `exit 0x${(exitCode >>> 0).toString(16)}`)
+    if (exitCode !== null && ((exitCode >>> 16) & 0xffff) === 0xc000) {
+      return windowsBlocked(
+        'windows_defender_blocked',
+        input.binaryPath,
+        `exit 0x${(exitCode >>> 0).toString(16)}`,
+        language
+      )
     }
   }
 
-  const exitText =
-    exitCode !== null ? `退出码 ${exitCode}` : signal ? `信号 ${signal}` : '进程提前退出'
-  return {
-    code: 'helper_exited',
-    title: 'Helper 异常退出',
-    message: `Helper 启动后未能就绪（${exitText}）。${detail ? `详情：${clip(detail, 200)}` : ''}`.trim(),
-    unsignedGuidance: false,
-    detail: detail ? clip(detail) : exitText
+  const exitVar: TemplateVar =
+    exitCode !== null
+      ? { i18nKey: 'helper.error.exitCode', vars: { code: exitCode } }
+      : signal
+        ? { i18nKey: 'helper.error.signal', vars: { signal } }
+        : { i18nKey: 'helper.error.exitedEarly' }
+  const template: HelperErrorTemplate = {
+    titleKey: 'helper.error.helperExited.title',
+    messageKey: 'helper.error.helperExited.message',
+    messageVars: { exit: exitVar },
+    ...(detail
+      ? {
+          messageSuffixKey: 'helper.error.helperExited.detailSuffix',
+          messageSuffixVars: { detail: clip(detail, 200) }
+        }
+      : {})
   }
+  const rawDetail = detail
+    ? clip(detail)
+    : signal
+      ? `signal ${signal}`
+      : exitCode !== null
+        ? `exit ${exitCode}`
+        : undefined
+  return buildFailure('helper_exited', false, template, rawDetail, language)
 }
 
 function windowsBlocked(
   code: 'windows_smart_screen_blocked' | 'windows_defender_blocked' | 'windows_access_denied',
   binaryPath: string | undefined,
-  detail: string
+  detail: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
 ): ClassifiedFailure {
-  const title =
+  const titleKey: MessageKey =
     code === 'windows_smart_screen_blocked'
-      ? 'Windows SmartScreen 阻止了未签名的 Helper'
+      ? 'helper.error.smartScreen.title'
       : code === 'windows_defender_blocked'
-        ? 'Windows Defender / 杀毒软件拦截了未签名的 Helper'
-        : 'Windows 拒绝访问未签名的 Helper'
-  return {
-    code,
-    title,
-    message: 'Helper 没有商业代码签名，首次运行时可能被 SmartScreen、Defender 或权限策略拦截。请按下方三步放行后再重试。',
-    unsignedGuidance: true,
-    steps: unsignedGuidanceSteps('win32-x64', binaryPath),
-    detail: detail ? clip(detail) : undefined
+        ? 'helper.error.defender.title'
+        : 'helper.error.accessDenied.title'
+  const template: HelperErrorTemplate = {
+    titleKey,
+    messageKey: 'helper.error.windowsBlocked.message',
+    steps: { kind: 'unsigned', platform: 'win32-x64', binaryPath }
   }
+  return buildFailure(code, true, template, detail ? clip(detail) : undefined, language)
 }
 
-export function customPathMissing(binaryPath?: string): ClassifiedFailure {
-  return {
-    code: 'custom_path_missing',
-    title: '自定义 Helper 路径不存在',
-    message: binaryPath
-      ? `自定义 Helper 路径不存在：${binaryPath}。请检查路径，或清空该设置改用下载版。`
-      : '自定义 Helper 路径不存在，或清空该设置改用下载版。',
-    unsignedGuidance: false,
-    detail: binaryPath
-  }
+export function customPathMissing(
+  binaryPath?: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): ClassifiedFailure {
+  const template: HelperErrorTemplate = binaryPath
+    ? {
+        titleKey: 'helper.error.customPathMissing.title',
+        messageKey: 'helper.error.customPathMissing.messageWithPath',
+        messageVars: { path: binaryPath }
+      }
+    : {
+        titleKey: 'helper.error.customPathMissing.title',
+        messageKey: 'helper.error.customPathMissing.message'
+      }
+  return buildFailure('custom_path_missing', false, template, binaryPath, language)
 }
 
-export function customPathNotExecutable(binaryPath?: string): ClassifiedFailure {
-  return {
-    code: 'custom_path_not_executable',
-    title: '自定义 Helper 路径不可执行',
-    message: binaryPath
-      ? `该路径不是可执行文件，或当前用户没有执行权限：${binaryPath}。`
-      : '自定义 Helper 路径不可执行。',
-    unsignedGuidance: false,
-    detail: binaryPath
-  }
+export function customPathNotExecutable(
+  binaryPath?: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): ClassifiedFailure {
+  const template: HelperErrorTemplate = binaryPath
+    ? {
+        titleKey: 'helper.error.customPathNotExecutable.title',
+        messageKey: 'helper.error.customPathNotExecutable.messageWithPath',
+        messageVars: { path: binaryPath }
+      }
+    : {
+        titleKey: 'helper.error.customPathNotExecutable.title',
+        messageKey: 'helper.error.customPathNotExecutable.message'
+      }
+  return buildFailure('custom_path_not_executable', false, template, binaryPath, language)
 }
 
 export function toErrorInfo(
   failure: ClassifiedFailure,
   now: number = Date.now()
-): HelperErrorInfo {
-  const info: HelperErrorInfo = {
+): ManagedErrorInfo {
+  const info: ManagedErrorInfo = {
     code: failure.code,
     title: failure.title,
     message: failure.message,
@@ -304,6 +505,7 @@ export function toErrorInfo(
   }
   if (failure.steps && failure.steps.length > 0) info.steps = failure.steps
   if (failure.detail) info.detail = failure.detail
+  if (failure.template) info.template = failure.template
   return info
 }
 
@@ -312,9 +514,15 @@ export function makeErrorInfo(
   code: HelperErrorCode,
   title: string,
   message: string,
-  options: { unsignedGuidance?: boolean; steps?: string[]; detail?: string; at?: number } = {}
-): HelperErrorInfo {
-  const info: HelperErrorInfo = {
+  options: {
+    unsignedGuidance?: boolean
+    steps?: string[]
+    detail?: string
+    at?: number
+    template?: HelperErrorTemplate
+  } = {}
+): ManagedErrorInfo {
+  const info: ManagedErrorInfo = {
     code,
     title,
     message,
@@ -323,5 +531,33 @@ export function makeErrorInfo(
   }
   if (options.steps && options.steps.length > 0) info.steps = options.steps
   if (options.detail) info.detail = options.detail
+  if (options.template) info.template = options.template
+  return info
+}
+
+/** Builds a localized, re-localizable error info from a template. */
+export function makeTemplateErrorInfo(
+  code: HelperErrorCode,
+  template: HelperErrorTemplate,
+  options: {
+    unsignedGuidance?: boolean
+    detail?: string
+    at?: number
+    language?: UiLanguage
+  } = {}
+): ManagedErrorInfo {
+  const language = options.language ?? DEFAULT_UI_LANGUAGE
+  const rendered = renderTemplate(template, language)
+  const info: ManagedErrorInfo = {
+    code,
+    title: rendered.title,
+    message: rendered.message,
+    unsignedGuidance: options.unsignedGuidance ?? rendered.steps !== undefined,
+    at: options.at ?? Date.now(),
+    template
+  }
+  if (rendered.steps && rendered.steps.length > 0) info.steps = rendered.steps
+  if (rendered.detail !== undefined) info.detail = rendered.detail
+  else if (options.detail !== undefined) info.detail = options.detail
   return info
 }

@@ -83,7 +83,12 @@ interface BootedApp {
   sent: Record<string, unknown>[]
   clock: { now: number }
   window: Record<string, unknown> & {
-    __agentIsland: { applyState(payload: unknown): void; setAvatar(key: string, dataUri: string): boolean }
+    __agentIsland: {
+      applyState(payload: unknown): void
+      setAvatar(key: string, dataUri: string): boolean
+      messages: Record<string, Record<string, string>>
+      t(key: string, vars?: Record<string, unknown>): string
+    }
   }
   document: { documentElement: FakeElement; getElementById(id: string): FakeElement | null }
   shell: FakeElement
@@ -1319,5 +1324,99 @@ describe('helper app.js embedded 4-language UI dictionary', () => {
       expect(app.card.querySelector('.clear-all')?.textContent).toBe('全部清除')
       expect(app.card.querySelector('.card-foot')?.textContent).toContain('Bot 监控已关闭')
     }
+  })
+})
+
+describe('helper app.js language metadata, plurals and dictionary alignment', () => {
+  it('syncs <html lang>, capsule aria-label and clears the static Chinese toast initial text', () => {
+    const app = bootApp()
+    expect(app.document.documentElement.getAttribute('lang')).toBe('zh-CN')
+    expect(app.capsule.getAttribute('aria-label')).toBe('Agent Island 悬浮岛')
+    expect(app.toast.textContent).toBe('')
+    expect(app.toast.hidden).toBe(true)
+    app.applyState(makePayload(app, { language: 'en', expanded: true }))
+    expect(app.document.documentElement.getAttribute('lang')).toBe('en')
+    expect(app.capsule.getAttribute('aria-label')).toBe('Agent Island floating island')
+    app.applyState(makePayload(app, { language: 'ko', expanded: true }))
+    expect(app.document.documentElement.getAttribute('lang')).toBe('ko')
+    expect(app.capsule.getAttribute('aria-label')).toBe('Agent Island 플로팅 아일랜드')
+    app.applyState(makePayload(app, { language: 'ja', expanded: true }))
+    expect(app.document.documentElement.getAttribute('lang')).toBe('ja')
+    expect(app.capsule.getAttribute('aria-label')).toBe('Agent Island フローティングアイランド')
+    // Unknown values fall back to zh-CN and update the metadata again.
+    app.applyState(makePayload(app, { language: 'fr', expanded: true }))
+    expect(app.document.documentElement.getAttribute('lang')).toBe('zh-CN')
+    expect(app.capsule.getAttribute('aria-label')).toBe('Agent Island 悬浮岛')
+  })
+
+  it('uses English singular forms for 1 item, 1 message and 1 visible item in bot hints', () => {
+    const app = bootApp()
+    const done = makeItem('done-1', { state: 'done', unread: true, messageCount: 1 })
+    app.applyState(makePayload(app, {
+      language: 'en',
+      expanded: true,
+      monitorBot: false,
+      snapshot: {
+        type: 'snapshot',
+        seq: 1,
+        generatedAt: 1_700_000_000_000,
+        counts: { working: 0, blocked: 0, waiting: 0, done: 0, failed: 0, unreadDone: 0, needsYou: 0, total: 1 },
+        items: [done]
+      }
+    }))
+    const dismiss = app.card.querySelector('.row-dismiss')
+    expect(dismiss?.title).toBe('Dismiss this notification')
+    const meta = app.card.querySelector('.row-meta')?.textContent ?? ''
+    expect(meta).toContain('1 message')
+    expect(meta).not.toContain('1 messages')
+    // Snapshot without counts falls back to a singular item count.
+    app.applyState(makePayload(app, {
+      language: 'en',
+      expanded: true,
+      snapshot: { items: [makeItem('solo')] }
+    }))
+    expect(app.card.querySelector('.card-summary')?.textContent).toBe('1 item')
+    expect(app.window.__agentIsland.t('overflowMore', { count: undefined })).toBe(
+      ' more; click to expand all details'
+    )
+    expect(app.window.__agentIsland.t('overflowMore', { count: null })).toBe(
+      ' more; click to expand all details'
+    )
+  })
+
+  it('keeps the {placeholder} set of every embedded dictionary key aligned across all four languages', () => {
+    const app = bootApp()
+    const messages = app.window.__agentIsland.messages
+    const zhKeys = Object.keys(messages['zh-CN']).sort()
+    expect(zhKeys).toContain('capsuleAriaLabel')
+    expect(zhKeys.length).toBeGreaterThanOrEqual(14)
+    const placeholders = (value: string): string[] =>
+      [...new Set(value.match(/\{(\w+)\}/g) ?? [])].sort()
+    for (const lang of ['en', 'zh-CN', 'ko', 'ja']) {
+      expect(Object.keys(messages[lang]).sort(), `${lang} key set`).toEqual(zhKeys)
+      for (const key of zhKeys) {
+        expect(placeholders(messages[lang][key]), `${lang}:${key}`).toEqual(
+          placeholders(messages['zh-CN'][key])
+        )
+      }
+    }
+    for (const value of Object.values(messages.ko)) {
+      expect(value).not.toContain('도우미')
+      expect(value).not.toMatch(/섬/)
+    }
+    const jaValues = Object.values(messages.ja).join('\n')
+    expect(jaValues).not.toMatch(/フローティング島|島が|島は/)
+    expect(messages.ja.capsuleAriaLabel).toContain('アイランド')
+  })
+})
+
+describe('helper index.html static markup', () => {
+  it('contains no hardcoded Chinese aria-label or toast text', () => {
+    const html = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/index.html'), 'utf8')
+    expect(html).not.toContain('悬浮岛')
+    expect(html).not.toContain('已完成')
+    expect(html).toContain('id="capsule"')
+    expect(html).toContain('aria-label="Agent Island"')
+    expect(html).toContain('<div id="toast" class="toast" hidden></div>')
   })
 })

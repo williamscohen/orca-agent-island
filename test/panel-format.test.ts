@@ -329,5 +329,11 @@ describe('localized formatting (en / zh-CN / ko / ja)', () => {
     expect(botHint(botMonitor({ lastPolledAt: null }), now, 'ko')).toBe(
       'Bot 2개 모니터링 중 · 표시 항목 3개 · 아직 폴링하지 않음'
     )
+    expect(botHint(botMonitor({ bots: 1, items: 1, lastPolledAt: null }), now, 'en')).toBe(
+      'Monitoring 1 bot · 1 visible item · Not polled yet'
+    )
+    expect(botHint(botMonitor({ bots: 2, items: 1, lastPolledAt: null }), now, 'en')).toBe(
+      'Monitoring 2 bots · 1 visible item · Not polled yet'
+    )
   })
 })

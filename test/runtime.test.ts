@@ -2906,7 +2906,7 @@ describe('UI language setting and end-to-end localization', () => {
     })
     await waitFor(() =>
       (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
-        (call) => call.text === 'Island · 1 blocked' && call.tone === 'warning'
+        (call) => call.text === 'Island · 1 needs you' && call.tone === 'warning'
       )
     )
 

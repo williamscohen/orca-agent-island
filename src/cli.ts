@@ -19,6 +19,8 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { win32 as winPath } from 'node:path'
+import { t, type MessageKey, type MessageVars } from './i18n'
+import { DEFAULT_UI_LANGUAGE, type UiLanguage } from './types'
 
 export interface BotInfo {
   id: string
@@ -76,11 +78,53 @@ export type CliErrorCode =
 export class OrcaCliError extends Error {
   constructor(
     readonly code: CliErrorCode | string,
-    message: string
+    message: string,
+    /** Optional localization template so UI language switches re-localize. */
+    readonly i18nKey?: MessageKey,
+    readonly i18nVars?: MessageVars
   ) {
     super(message)
     this.name = 'OrcaCliError'
   }
+}
+
+function localizedError(
+  code: CliErrorCode | string,
+  key: MessageKey,
+  vars?: MessageVars
+): OrcaCliError {
+  return new OrcaCliError(code, t('zh-CN', key, vars), key, vars)
+}
+
+/** Localizes a CLI/tracker error without losing raw diagnostics from arbitrary
+ *  errors (e.g. OS stderr or test fakes). */
+export function localizeCliError(
+  error: unknown,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): { code: string; message: string } {
+  if (error instanceof OrcaCliError) {
+    return {
+      code: error.code,
+      message: error.i18nKey ? t(language, error.i18nKey, error.i18nVars) : error.message
+    }
+  }
+  if (error && typeof error === 'object') {
+    const record = error as { code?: unknown; message?: unknown }
+    const code = typeof record.code === 'string' ? record.code : ''
+    if (typeof record.message === 'string' && record.message) {
+      return { code, message: record.message }
+    }
+  }
+  return { code: '', message: String(error ?? t(language, 'panel.unknownError')) }
+}
+
+/** Formats a CLI/tracker error as `code: message` (or raw message when no code). */
+export function formatCliError(
+  error: unknown,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
+  const localized = localizeCliError(error, language)
+  return localized.code ? `${localized.code}: ${localized.message}` : localized.message
 }
 
 export type CommandKind = 'exe' | 'cmd' | 'js'
@@ -185,10 +229,7 @@ export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedComman
     if (fallback && exists(fallback)) return { command: fallback, kind: 'exe' }
   }
 
-  throw new OrcaCliError(
-    'cli_not_found',
-    '找不到 orca 命令行。请把 orca 加入 PATH，或设置 ORCA_CLI_COMMAND。'
-  )
+  throw localizedError('cli_not_found', 'cli.error.notFound')
 }
 
 /**
@@ -393,19 +434,18 @@ export function classifyExecError(error: unknown): OrcaCliError {
     message?: unknown
     stderr?: unknown
   }
-  if (failure.code === 'ENOENT') return new OrcaCliError('cli_not_found', '无法启动 orca 命令行。')
+  if (failure.code === 'ENOENT') return localizedError('cli_not_found', 'cli.error.notFoundLaunch')
   if (failure.killed === true || failure.signal === 'SIGTERM') {
-    return new OrcaCliError('cli_timeout', 'orca 命令行执行超时。')
+    return localizedError('cli_timeout', 'cli.error.timeout')
   }
   if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-    return new OrcaCliError('cli_output_too_large', 'orca 命令行输出超过上限。')
+    return localizedError('cli_output_too_large', 'cli.error.outputTooLarge')
   }
   const message =
     sanitizeCliText(failure.stderr) ||
     sanitizeCliText(failure.message) ||
-    sanitizeCliText(error instanceof Error ? error.message : error) ||
-    'orca 命令行执行失败。'
-  return new OrcaCliError('cli_failed', message)
+    sanitizeCliText(error instanceof Error ? error.message : error)
+  return message ? new OrcaCliError('cli_failed', message) : localizedError('cli_failed', 'cli.error.failed')
 }
 
 function defaultExec(file: string, args: string[], options: ExecFileOptions): Promise<ExecResult> {
@@ -418,21 +458,20 @@ function defaultExec(file: string, args: string[], options: ExecFileOptions): Pr
           code?: number | string
         }
         if (failure.code === 'ENOENT') {
-          reject(new OrcaCliError('cli_not_found', '无法启动 orca 命令行。'))
+          reject(localizedError('cli_not_found', 'cli.error.notFoundLaunch'))
           return
         }
         if (failure.killed || failure.signal === 'SIGTERM') {
-          reject(new OrcaCliError('cli_timeout', 'orca 命令行执行超时。'))
+          reject(localizedError('cli_timeout', 'cli.error.timeout'))
           return
         }
         if (failure.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-          reject(new OrcaCliError('cli_output_too_large', 'orca 命令行输出超过上限。'))
+          reject(localizedError('cli_output_too_large', 'cli.error.outputTooLarge'))
           return
         }
         if (typeof failure.code === 'string') {
-          reject(
-            new OrcaCliError('cli_failed', sanitizeCliText(stderr) || sanitizeCliText(failure.message))
-          )
+          const detail = sanitizeCliText(stderr) || sanitizeCliText(failure.message)
+          reject(detail ? new OrcaCliError('cli_failed', detail) : localizedError('cli_failed', 'cli.error.failed'))
           return
         }
         resolve({
@@ -483,7 +522,7 @@ export class OrcaCli {
   async listBots(): Promise<BotInfo[]> {
     const result = await this.call(['bot', 'list', '--json'])
     if (!isRecord(result) || !Array.isArray(result.bots)) {
-      throw new OrcaCliError('cli_bad_output', 'orca bot list 返回的机器人列表格式异常。')
+      throw localizedError('cli_bad_output', 'cli.error.badOutput.bots')
     }
     return result.bots.flatMap((raw) => {
       if (!isRecord(raw)) return []
@@ -503,7 +542,7 @@ export class OrcaCli {
 
   /** Lists one bot's open items (`orca bot item list --bot <name> --json`). */
   async listItems(bot: string, options: ListItemsOptions = {}): Promise<OrcaCliItem[]> {
-    if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
+    if (!bot.trim()) throw localizedError('invalid_bot', 'cli.error.invalidBot')
     const args = ['bot', 'item', 'list', '--bot', bot.trim()]
     const status = typeof options.status === 'string' ? options.status.trim() : ''
     if (status) args.push('--status', status)
@@ -515,7 +554,7 @@ export class OrcaCli {
     args.push('--limit', String(limit), '--json')
     const result = await this.call(args)
     if (!isRecord(result) || !Array.isArray(result.items)) {
-      throw new OrcaCliError('cli_bad_output', 'orca bot item list 返回的事项列表格式异常。')
+      throw localizedError('cli_bad_output', 'cli.error.badOutput.items')
     }
     return result.items.flatMap((raw) => {
       const item = toItem(raw)
@@ -525,13 +564,13 @@ export class OrcaCli {
 
   /** Lists a bot's chats (`orca bot chats --bot <name> --json`). */
   async listChats(bot: string, options: { all?: boolean } = {}): Promise<BotChat[]> {
-    if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
+    if (!bot.trim()) throw localizedError('invalid_bot', 'cli.error.invalidBot')
     const args = ['bot', 'chats', '--bot', bot.trim()]
     if (options.all === true) args.push('--all')
     args.push('--json')
     const result = await this.call(args)
     if (!isRecord(result) || !Array.isArray(result.chats)) {
-      throw new OrcaCliError('cli_bad_output', 'orca bot chats 返回的会话列表格式异常。')
+      throw localizedError('cli_bad_output', 'cli.error.badOutput.chats')
     }
     return result.chats.flatMap((raw) => {
       const chat = toChat(raw)
@@ -543,7 +582,7 @@ export class OrcaCli {
   async listPlugins(): Promise<PluginListEntry[]> {
     const result = await this.call(['plugin', 'list', '--json'])
     if (!isRecord(result) || !Array.isArray(result.plugins)) {
-      throw new OrcaCliError('cli_bad_output', 'orca plugin list 返回的插件列表格式异常。')
+      throw localizedError('cli_bad_output', 'cli.error.badOutput.plugins')
     }
     return result.plugins.flatMap((raw) => {
       if (!isRecord(raw)) return []
@@ -567,7 +606,7 @@ export class OrcaCli {
   /** Shows a plugin's panel in Orca's right sidebar (`orca plugin open <key> --panel <id>`). */
   async openPanel(pluginKey: string, panelId?: string): Promise<void> {
     const key = pluginKey.trim()
-    if (!key) throw new OrcaCliError('invalid_plugin', '未指定插件 key。')
+    if (!key) throw localizedError('invalid_plugin', 'cli.error.invalidPlugin')
     const args = ['plugin', 'open', key]
     if (panelId && panelId.trim()) args.push('--panel', panelId.trim())
     args.push('--json')
@@ -581,8 +620,8 @@ export class OrcaCli {
 
   /** Opens a bot chat tab and focuses it. */
   async openBotChat(chatId: string, bot: string): Promise<void> {
-    if (!chatId.trim()) throw new OrcaCliError('invalid_chat', '会话 id 为空。')
-    if (!bot.trim()) throw new OrcaCliError('invalid_bot', '未指定 Orca Bot 名称。')
+    if (!chatId.trim()) throw localizedError('invalid_chat', 'cli.error.invalidChat')
+    if (!bot.trim()) throw localizedError('invalid_bot', 'cli.error.invalidBot')
     await this.call(['bot', 'chats', 'open', chatId.trim(), '--bot', bot.trim(), '--focus', '--json'])
   }
 
@@ -597,18 +636,16 @@ export class OrcaCli {
     if (envelope?.ok === true) return envelope.result ?? null
     if (envelope?.ok === false) {
       const code = asString(envelope.error?.code) || 'cli_error'
-      const message =
-        sanitizeCliText(envelope.error?.message) || `orca 退出码 ${result.code}`
-      throw new OrcaCliError(code, message)
+      const raw = sanitizeCliText(envelope.error?.message)
+      if (raw) throw new OrcaCliError(code, raw)
+      throw localizedError(code, 'cli.error.exitCode', { code: result.code })
     }
     if (result.code !== 0) {
-      const detail =
-        sanitizeCliText(result.stderr) ||
-        sanitizeCliText(result.stdout) ||
-        `orca 退出码 ${result.code}`
-      throw new OrcaCliError('cli_failed', detail)
+      const detail = sanitizeCliText(result.stderr) || sanitizeCliText(result.stdout)
+      if (detail) throw new OrcaCliError('cli_failed', detail)
+      throw localizedError('cli_failed', 'cli.error.exitCode', { code: result.code })
     }
-    throw new OrcaCliError('cli_bad_output', 'orca 返回了无法解析的输出。')
+    throw localizedError('cli_bad_output', 'cli.error.badOutput.generic')
   }
 
   private exec(args: string[]): Promise<ExecResult> {

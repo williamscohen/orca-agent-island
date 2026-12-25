@@ -8,7 +8,7 @@ import {
   type AdaptivePollState,
   type BotCli
 } from '../src/bot-tracker'
-import type { BotChat as CliBotChat, BotInfo as CliBotInfo, OrcaCliItem as CliItem } from '../src/cli'
+import { OrcaCliError, type BotChat as CliBotChat, type BotInfo as CliBotInfo, type OrcaCliItem as CliItem } from '../src/cli'
 import type { IslandItemView } from '../src/types'
 
 const T0 = 1_700_000_000_000
@@ -494,5 +494,74 @@ describe('BotTracker polling', () => {
     await tracker.pollNow()
     expect(tracker.getEntries().map((i) => i.id)).toEqual(['bot:chat:reviewer:home'])
     expect(tracker.getEntries()[0]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
+  })
+})
+
+describe('bot tracker localization (en / zh-CN / ko / ja)', () => {
+  it('re-localizes existing poll errors and uses the localized list separator live', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('a'), bot('b')]
+    cli.chats = { a: [], b: [] }
+    cli.items = {
+      a: async () => {
+        throw new OrcaCliError('cli_timeout', 'orca 命令行执行超时。', 'cli.error.timeout')
+      },
+      b: async () => {
+        throw new OrcaCliError('cli_timeout', 'orca 命令行执行超时。', 'cli.error.timeout')
+      }
+    }
+    const lang = { value: 'zh-CN' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    const { tracker } = makeTracker(cli, { getLanguage: () => lang.value })
+    await tracker.pollNow()
+    const zhError = tracker.getStatus().lastError ?? ''
+    expect(zhError).toBe('a: cli_timeout: orca 命令行执行超时。；b: cli_timeout: orca 命令行执行超时。')
+    expect(zhError).toContain('；')
+    // Switching language re-localizes the stored structured errors immediately
+    // without waiting for another poll.
+    lang.value = 'en'
+    const enError = tracker.getStatus().lastError ?? ''
+    expect(enError).toBe('a: cli_timeout: The orca CLI timed out.; b: cli_timeout: The orca CLI timed out.')
+    expect(enError).not.toContain('；')
+    lang.value = 'ja'
+    expect(tracker.getStatus().lastError).toContain('orca コマンドラインがタイムアウトしました。')
+    lang.value = 'ko'
+    expect(tracker.getStatus().lastError).toContain('orca 명령줄 실행 시간이 초과되었습니다.')
+  })
+
+  it('re-localizes existing fallback titles and subtitles immediately when the language changes', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('Tao')]
+    cli.chats = {
+      Tao: [chat('c1', { title: null, lastAsked: '在吗？', lastSaid: null, lastActivityAt: T0 - 1000 })]
+    }
+    cli.items = {
+      Tao: [item('Tao', 3, { title: '', question: null, status: 'in_progress', chat: null })]
+    }
+    const lang = { value: 'zh-CN' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    const { tracker } = makeTracker(cli, { getLanguage: () => lang.value })
+    await tracker.pollNow()
+    const bySource = (source: string): IslandItemView =>
+      tracker.getEntries().find((entry) => entry.source === source)!
+    expect(bySource('bot_chat')).toMatchObject({
+      title: '未命名 Bot 会话',
+      subtitle: 'Bot 会话 · Tao'
+    })
+    expect(bySource('bot_item')).toMatchObject({ title: 'Tao 事项 #3' })
+
+    lang.value = 'en'
+    expect(bySource('bot_chat')).toMatchObject({
+      title: 'Untitled Bot chat',
+      subtitle: 'Bot chat · Tao'
+    })
+    expect(bySource('bot_item')).toMatchObject({ title: 'Tao item #3' })
+    lang.value = 'ko'
+    expect(bySource('bot_chat')).toMatchObject({ title: '이름 없는 Bot 대화' })
+    expect(bySource('bot_item')).toMatchObject({ title: 'Tao 항목 #3' })
+    lang.value = 'ja'
+    expect(bySource('bot_chat')).toMatchObject({
+      title: '無題の Bot チャット',
+      subtitle: 'Bot チャット · Tao'
+    })
+    expect(bySource('bot_item')).toMatchObject({ title: 'Tao の項目 #3' })
   })
 })

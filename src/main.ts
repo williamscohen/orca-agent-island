@@ -30,7 +30,7 @@ import {
   type BotAvatarRecord,
   type BotAvatarSnapshot
 } from './bot-avatar'
-import { createOrcaCli, type OrcaCli } from './cli'
+import { OrcaCliError, createOrcaCli, localizeCliError, type OrcaCli } from './cli'
 import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
 import { helperSummary, normalizeLanguage, t } from './i18n'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
@@ -66,6 +66,7 @@ import {
   validateSettingsPatch
 } from './settings'
 import {
+  UI_LANGUAGES,
   isAvatarBg,
   isAvatarEmoji,
   isAvatarKey,
@@ -194,9 +195,14 @@ function itemBotChatId(item: IslandItemView): string | null {
   return canonicalBotChatId(item.target.chatId)
 }
 
+const PLACEHOLDER_BOT_CHAT_TITLES = new Set(
+  UI_LANGUAGES.map((language) => t(language, 'tracker.unnamedBotChat').toLowerCase())
+)
+
 function isPlaceholderBotChatTitle(title: string | undefined, botName: string | undefined): boolean {
   const trimmed = (title ?? '').trim()
   if (!trimmed) return true
+  if (PLACEHOLDER_BOT_CHAT_TITLES.has(trimmed.toLowerCase())) return true
   if (/^(未命名(?: ?Bot)? ?会话|新会话|new chat|untitled(?: chat)?|chat)$/i.test(trimmed)) return true
   if (botName && trimmed.toLowerCase() === botName.trim().toLowerCase()) return true
   return false
@@ -403,6 +409,7 @@ export interface RuntimeOverrides {
 }
 
 function describeError(error: unknown, language: UiLanguage = 'zh-CN'): string {
+  if (error instanceof OrcaCliError) return localizeCliError(error, language).message
   if (error instanceof Error) return error.message
   if (error && typeof error === 'object') {
     const record = error as { message?: unknown; code?: unknown }
@@ -563,6 +570,7 @@ export class AgentIslandRuntime {
         : {}),
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.onHelperChange(reason),
       onMessage: (message) => this.onHelperMessage(message)
     }
@@ -574,6 +582,7 @@ export class AgentIslandRuntime {
       host: this.host,
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.pushState(`agent:${reason}`)
     })
 
@@ -595,6 +604,7 @@ export class AgentIslandRuntime {
       avatars: this.botAvatars,
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.pushState(`bot:${reason}`),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
       enabled: true,
@@ -1603,7 +1613,7 @@ export class AgentIslandRuntime {
   async runJump(target: JumpTarget): Promise<JumpResponse> {
     let result: JumpResponse
     try {
-      result = await executeJump(this.jumpDeps(), target)
+      result = await executeJump(this.jumpDeps(), target, this.uiLanguage())
     } catch (error) {
       const language = this.uiLanguage()
       result = {

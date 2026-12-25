@@ -41,11 +41,13 @@ import {
   type PanelSlotId
 } from './render'
 import { reconcileChildOrder } from './reconcile'
+import { performLanguageSwitch, type LanguageSwitchResult } from './language'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
 const frame: OrcaFrameApi | undefined = (globalThis as { orca?: OrcaFrameApi }).orca
-const root: HTMLElement | null = document.getElementById('app')
+const root: HTMLElement | null =
+  typeof document !== 'undefined' ? document.getElementById('app') : null
 
 const NOTICE_MS = 6500
 let current: IslandStateView | null = null
@@ -92,6 +94,18 @@ function uiLanguage(): UiLanguage {
   return normalizeLanguage(current?.settings.language ?? readCachedLanguage())
 }
 
+/** Keeps `<html lang>` in sync with the panel UI language. */
+function syncDocumentLanguage(language: UiLanguage = uiLanguage()): void {
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.lang = language
+    try {
+      document.documentElement.setAttribute('lang', language)
+    } catch {
+      // Attribute syncing is best-effort in minimal DOM hosts.
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
 // ---------------------------------------------------------------------------
@@ -104,16 +118,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function describeError(error: unknown): string {
+function describeError(error: unknown, language: UiLanguage = uiLanguage()): string {
   if (isRecord(error)) {
     const code = typeof error.code === 'string' ? error.code : ''
     const message = typeof error.message === 'string' ? error.message : ''
-    if (message && code) return `${message}（${code}）`
+    if (message && code) return `${message}${t(language, 'error.codeSuffix', { code })}`
     if (message) return message
     if (code) return code
   }
   if (error instanceof Error && error.message) return error.message
-  return String(error ?? t(uiLanguage(), 'panel.unknownError'))
+  return String(error ?? t(language, 'panel.unknownError'))
 }
 
 function adoptState(value: unknown): value is IslandStateView {
@@ -123,7 +137,10 @@ function adoptState(value: unknown): value is IslandStateView {
   }
   if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
   current = value as unknown as IslandStateView
-  if (isUiLanguage(current.settings.language)) writeCachedLanguage(current.settings.language)
+  if (isUiLanguage(current.settings.language)) {
+    writeCachedLanguage(current.settings.language)
+    syncDocumentLanguage(current.settings.language)
+  }
   loading = false
   connectError = null
   return true
@@ -213,10 +230,27 @@ function restoreFocus(
   }
 }
 
-function resetPanelSkeleton(): void {
-  skeletonMounted = false
+/** Resets the keyed items-slot snapshot cache and rendered language marker
+ *  (used when the skeleton is rebuilt and by behavioural tests). */
+export function resetItemsSlotState(): void {
   keyedItemSnapshots = []
   itemsLanguage = null
+}
+
+/** Read-only view of the keyed items-slot cache for behavioural tests. */
+export function itemsSlotSnapshotState(): {
+  language: UiLanguage | null
+  snapshots: KeyedItemRowSnapshot[]
+} {
+  return {
+    language: itemsLanguage,
+    snapshots: keyedItemSnapshots.map((snapshot) => ({ ...snapshot }))
+  }
+}
+
+function resetPanelSkeleton(): void {
+  skeletonMounted = false
+  resetItemsSlotState()
   for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot]
 }
 
@@ -250,7 +284,10 @@ function syncItemsHeader(card: HTMLElement, newCard: HTMLElement): void {
   }
 }
 
-function syncItemsSlot(
+/** Reconciles the keyed items card DOM. Exported for behavioural tests; a
+ *  language change performs one full card rebuild (including group headings
+ *  and empty states) and clears the cached row snapshots. */
+export function syncItemsSlot(
   container: HTMLElement,
   state: IslandStateView,
   html: string
@@ -392,6 +429,7 @@ function syncItemsSlot(
 
 function render(): void {
   if (!root) return
+  syncDocumentLanguage(uiLanguage())
   if (!frame) {
     resetPanelSkeleton()
     root.innerHTML = renderFatalNoOrca(uiLanguage())
@@ -537,6 +575,55 @@ function setLanguageOptimistic(language: UiLanguage): void {
     current = { ...current, settings: { ...current.settings, language } }
   }
   writeCachedLanguage(language)
+  syncDocumentLanguage(language)
+}
+
+function restoreLanguage(language: UiLanguage): void {
+  if (current) {
+    current = { ...current, settings: { ...current.settings, language } }
+  }
+  writeCachedLanguage(language)
+  syncDocumentLanguage(language)
+}
+
+async function changeLanguage(value: string): Promise<void> {
+  if (pending.has('language') || !current || !frame) return
+  pending.add('language')
+  render()
+  let result: LanguageSwitchResult | null = null
+  try {
+    result = await performLanguageSwitch({
+      current: current.settings.language,
+      next: value,
+      optimistic: (language) => {
+        setLanguageOptimistic(language)
+        render()
+      },
+      rollback: (language) => {
+        restoreLanguage(language)
+        render()
+      },
+      request: (language) => frame!.plugin.request('island.settings.update', { language }),
+      adoptState: (state) => {
+        adoptState(state)
+      },
+      describeError: (error, language) => describeError(error, language)
+    })
+  } finally {
+    pending.delete('language')
+  }
+  if (result === null) {
+    render()
+    return
+  }
+  if (result.status === 'success') {
+    const language = result.language ?? uiLanguage()
+    showNotice('success', t(language, 'panel.languageSet', { label: languageLabel(language) }))
+  } else if (result.status === 'failed') {
+    showNotice('danger', result.error || t(result.previous, 'panel.saveSettingsFailed'))
+  } else {
+    render()
+  }
 }
 
 function scheduleScaleLiveUpdate(scale: number): void {
@@ -830,16 +917,7 @@ function onChange(event: Event): void {
   if (target instanceof HTMLSelectElement) {
     const setting = target.dataset.setting
     if (setting === 'language') {
-      const value = target.value
-      if (!isUiLanguage(value)) return
-      if (current && current.settings.language === value) return
-      setLanguageOptimistic(value)
-      render()
-      void updateSettings(
-        'language',
-        { language: value },
-        t(value, 'panel.languageSet', { label: languageLabel(value) })
-      )
+      void changeLanguage(target.value)
       return
     }
     if (setting === 'visibility' || setting === 'dockEdge') {
@@ -923,9 +1001,10 @@ function tick(): void {
 }
 
 function boot(): void {
+  syncDocumentLanguage(uiLanguage())
   if (!root) return
   if (!frame) {
-    root.innerHTML = renderFatalNoOrca()
+    root.innerHTML = renderFatalNoOrca(uiLanguage())
     return
   }
   try {

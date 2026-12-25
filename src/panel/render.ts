@@ -19,7 +19,7 @@ import {
   type IslandStateView,
   type UiLanguage
 } from '../types'
-import { helperSummary, languageLabel, normalizeLanguage, t } from '../i18n'
+import { helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
 import {
   botHint,
   dockLabel,
@@ -225,7 +225,7 @@ export function renderTopbar(state: IslandStateView, pending: ReadonlySet<string
     </div>
     <div class="topbar-spacer"></div>
     <div class="topbar-actions">
-      <select class="select lang-select" id="topbar-language" data-setting="language" aria-label="${escapeHtml(t(language, 'lang.label'))}">${languageOptionsHtml(language)}</select>
+      <select class="select lang-select" id="topbar-language" data-setting="language" aria-label="${escapeHtml(t(language, 'lang.label'))}" ${pending.has('language') ? 'disabled' : ''}>${languageOptionsHtml(language)}</select>
       <span class="pill" data-tone="${pillTone}"><span class="pill-dot"></span>${escapeHtml(pillText)}</span>
       <button class="btn btn-sm" data-action="refresh" ${pending.has('refresh') ? 'disabled' : ''}>${icon('refresh', 13)}${pending.has('refresh') ? t(language, 'topbar.refreshing') : t(language, 'topbar.refresh')}</button>
     </div>
@@ -329,8 +329,8 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
       ${showQuestion ? `<div class="item-question">${escapeHtml(item.question ?? '')}</div>` : ''}
       <div class="item-meta">
         <span>${icon('clock', 12)} <span data-elapsed-id="${escapeHtml(item.id)}">${escapeHtml(formatElapsed(item.elapsedMs, language))}</span></span>
-        ${item.tokens !== undefined ? `<span>${escapeHtml(t(language, 'item.tokens', { count: formatTokens(item.tokens) }))}</span>` : ''}
-        ${item.messageCount !== undefined ? `<span>${escapeHtml(t(language, 'item.messages', { count: item.messageCount }))}</span>` : ''}
+        ${item.tokens !== undefined ? `<span>${escapeHtml(tPlural(language, item.tokens, 'item.tokens.one', 'item.tokens.other', { count: formatTokens(item.tokens) }))}</span>` : ''}
+        ${item.messageCount !== undefined ? `<span>${escapeHtml(tPlural(language, item.messageCount, 'item.messages.one', 'item.messages.other', { count: item.messageCount }))}</span>` : ''}
         ${item.itemNumber !== undefined ? `<span>#${escapeHtml(item.itemNumber)}</span>` : ''}
       </div>
     </div>
@@ -402,7 +402,7 @@ export function renderItems(state: IslandStateView, pending: ReadonlySet<string>
   const language = languageOf(state)
   const groups = panelItemGroups(state)
   const unreadTotal = state.items.filter(isUnreadFinished).length
-  const subtitle = `${t(language, 'items.subtitle', { total: state.counts.total })}${
+  const subtitle = `${tPlural(language, state.counts.total, 'items.subtitle.one', 'items.subtitle.other', { total: state.counts.total })}${
     state.botMonitor.enabled ? t(language, 'items.subtitleBot') : ''
   }`
   const body =

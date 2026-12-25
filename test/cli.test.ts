@@ -4,6 +4,8 @@ import {
   OrcaCliError,
   buildCmdCommandLine,
   createOrcaCli,
+  formatCliError,
+  localizeCliError,
   isNeedsYou,
   normalizeItemStatus,
   quoteCmdArgument,
@@ -489,5 +491,40 @@ describe('OrcaCli parsing', () => {
       exec: async () => ({ stdout: '{"ok":true,"result":{"bots":[]}}', stderr: '', code: 0 })
     })
     expect(cli.command).toEqual({ command: '/opt/orca/bin/orca', kind: 'exe' })
+  })
+})
+
+describe('CLI error localization', () => {
+  it('keeps zh-CN defaults and localizes fixed CLI errors through stored templates', async () => {
+    const missing = makeCli(rejectingExec(Object.assign(new Error('spawn orca ENOENT'), { code: 'ENOENT' })))
+    const err = await missing.listBots().catch((error) => error)
+    expect(err).toBeInstanceOf(OrcaCliError)
+    expect((err as OrcaCliError).message).toBe('无法启动 orca 命令行。')
+    expect(localizeCliError(err, 'en')).toEqual({
+      code: 'cli_not_found',
+      message: 'Could not start the orca CLI.'
+    })
+    expect(localizeCliError(err, 'ja').message).toBe('orca コマンドラインを起動できません。')
+
+    const bad = makeCli(fakeExec({ ok: true, result: { bots: 'nope' } }).exec)
+    const badErr = await bad.listBots().catch((error) => error)
+    expect((badErr as OrcaCliError).message).toContain('机器人列表格式异常')
+    expect(formatCliError(badErr, 'en')).toBe(
+      'cli_bad_output: orca bot list returned a malformed bot list.'
+    )
+    expect(localizeCliError(badErr, 'ko').message).toContain('잘못된 Bot 목록')
+
+    const exit = makeCli(fakeExec('', { code: 7 }).exec)
+    const exitErr = await exit.listBots().catch((error) => error)
+    expect(localizeCliError(exitErr, 'en').message).toBe('orca exited with code 7')
+    expect((exitErr as OrcaCliError).message).toBe('orca 退出码 7')
+  })
+
+  it('preserves raw external error messages and localizes only the unknown fallback', () => {
+    const raw = new Error('需要登录')
+    expect(localizeCliError(raw, 'en')).toEqual({ code: '', message: '需要登录' })
+    expect(formatCliError(raw, 'ja')).toBe('需要登录')
+    expect(localizeCliError(undefined, 'en').message).toBe('Unknown error')
+    expect(localizeCliError(new OrcaCliError('custom', 'raw detail'), 'ko').message).toBe('raw detail')
   })
 })

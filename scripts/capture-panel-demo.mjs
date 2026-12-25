@@ -663,7 +663,7 @@ function buildHelperHtml({ payload, avatars }) {
 })();
 </script>`;
   let html = index.replace('/*__STYLES__*/', css);
-  html = html.replace('</head>', '<style>html,body{background:transparent!important;color-scheme:light!important;}</style>\n</head>');
+  html = html.replace('</head>', '<style>*,*::before,*::after{animation:none!important;transition:none!important;}html,body{background:transparent!important;color-scheme:light!important;}</style>\n</head>');
   html = html.replace(
     '<script>/*__APP_JS__*/</script>',
     `${boot}\n<script>${app}</script>\n${run}`

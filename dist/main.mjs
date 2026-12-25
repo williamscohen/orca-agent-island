@@ -305,6 +305,7 @@ function resolveAgentBrandToken(token) {
   if (!token) return null;
   const direct = AGENT_BRAND_ALIASES[token];
   if (direct) return direct;
+  if (token.length > 64 || !/\d$/.test(token)) return null;
   const versioned = /^([a-z][a-z0-9]*?)(\d+)$/.exec(token);
   if (versioned) {
     const base = AGENT_BRAND_ALIASES[versioned[1]];
@@ -1011,13 +1012,50 @@ function validateBoundedSnapshot(snapshot, jsonBudget) {
 var INFER_AGENT_ALIASES = Object.freeze(
   Object.assign(/* @__PURE__ */ Object.create(null), AGENT_BRAND_ALIASES)
 );
+var EXACT_MATCH_ONLY_AGENT_WORDS = /* @__PURE__ */ new Set([
+  "amp",
+  "ante",
+  "aug",
+  "augment",
+  "continue",
+  "crush",
+  "droid",
+  "factory",
+  "goose",
+  "kilo",
+  "muse",
+  "pi"
+]);
+function resolveInferAgentToken(token) {
+  if (!token || EXACT_MATCH_ONLY_AGENT_WORDS.has(token)) return null;
+  return resolveAgentBrandToken(token);
+}
+function resolveInferAgentKey(value) {
+  const normalized = normalizeAgentId(value);
+  if (!normalized) return null;
+  const direct = AGENT_BRAND_ALIASES[normalized];
+  if (direct) return direct;
+  const tokens = value.toLowerCase().split(/[^a-z0-9]+/);
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token) continue;
+    const next = tokens[index + 1];
+    if (next) {
+      const pair = resolveInferAgentToken(token + next);
+      if (pair) return pair;
+    }
+    const resolved = resolveInferAgentToken(token);
+    if (resolved) return resolved;
+  }
+  return null;
+}
 function inferAgentKind(...values) {
   for (const raw of values) {
     if (typeof raw !== "string") continue;
     const value = raw.trim();
     if (!value) continue;
     if (/[\\/]/.test(value) || /^[a-zA-Z]:/.test(value) || value.startsWith("~")) continue;
-    const canonical = resolveAgentBrandKey(value);
+    const canonical = resolveInferAgentKey(value);
     if (canonical) return canonical;
   }
   return void 0;
@@ -3223,9 +3261,9 @@ var HELPER_SHA256 = {
     "darwin-x64": "114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6"
   },
   "0.1.1": {
-    "win32-x64": "",
-    "darwin-arm64": "",
-    "darwin-x64": ""
+    "win32-x64": "a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0",
+    "darwin-arm64": "e900211c82c86bcf47e238106101bdd09710fa9195ccb46041d634f2e7e84f5a",
+    "darwin-x64": "54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be"
   }
 };
 function helperAssetName(platform) {
@@ -5165,12 +5203,30 @@ function isPlaceholderBotChatTitle(title, botName) {
 function mergedAgentBotChat(agent, botChat) {
   const botName = agent.botName ?? botChat.botName;
   const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title;
+  const agentHasAvatar = Boolean(agent.avatarKey || agent.avatarEmoji);
   return {
     ...agent,
     title,
     ...botChat.subtitle ? { subtitle: botChat.subtitle } : {},
     ...agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {},
-    ...agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {}
+    ...agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {},
+    // The live Agent row keeps its own avatar fields; only an Agent without any
+    // avatar inherits the Bot chat's resolved avatar (local or PNG brand mark).
+    ...agentHasAvatar ? {} : {
+      ...botChat.avatarKey ? { avatarKey: botChat.avatarKey } : {},
+      ...botChat.avatarBg ? { avatarBg: botChat.avatarBg } : {},
+      ...botChat.avatarEmoji ? { avatarEmoji: botChat.avatarEmoji } : {}
+    }
+  };
+}
+function withBrandAvatarFallback(item) {
+  if (item.avatarKey || item.avatarEmoji) return item;
+  const brand = agentBrandIconFor(item.agent);
+  if (!brand || brand.kind !== "png") return item;
+  return {
+    ...item,
+    avatarKey: brand.avatarKey,
+    ...brand.lightBackdrop ? { avatarBg: BRAND_LIGHT_BACKDROP_BG } : {}
   };
 }
 function dedupeBotItems(agentItems, botItems) {
@@ -5876,23 +5932,13 @@ var AgentIslandRuntime = class {
         }
       }
     }
-    if (!item.avatarKey && !item.avatarEmoji) {
-      const brand = agentBrandIconFor(item.agent);
-      if (brand && brand.kind === "png") {
-        item = {
-          ...item,
-          avatarKey: brand.avatarKey,
-          ...brand.lightBackdrop ? { avatarBg: BRAND_LIGHT_BACKDROP_BG } : {}
-        };
-      }
-    }
-    return item;
+    return withBrandAvatarFallback(item);
   }
   /** Builds the state view shown in the panel. */
   getState() {
     const avatarSnapshot = this.currentAvatarSnapshot();
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
-    const botItems = this.botTracker.getEntries();
+    const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback);
     const items = sortItems(dedupeBotItems(agentItems, botItems));
     const counts = countItems(items);
     const referencedAvatarKeys = new Set(

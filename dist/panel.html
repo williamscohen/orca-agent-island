@@ -1760,6 +1760,7 @@ select {
     if (!token) return null;
     const direct = AGENT_BRAND_ALIASES[token];
     if (direct) return direct;
+    if (token.length > 64 || !/\d$/.test(token)) return null;
     const versioned = /^([a-z][a-z0-9]*?)(\d+)$/.exec(token);
     if (versioned) {
       const base = AGENT_BRAND_ALIASES[versioned[1]];

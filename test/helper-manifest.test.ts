@@ -68,17 +68,45 @@ describe('helper release manifest', () => {
     }
   })
 
-  it('keeps v0.1.0 history and ships v0.1.1 as empty placeholders (not ready by default)', () => {
+  it('ships v0.1.1 digests matching the Release run 51750096278 SHA256SUMS.txt', () => {
+    const sums = [
+      'a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0  orca-agent-island-helper-win32-x64.exe',
+      'e900211c82c86bcf47e238106101bdd09710fa9195ccb46041d634f2e7e84f5a  orca-agent-island-helper-darwin-arm64',
+      '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be  orca-agent-island-helper-darwin-x64'
+    ].join('\n')
+    const parsed = parseSha256Sums(sums)
+    expect(HELPER_VERSION).toBe('0.1.1')
     expect(HELPER_SHA256['0.1.1']).toEqual({
-      'win32-x64': '',
-      'darwin-arm64': '',
-      'darwin-x64': ''
+      'win32-x64': parsed['orca-agent-island-helper-win32-x64.exe'],
+      'darwin-arm64': parsed['orca-agent-island-helper-darwin-arm64'],
+      'darwin-x64': parsed['orca-agent-island-helper-darwin-x64']
     })
     for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
-      expect(digestFor('0.1.1', platform)).toBeNull()
-      expect(isDigestReady('0.1.1', platform)).toBe(false)
-      expect(isDigestReady('0.1.0', platform)).toBe(true)
+      const expected = parsed[helperAssetName(platform)]
+      expect(expected).toMatch(/^[0-9a-f]{64}$/)
+      expect(HELPER_SHA256['0.1.1']?.[platform]).toBe(expected)
+      expect(digestFor('0.1.1', platform)).toBe(expected)
+      expect(isDigestReady('0.1.1', platform)).toBe(true)
     }
+    // Historical v0.1.0 entries stay readable and ready alongside 0.1.1.
+    const expectedOld = [
+      'e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019',
+      'be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb',
+      '114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6'
+    ]
+    const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    expect(HELPER_SHA256['0.1.0']).toEqual({
+      'win32-x64': expectedOld[0],
+      'darwin-arm64': expectedOld[1],
+      'darwin-x64': expectedOld[2]
+    })
+    platforms.forEach((platform, index) => {
+      expect(digestFor('0.1.0', platform)).toBe(expectedOld[index])
+      expect(isDigestReady('0.1.0', platform)).toBe(true)
+    })
+    expect(helperDownloadUrl(HELPER_VERSION, 'win32-x64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-win32-x64.exe'
+    )
     expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-darwin-arm64'
     )
@@ -87,20 +115,30 @@ describe('helper release manifest', () => {
     )
   })
 
-  it('refuses empty or malformed placeholder digests from an injected manifest', () => {
-    const placeholder = {
-      '0.1.0': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' }
-    }
-    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
-      expect(digestFor('0.1.0', platform, placeholder)).toBeNull()
-      expect(isDigestReady('0.1.0', platform, placeholder)).toBe(false)
-    }
-    const malformed = {
-      '0.1.0': { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) }
-    }
-    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
-      expect(digestFor('0.1.0', platform, malformed)).toBeNull()
-      expect(isDigestReady('0.1.0', platform, malformed)).toBe(false)
+  it('refuses empty or malformed digests (including 0.1.1) from an injected manifest', () => {
+    const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    for (const version of ['0.1.0', '0.1.1'] as const) {
+      const placeholder = {
+        [version]: { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' }
+      }
+      for (const platform of platforms) {
+        expect(digestFor(version, platform, placeholder)).toBeNull()
+        expect(isDigestReady(version, platform, placeholder)).toBe(false)
+      }
+      const malformed = {
+        [version]: { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) }
+      }
+      for (const platform of platforms) {
+        expect(digestFor(version, platform, malformed)).toBeNull()
+        expect(isDigestReady(version, platform, malformed)).toBe(false)
+      }
+      const nulled = {
+        [version]: { 'win32-x64': null, 'darwin-arm64': undefined, 'darwin-x64': '  ' }
+      }
+      for (const platform of platforms) {
+        expect(digestFor(version, platform, nulled as never)).toBeNull()
+        expect(isDigestReady(version, platform, nulled as never)).toBe(false)
+      }
     }
   })
 

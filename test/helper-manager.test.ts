@@ -264,21 +264,45 @@ describe('HelperManager download, verify and cache', () => {
     expect(changes).toContain('download-refused')
   })
 
-  it('refuses the default v0.1.1 placeholder manifest without fetching or spawning', async () => {
+  it('ships a ready default v0.1.1 manifest without touching the network on detect', async () => {
     const fetch = createFakeFetch(() => {
-      throw new Error('must not fetch')
+      throw new Error('detect must not fetch')
     })
     const spawn = createFakeSpawn()
-    const { manager, changes } = makeManager({ fetch: fetch.fetch, spawn: spawn.spawn })
-    const status = await manager.downloadAndEnable()
-    expect(status.phase).toBe('error')
-    expect(status.lastError?.code).toBe('manifest_placeholder')
-    expect(status.running).toBe(false)
-    expect(status.manifestReady).toBe(false)
-    expect(status.version).toBe('0.1.1')
+    const { manager } = makeManager({ fetch: fetch.fetch, spawn: spawn.spawn })
+    const status = await manager.detect()
+    expect(status).toMatchObject({
+      phase: 'idle',
+      version: '0.1.1',
+      manifestReady: true,
+      manifestDigest: 'a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0'
+    })
     expect(fetch.urls).toEqual([])
     expect(spawn.records).toEqual([])
-    expect(changes).toContain('download-refused')
+  })
+
+  it('refuses injected empty or malformed v0.1.1 manifests without fetching or spawning', async () => {
+    const manifests: ChecksumManifest[] = [
+      { '0.1.1': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } },
+      { '0.1.1': { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) } },
+      { '0.1.1': { 'win32-x64': `sha256:${GOOD_DIGEST}`, 'darwin-arm64': `${GOOD_DIGEST}00`, 'darwin-x64': 'a'.repeat(65) } }
+    ]
+    for (const manifest of manifests) {
+      const fetch = createFakeFetch(() => {
+        throw new Error('must not fetch')
+      })
+      const spawn = createFakeSpawn()
+      const { manager, changes } = makeManager({ manifest, fetch: fetch.fetch, spawn: spawn.spawn })
+      const status = await manager.downloadAndEnable()
+      expect(status.phase).toBe('error')
+      expect(status.lastError?.code).toBe('manifest_placeholder')
+      expect(status.running).toBe(false)
+      expect(status.manifestReady).toBe(false)
+      expect(status.version).toBe('0.1.1')
+      expect(fetch.urls).toEqual([])
+      expect(spawn.records).toEqual([])
+      expect(changes).toContain('download-refused')
+    }
   })
 
   it('downloads, verifies SHA-256 from disk, moves atomically to the cache and starts the helper', async () => {

@@ -20,6 +20,7 @@ import {
   renderView,
   type PanelNotice
 } from '../src/panel/render'
+import { reconcileChildOrder } from '../src/panel/reconcile'
 import type { HelperStatusView, IslandItemView, IslandStateView } from '../src/types'
 import {
   allElements,
@@ -833,9 +834,25 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(panelMain).toContain('syncItemsSlot(container, current, update.html)')
     expect(panelMain).toContain('planKeyedItemRows(keyedItemSnapshots, state)')
     expect(panelMain).toContain('preserveAvatar')
-    expect(panelMain).toContain('oldAvatar.outerHTML === newAvatar.outerHTML')
+    expect(panelMain).toContain('if (rowPlan.preserveAvatar && oldAvatar && newAvatar)')
+    expect(panelMain).not.toContain('oldAvatar.outerHTML === newAvatar.outerHTML')
     expect(panelMain).toContain('rowEl.replaceChildren')
-    expect(panelMain).toContain('groupEl.insertBefore(rowEl, anchor)')
+    expect(panelMain).toContain("import { reconcileChildOrder } from './reconcile'")
+    const syncStart = panelMain.indexOf('function syncItemsSlot(')
+    const syncEnd = panelMain.indexOf('\nfunction render()', syncStart)
+    expect(syncStart).toBeGreaterThan(-1)
+    expect(syncEnd).toBeGreaterThan(syncStart)
+    const syncBody = panelMain.slice(syncStart, syncEnd)
+    expect(syncBody.match(/reconcileChildOrder\(/g) ?? []).toHaveLength(2)
+    expect(syncBody).toMatch(
+      /reconcileChildOrder\(\s*card,\s*card\.querySelector<HTMLElement>\('\.card-header'\),\s*desiredGroups\s*\)/
+    )
+    expect(syncBody).toMatch(
+      /reconcileChildOrder\(\s*groupEl,\s*groupEl\.querySelector<HTMLElement>\('\.group-head'\),\s*desiredRows\s*\)/
+    )
+    expect(syncBody).not.toContain('anchor')
+    expect(syncBody).not.toMatch(/groupEl\.insertBefore\(rowEl,\s*anchor\)/)
+    expect(syncBody).not.toMatch(/card\.insertBefore\(groupEl,\s*anchor\)/)
     expect(panelMain).toContain('if (document.activeElement !== el) el.focus({ preventScroll: true })')
     expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-elapsed-id]')")
     expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-relative-ts]')")
@@ -1046,5 +1063,152 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     })
     expect(textOf(byId(doc, 'setting-islandScale-value')!)).toBe('114%')
     expect(byClass(doc, 'setting-hint').map(textOf).join('\n')).toContain('60%–130%')
+  })
+})
+
+class FakeNode {
+  parentNode: FakeNode | null = null
+  children: FakeNode[] = []
+  insertCalls = 0
+
+  constructor(readonly name: string) {}
+
+  get firstChild(): FakeNode | null {
+    return this.children[0] ?? null
+  }
+
+  get nextSibling(): FakeNode | null {
+    const parent = this.parentNode
+    if (!parent) return null
+    const index = parent.children.indexOf(this)
+    return index >= 0 && index + 1 < parent.children.length ? parent.children[index + 1] : null
+  }
+
+  insertBefore(node: FakeNode, child: FakeNode | null): FakeNode {
+    this.insertCalls += 1
+    if (node === child) return node
+    if (node.parentNode) {
+      const oldIndex = node.parentNode.children.indexOf(node)
+      if (oldIndex >= 0) node.parentNode.children.splice(oldIndex, 1)
+    }
+    node.parentNode = this
+    let index = child ? this.children.indexOf(child) : this.children.length
+    if (index < 0) index = this.children.length
+    this.children.splice(index, 0, node)
+    return node
+  }
+}
+
+function fakeParent(childNames: string[]): {
+  parent: FakeNode
+  node: (name: string) => FakeNode
+  names: () => string[]
+} {
+  const parent = new FakeNode('parent')
+  const nodes = new Map<string, FakeNode>()
+  for (const name of childNames) {
+    const child = new FakeNode(name)
+    child.parentNode = parent
+    parent.children.push(child)
+    nodes.set(name, child)
+  }
+  return {
+    parent,
+    node: (name: string) => {
+      let found = nodes.get(name)
+      if (!found) {
+        found = new FakeNode(name)
+        nodes.set(name, found)
+      }
+      return found
+    },
+    names: () => parent.children.map((child) => child.name)
+  }
+}
+
+function expectLinked(parent: FakeNode, expectedNames: string[]): void {
+  expect(parent.children.map((child) => child.name)).toEqual(expectedNames)
+  let cursor = parent.firstChild
+  for (const name of expectedNames) {
+    expect(cursor?.name).toBe(name)
+    expect(cursor?.parentNode).toBe(parent)
+    cursor = cursor?.nextSibling ?? null
+  }
+  expect(cursor).toBeNull()
+}
+
+describe('panel keyed child-order reconciliation', () => {
+  it('keeps an unchanged order with zero insertBefore calls', () => {
+    const { parent, node, names } = fakeParent(['A', 'B'])
+    const moves = reconcileChildOrder(parent, null, [node('A'), node('B')])
+    expect(moves).toBe(0)
+    expect(parent.insertCalls).toBe(0)
+    expect(names()).toEqual(['A', 'B'])
+    expectLinked(parent, ['A', 'B'])
+  })
+
+  it('appends trailing nodes strictly in order', () => {
+    const { parent, node, names } = fakeParent(['A'])
+    const moves = reconcileChildOrder(parent, null, [node('A'), node('B'), node('C')])
+    expect(moves).toBe(2)
+    expect(parent.insertCalls).toBe(2)
+    expect(names()).toEqual(['A', 'B', 'C'])
+    expectLinked(parent, ['A', 'B', 'C'])
+  })
+
+  it('prepends a head node without reversing the existing tail', () => {
+    const { parent, node, names } = fakeParent(['A', 'B'])
+    const moves = reconcileChildOrder(parent, null, [node('C'), node('A'), node('B')])
+    expect(moves).toBe(1)
+    expect(parent.insertCalls).toBe(1)
+    expect(names()).toEqual(['C', 'A', 'B'])
+    expectLinked(parent, ['C', 'A', 'B'])
+  })
+
+  it('fully reverses nodes with the minimum moves', () => {
+    const { parent, node, names } = fakeParent(['A', 'B', 'C'])
+    const moves = reconcileChildOrder(parent, null, [node('C'), node('B'), node('A')])
+    expect(moves).toBe(2)
+    expect(parent.insertCalls).toBe(2)
+    expect(names()).toEqual(['C', 'B', 'A'])
+    expectLinked(parent, ['C', 'B', 'A'])
+  })
+
+  it('reorders groups from working to attention/working/finished', () => {
+    const { parent, node, names } = fakeParent(['working'])
+    const moves = reconcileChildOrder(parent, null, [
+      node('attention'),
+      node('working'),
+      node('finished')
+    ])
+    expect(moves).toBe(2)
+    expect(parent.insertCalls).toBe(2)
+    expect(names()).toEqual(['attention', 'working', 'finished'])
+    expectLinked(parent, ['attention', 'working', 'finished'])
+  })
+
+  it('keeps trailing whitespace after reordered rows when using an afterNode', () => {
+    const { parent, node, names } = fakeParent(['header', 'A', 'ws'])
+    const moves = reconcileChildOrder(parent, node('header'), [node('A'), node('B')])
+    expect(moves).toBe(1)
+    expect(parent.insertCalls).toBe(1)
+    expect(names()).toEqual(['header', 'A', 'B', 'ws'])
+    expectLinked(parent, ['header', 'A', 'B', 'ws'])
+  })
+
+  it('falls back to firstChild when afterNode is not a child of parent', () => {
+    const detached = fakeParent(['A', 'B'])
+    const orphan = new FakeNode('orphan')
+    expect(reconcileChildOrder(detached.parent, orphan, [detached.node('A'), detached.node('B')])).toBe(0)
+    expect(detached.parent.insertCalls).toBe(0)
+    expectLinked(detached.parent, ['A', 'B'])
+
+    const foreignParent = fakeParent(['X'])
+    const foreign = foreignParent.node('X')
+    const moves = reconcileChildOrder(detached.parent, foreign, [detached.node('B'), detached.node('A')])
+    expect(moves).toBe(1)
+    expect(detached.parent.insertCalls).toBe(1)
+    expectLinked(detached.parent, ['B', 'A'])
+    expectLinked(foreignParent.parent, ['X'])
   })
 })

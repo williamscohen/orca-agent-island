@@ -2051,6 +2051,21 @@ select {
   </div></div>`;
   }
 
+  // src/panel/reconcile.ts
+  function reconcileChildOrder(parent, afterNode, desired) {
+    let cursor = afterNode && afterNode.parentNode === parent ? afterNode.nextSibling : parent.firstChild;
+    let moves = 0;
+    for (const node of desired) {
+      if (cursor !== null && node === cursor) {
+        cursor = cursor.nextSibling;
+      } else {
+        parent.insertBefore(node, cursor);
+        moves += 1;
+      }
+    }
+    return moves;
+  }
+
   // src/panel/main.ts
   var frame = globalThis.orca;
   var root = document.getElementById("app");
@@ -2242,9 +2257,7 @@ select {
     const actualGroups = Array.from(card.querySelectorAll(".group[data-group]"));
     const desiredGroups = nonEmptyGroups.map((group) => groupEls.get(group.key)).filter((el) => Boolean(el));
     if (actualGroups.length !== desiredGroups.length || actualGroups.some((el, index) => el !== desiredGroups[index])) {
-      const header = card.querySelector(".card-header");
-      const anchor = header ? header.nextSibling : card.firstChild;
-      for (const groupEl of desiredGroups) card.insertBefore(groupEl, anchor);
+      reconcileChildOrder(card, card.querySelector(".card-header"), desiredGroups);
     }
     const plan = planKeyedItemRows(keyedItemSnapshots, state);
     const planById = new Map(plan.rows.map((row) => [row.id, row]));
@@ -2272,7 +2285,7 @@ select {
           if (newRow) {
             const oldAvatar = rowEl.querySelector(".item-avatar");
             const newAvatar = newRow.querySelector(".item-avatar");
-            if (rowPlan.preserveAvatar && oldAvatar && newAvatar && oldAvatar.outerHTML === newAvatar.outerHTML) {
+            if (rowPlan.preserveAvatar && oldAvatar && newAvatar) {
               newAvatar.replaceWith(oldAvatar);
             }
             for (const attr of Array.from(rowEl.attributes)) {
@@ -2290,9 +2303,7 @@ select {
       }
       const actualRows = Array.from(groupEl.querySelectorAll(".item"));
       if (actualRows.length !== desiredRows.length || actualRows.some((el, index) => el !== desiredRows[index])) {
-        const head = groupEl.querySelector(".group-head");
-        const anchor = head ? head.nextSibling : groupEl.firstChild;
-        for (const rowEl of desiredRows) groupEl.insertBefore(rowEl, anchor);
+        reconcileChildOrder(groupEl, groupEl.querySelector(".group-head"), desiredRows);
       }
     }
     keyedItemSnapshots = keyedItemRowSnapshots(state);

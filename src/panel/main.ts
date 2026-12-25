@@ -37,6 +37,7 @@ import {
   type PanelItemGroupKey,
   type PanelSlotId
 } from './render'
+import { reconcileChildOrder } from './reconcile'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -291,9 +292,7 @@ function syncItemsSlot(
     actualGroups.length !== desiredGroups.length ||
     actualGroups.some((el, index) => el !== desiredGroups[index])
   ) {
-    const header = card.querySelector<HTMLElement>('.card-header')
-    const anchor = header ? header.nextSibling : card.firstChild
-    for (const groupEl of desiredGroups) card.insertBefore(groupEl, anchor)
+    reconcileChildOrder(card, card.querySelector<HTMLElement>('.card-header'), desiredGroups)
   }
 
   const plan = planKeyedItemRows(keyedItemSnapshots, state)
@@ -325,12 +324,7 @@ function syncItemsSlot(
           // key/URI unchanged; only the text/state parts of the row update.
           const oldAvatar = rowEl.querySelector<HTMLElement>('.item-avatar')
           const newAvatar = newRow.querySelector<HTMLElement>('.item-avatar')
-          if (
-            rowPlan.preserveAvatar &&
-            oldAvatar &&
-            newAvatar &&
-            oldAvatar.outerHTML === newAvatar.outerHTML
-          ) {
+          if (rowPlan.preserveAvatar && oldAvatar && newAvatar) {
             newAvatar.replaceWith(oldAvatar)
           }
           for (const attr of Array.from(rowEl.attributes)) {
@@ -351,9 +345,7 @@ function syncItemsSlot(
       actualRows.length !== desiredRows.length ||
       actualRows.some((el, index) => el !== desiredRows[index])
     ) {
-      const head = groupEl.querySelector<HTMLElement>('.group-head')
-      const anchor = head ? head.nextSibling : groupEl.firstChild
-      for (const rowEl of desiredRows) groupEl.insertBefore(rowEl, anchor)
+      reconcileChildOrder(groupEl, groupEl.querySelector<HTMLElement>('.group-head'), desiredRows)
     }
   }
   keyedItemSnapshots = keyedItemRowSnapshots(state)

@@ -222,6 +222,10 @@ async function boot(
   return runtime
 }
 
+function placeholderManifest(): RuntimeOverrides['manifest'] {
+  return { '0.1.0': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
+}
+
 async function requestState(mock: MockOrca): Promise<IslandStateView> {
   return (await mock.request('island.getState')) as IslandStateView
 }
@@ -374,7 +378,10 @@ describe('activation — snapshot and degraded mode', () => {
     const mock = createMockOrca({ settings: { helperBinaryPath: '' } })
     addSnapshotHost(mock)
     const spawn = createFakeSpawn()
-    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const runtime = await boot(mock, createFakeCli(), {
+      spawn: spawn.spawn,
+      manifest: placeholderManifest()
+    })
     expect(runtime.getState().helper.phase).toBe('idle')
     expect(runtime.getState().helper.manifestReady).toBe(false)
     expect(runtime.getState().degraded).toBe(true)
@@ -741,10 +748,14 @@ describe('panel requests', () => {
     const fetch = createFakeFetch(() => {
       throw new Error('must not fetch')
     })
-    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn, fetch: fetch.fetch })
+    const runtime = await boot(mock, createFakeCli(), {
+      spawn: spawn.spawn,
+      fetch: fetch.fetch,
+      manifest: placeholderManifest()
+    })
     const result = (await mock.request('island.helper.download')) as IslandActionResult
     expect(result.ok).toBe(false)
-    expect(result.error).toContain('尚无 Release 校验清单')
+    expect(result.error).toContain('校验清单不可用')
     expect(result.state.helper.phase).toBe('error')
     expect(result.state.helper.lastError?.code).toBe('manifest_placeholder')
     expect(result.state.degraded).toBe(true)

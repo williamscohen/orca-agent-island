@@ -57,6 +57,10 @@ function readyManifest(digest = GOOD_DIGEST, platform: 'win32-x64' | 'darwin-arm
   return { [HELPER_VERSION]: { [platform]: digest } }
 }
 
+function placeholderManifest(): ChecksumManifest {
+  return { [HELPER_VERSION]: { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
+}
+
 function makeManager(options: Partial<HelperManagerOptions> = {}): {
   manager: HelperManager
   changes: string[]
@@ -113,7 +117,7 @@ describe('HelperManager detect', () => {
   })
 
   it('starts idle with a placeholder manifest and no cache', async () => {
-    const { manager } = makeManager()
+    const { manager } = makeManager({ manifest: placeholderManifest() })
     const status = await manager.detect()
     expect(status).toMatchObject({
       phase: 'idle',
@@ -160,7 +164,7 @@ describe('HelperManager detect', () => {
 
   it('refuses to trust a cache file while the manifest is a placeholder', async () => {
     const dest = await preloadCache()
-    const { manager } = makeManager() // default placeholder manifest
+    const { manager } = makeManager({ manifest: placeholderManifest() })
     const status = await manager.detect()
     expect(status.phase).toBe('error')
     expect(status.lastError?.code).toBe('manifest_placeholder')
@@ -182,6 +186,7 @@ describe('HelperManager detect', () => {
     const custom = await createCustomBinary()
     let fetchCalled = false
     const { manager } = makeManager({
+      manifest: placeholderManifest(),
       customBinaryPath: custom,
       fetch: async () => {
         fetchCalled = true
@@ -244,7 +249,11 @@ describe('HelperManager download, verify and cache', () => {
       throw new Error('network must not be touched while the manifest is a placeholder')
     })
     const spawn = createFakeSpawn()
-    const { manager, changes } = makeManager({ fetch: fetch.fetch, spawn: spawn.spawn })
+    const { manager, changes } = makeManager({
+      manifest: placeholderManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
     const status = await manager.downloadAndEnable()
     expect(status.phase).toBe('error')
     expect(status.lastError?.code).toBe('manifest_placeholder')

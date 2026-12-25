@@ -124,32 +124,34 @@ export interface WorkspaceChangedPayload {
   } | null
 }
 
-const INFER_AGENT_ALIASES: Record<string, string> = {
-  claude: 'claude',
-  claudecode: 'claude',
-  openclaude: 'claude',
-  codex: 'codex',
-  openai: 'codex',
-  deepseek: 'deepseek',
-  dsh: 'deepseek',
-  reasonix: 'deepseek',
-  antigravity: 'antigravity',
-  agy: 'antigravity',
-  gemini: 'gemini',
-  cursor: 'cursor',
-  cursoragent: 'cursor',
-  opencode: 'opencode',
-  opencode2: 'opencode',
-  hermes: 'hermes',
-  copilot: 'copilot',
-  kimi: 'kimi',
-  qwen: 'qwen',
-  aider: 'aider',
-  cline: 'cline',
-  kiro: 'kiro',
-  droid: 'droid',
-  devin: 'devin'
-}
+const INFER_AGENT_ALIASES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, {
+    claude: 'claude',
+    claudecode: 'claude',
+    openclaude: 'claude',
+    codex: 'codex',
+    openai: 'codex',
+    deepseek: 'deepseek',
+    dsh: 'deepseek',
+    reasonix: 'deepseek',
+    antigravity: 'antigravity',
+    agy: 'antigravity',
+    gemini: 'gemini',
+    cursor: 'cursor',
+    cursoragent: 'cursor',
+    opencode: 'opencode',
+    opencode2: 'opencode',
+    hermes: 'hermes',
+    copilot: 'copilot',
+    kimi: 'kimi',
+    qwen: 'qwen',
+    aider: 'aider',
+    cline: 'cline',
+    kiro: 'kiro',
+    droid: 'droid',
+    devin: 'devin'
+  })
+)
 
 /** Conservative word-boundary inference for Coding Agent names from terminal
  *  titles, pane keys and ids. Path-like strings and soft substrings are

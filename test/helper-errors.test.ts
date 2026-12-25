@@ -140,11 +140,11 @@ describe('classifyLaunchFailure', () => {
 
     const info = toErrorInfo(customPathMissing('C:\\nope.exe'), 1234)
     expect(info).toMatchObject({ code: 'custom_path_missing', at: 1234, unsignedGuidance: false })
-    const made = makeErrorInfo('manifest_placeholder', '尚无 Release 校验清单', 'msg', {
+    const made = makeErrorInfo('manifest_placeholder', '校验清单不可用', 'msg', {
       at: 99,
       detail: 'x',
       steps: ['a', 'b']
     })
-    expect(made).toMatchObject({ code: 'manifest_placeholder', title: '尚无 Release 校验清单', at: 99, steps: ['a', 'b'] })
+    expect(made).toMatchObject({ code: 'manifest_placeholder', title: '校验清单不可用', at: 99, steps: ['a', 'b'] })
   })
 })

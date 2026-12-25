@@ -120,6 +120,7 @@ const AGENT_BRAND_ICONS: Record<string, AgentBrandIcon> = {
 }
 
 function resolveAgentBrandKey(agent: string): string | null {
+  if (typeof agent !== 'string') return null
   const normalized = agent.toLowerCase().replace(/[^a-z0-9]/g, '')
   if (!normalized) return null
   if (normalized === 'dsh' || normalized === 'reasonix' || normalized.includes('deepseek')) {
@@ -690,10 +691,10 @@ export function renderHelper(
   else if (pending.has('helper-download')) downloadLabel = '处理中…'
   const manifestText = h.manifestDigest
     ? escapeHtml(h.manifestDigest)
-    : '占位 — 待 Release 回填（TODO(release)）'
+    : '不可用 — 内置 SHA-256 清单为空或不合法'
   const placeholderHint =
     !h.manifestReady && !hasCustomPath
-      ? `<div class="hint-box"><strong>尚无 Release 校验清单：</strong>当前版本内置的 SHA-256 清单为占位。点击“下载并启用桌面悬浮岛”会明确提示并拒绝下载，绝不会下载或执行未经校验的文件。等待首个 Release 回填校验值，或在下方填写本地自编译的 Helper 路径进行调试。</div>`
+      ? `<div class="hint-box"><strong>内置 SHA-256 校验清单不可用：</strong>当前版本内置的 SHA-256 校验清单为空或不合法。点击“下载并启用悬浮岛”会明确提示并拒绝下载，绝不会下载或执行未经校验的文件。请检查发布清单，或在下方填写本地自编译的 Helper 路径进行调试。</div>`
       : ''
   const downloadDisabled = downloadPending || pathPending || !h.supported
   const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported

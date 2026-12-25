@@ -385,6 +385,14 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     expect(inferAgentKind(null, undefined, '')).toBeUndefined()
   })
 
+  it('never resolves Object.prototype names as agent aliases', () => {
+    expect(inferAgentKind('constructor.ts')).toBeUndefined()
+    expect(inferAgentKind('toString')).toBeUndefined()
+    expect(inferAgentKind('__proto__')).toBeUndefined()
+    expect(inferAgentKind('hasOwnProperty')).toBeUndefined()
+    expect(inferAgentKind('valueOf')).toBeUndefined()
+  })
+
   it('reloadSnapshot falls back to session.agent and then safe inference', async () => {
     const host = new MockHost()
     const logs: string[] = []

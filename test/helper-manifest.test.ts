@@ -47,12 +47,41 @@ describe('helper release manifest', () => {
     )
   })
 
-  it('ships placeholder digests for 0.1.0 and refuses them', () => {
-    // TODO(release): these placeholders are replaced in the release commit.
-    expect(HELPER_SHA256['0.1.0']).toEqual({ 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' })
+  it('ships v0.1.0 digests matching the release SHA256SUMS.txt', () => {
+    const sums = [
+      'e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019  orca-agent-island-helper-win32-x64.exe',
+      'be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb  orca-agent-island-helper-darwin-arm64',
+      '114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6  orca-agent-island-helper-darwin-x64'
+    ].join('\n')
+    const parsed = parseSha256Sums(sums)
+    expect(HELPER_SHA256['0.1.0']).toEqual({
+      'win32-x64': parsed['orca-agent-island-helper-win32-x64.exe'],
+      'darwin-arm64': parsed['orca-agent-island-helper-darwin-arm64'],
+      'darwin-x64': parsed['orca-agent-island-helper-darwin-x64']
+    })
     for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
-      expect(digestFor('0.1.0', platform)).toBeNull()
-      expect(isDigestReady('0.1.0', platform)).toBe(false)
+      const expected = parsed[helperAssetName(platform)]
+      expect(expected).toMatch(/^[0-9a-f]{64}$/)
+      expect(HELPER_SHA256['0.1.0']?.[platform]).toBe(expected)
+      expect(digestFor('0.1.0', platform)).toBe(expected)
+      expect(isDigestReady('0.1.0', platform)).toBe(true)
+    }
+  })
+
+  it('refuses empty or malformed placeholder digests from an injected manifest', () => {
+    const placeholder = {
+      '0.1.0': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' }
+    }
+    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
+      expect(digestFor('0.1.0', platform, placeholder)).toBeNull()
+      expect(isDigestReady('0.1.0', platform, placeholder)).toBe(false)
+    }
+    const malformed = {
+      '0.1.0': { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) }
+    }
+    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
+      expect(digestFor('0.1.0', platform, malformed)).toBeNull()
+      expect(isDigestReady('0.1.0', platform, malformed)).toBe(false)
     }
   })
 

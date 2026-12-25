@@ -677,32 +677,34 @@ function validateBoundedSnapshot(snapshot, jsonBudget) {
 }
 
 // src/agent-tracker.ts
-var INFER_AGENT_ALIASES = {
-  claude: "claude",
-  claudecode: "claude",
-  openclaude: "claude",
-  codex: "codex",
-  openai: "codex",
-  deepseek: "deepseek",
-  dsh: "deepseek",
-  reasonix: "deepseek",
-  antigravity: "antigravity",
-  agy: "antigravity",
-  gemini: "gemini",
-  cursor: "cursor",
-  cursoragent: "cursor",
-  opencode: "opencode",
-  opencode2: "opencode",
-  hermes: "hermes",
-  copilot: "copilot",
-  kimi: "kimi",
-  qwen: "qwen",
-  aider: "aider",
-  cline: "cline",
-  kiro: "kiro",
-  droid: "droid",
-  devin: "devin"
-};
+var INFER_AGENT_ALIASES = Object.freeze(
+  Object.assign(/* @__PURE__ */ Object.create(null), {
+    claude: "claude",
+    claudecode: "claude",
+    openclaude: "claude",
+    codex: "codex",
+    openai: "codex",
+    deepseek: "deepseek",
+    dsh: "deepseek",
+    reasonix: "deepseek",
+    antigravity: "antigravity",
+    agy: "antigravity",
+    gemini: "gemini",
+    cursor: "cursor",
+    cursoragent: "cursor",
+    opencode: "opencode",
+    opencode2: "opencode",
+    hermes: "hermes",
+    copilot: "copilot",
+    kimi: "kimi",
+    qwen: "qwen",
+    aider: "aider",
+    cline: "cline",
+    kiro: "kiro",
+    droid: "droid",
+    devin: "devin"
+  })
+);
 function inferAgentKind(...values) {
   for (const raw of values) {
     if (typeof raw !== "string") continue;
@@ -2671,9 +2673,9 @@ var HELPER_ASSET_NAMES = {
 var SHA256_PATTERN = /^[0-9a-f]{64}$/;
 var HELPER_SHA256 = {
   "0.1.0": {
-    "win32-x64": "",
-    "darwin-arm64": "",
-    "darwin-x64": ""
+    "win32-x64": "e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019",
+    "darwin-arm64": "be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb",
+    "darwin-x64": "114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6"
   }
 };
 function helperAssetName(platform) {
@@ -3176,12 +3178,12 @@ var HelperManager = class {
         return "已停止";
       case "error": {
         if (!this.supported) return "当前平台不支持";
-        if (this.lastError?.code === "manifest_placeholder") return "尚无 Release 校验清单";
+        if (this.lastError?.code === "manifest_placeholder") return "校验清单不可用";
         return this.lastError?.title ?? "错误";
       }
       case "idle":
       default:
-        if (!this.manifestReady && !this.customPath) return "未下载 · 等待首个 Release 校验清单";
+        if (!this.manifestReady && !this.customPath) return "未下载 · 校验清单不可用";
         return this.source === "none" ? "未下载" : "未运行";
     }
   }
@@ -3268,8 +3270,8 @@ var HelperManager = class {
       this.setError(
         makeErrorInfo(
           "manifest_placeholder",
-          "尚无 Release 校验清单",
-          "缓存的 Helper 无法通过内置 SHA-256 清单校验（当前版本为占位），不会执行。请等待首个 Release 回填校验值，或设置自定义 helperBinaryPath。",
+          "内置 SHA-256 校验清单不可用",
+          "缓存的 Helper 无法通过内置 SHA-256 清单校验（摘要为空或不合法），不会执行。请检查版本发布清单，或设置自定义 helperBinaryPath。",
           { at: this.now() }
         )
       );
@@ -3348,7 +3350,7 @@ var HelperManager = class {
   // -------------------------------------------------------------------------
   /**
    * User-triggered "下载并启用桌面悬浮岛": refuse while the digest manifest is a
-   * placeholder, otherwise download to a temp file, verify SHA-256 against the
+   * missing/invalid digest, otherwise download to a temp file, verify SHA-256 against the
    * embedded manifest, atomically move into the cache, chmod 0755 on macOS, and
    * start the helper. Never throws; failures land in `status.lastError`.
    */
@@ -3377,8 +3379,8 @@ var HelperManager = class {
       this.setError(
         makeErrorInfo(
           "manifest_placeholder",
-          "尚无 Release 校验清单",
-          "当前版本尚未发布 Helper 的 SHA-256 校验清单（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或等待首个 Release 回填校验值。",
+          "内置 SHA-256 校验清单不可用",
+          "当前版本内置的 SHA-256 校验清单为空或不合法（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或检查版本发布清单。",
           { at: this.now() }
         )
       );

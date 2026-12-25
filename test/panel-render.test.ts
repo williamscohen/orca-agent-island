@@ -988,6 +988,13 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(reorderState.items[0].id).toBe('item-a')
   })
 
+  it('rejects non-string agent values in brand lookup without throwing', () => {
+    expect(renderAgentBrandSvg(undefined as unknown as string, '')).toBeNull()
+    expect(renderAgentBrandSvg(null as unknown as string, '')).toBeNull()
+    expect(renderAgentBrandSvg(42 as unknown as string, '')).toBeNull()
+    expect(renderAgentBrandSvg({} as unknown as string, '')).toBeNull()
+  })
+
   it('renders concise static inline SVG brand avatars with no xmlns, links or scripts', () => {
     for (const agent of AGENT_BRAND_AGENTS) {
       const svg = renderAgentBrandSvg(agent, '')

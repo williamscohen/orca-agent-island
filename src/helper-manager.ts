@@ -450,12 +450,12 @@ export class HelperManager {
         return '已停止'
       case 'error': {
         if (!this.supported) return '当前平台不支持'
-        if (this.lastError?.code === 'manifest_placeholder') return '尚无 Release 校验清单'
+        if (this.lastError?.code === 'manifest_placeholder') return '校验清单不可用'
         return this.lastError?.title ?? '错误'
       }
       case 'idle':
       default:
-        if (!this.manifestReady && !this.customPath) return '未下载 · 等待首个 Release 校验清单'
+        if (!this.manifestReady && !this.customPath) return '未下载 · 校验清单不可用'
         return this.source === 'none' ? '未下载' : '未运行'
     }
   }
@@ -553,8 +553,8 @@ export class HelperManager {
       this.setError(
         makeErrorInfo(
           'manifest_placeholder',
-          '尚无 Release 校验清单',
-          '缓存的 Helper 无法通过内置 SHA-256 清单校验（当前版本为占位），不会执行。请等待首个 Release 回填校验值，或设置自定义 helperBinaryPath。',
+          '内置 SHA-256 校验清单不可用',
+          '缓存的 Helper 无法通过内置 SHA-256 清单校验（摘要为空或不合法），不会执行。请检查版本发布清单，或设置自定义 helperBinaryPath。',
           { at: this.now() }
         )
       )
@@ -640,7 +640,7 @@ export class HelperManager {
 
   /**
    * User-triggered "下载并启用桌面悬浮岛": refuse while the digest manifest is a
-   * placeholder, otherwise download to a temp file, verify SHA-256 against the
+   * missing/invalid digest, otherwise download to a temp file, verify SHA-256 against the
    * embedded manifest, atomically move into the cache, chmod 0755 on macOS, and
    * start the helper. Never throws; failures land in `status.lastError`.
    */
@@ -671,8 +671,8 @@ export class HelperManager {
       this.setError(
         makeErrorInfo(
           'manifest_placeholder',
-          '尚无 Release 校验清单',
-          '当前版本尚未发布 Helper 的 SHA-256 校验清单（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或等待首个 Release 回填校验值。',
+          '内置 SHA-256 校验清单不可用',
+          '当前版本内置的 SHA-256 校验清单为空或不合法（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或检查版本发布清单。',
           { at: this.now() }
         )
       )

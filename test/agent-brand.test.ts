@@ -289,4 +289,3 @@ describe('original Coding Agent brand icons', () => {
     expect(normalizeAgentId(undefined)).toBe('')
   })
 })
-

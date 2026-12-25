@@ -21,7 +21,7 @@ Agent Island is a floating-island plugin for **Orca** on **Windows** and **macOS
 - Graceful degraded mode without the Helper: status-bar counts, console panel, and system notifications keep working
 - MIT License
 
-> **Status: v0.1.0.** The TypeScript Worker, console panel, local `orca` CLI wrapper, jump logic, Helper download/verification/process management (`src/`), the Rust native Helper (`helper/`), CI, and the Release workflow (`.github/workflows/`) are implemented. Tag `v0.1.0` has been pushed, the Release workflow built and verified all three Helper assets plus `SHA256SUMS.txt`, and the three SHA-256 digests are backfilled in `src/helper-manifest.ts`. The GitHub Release is currently a **draft** awaiting manual Publish by the maintainer; once published, the `releases/download/v0.1.0/...` links become public and “Download & enable desktop island” downloads, verifies, caches, and starts the Helper. Helper binaries are **not** committed to this repository; they are built by the Release workflow from source.
+> **Status: v0.1.0.** The TypeScript Worker, console panel, local `orca` CLI wrapper, jump logic, Helper download/verification/process management (`src/`), the Rust native Helper (`helper/`), CI, and the Release workflow (`.github/workflows/`) are implemented. Tag `v0.1.0` has been pushed, the Release workflow built and verified all three Helper assets plus `SHA256SUMS.txt`, and the three SHA-256 digests are backfilled in `src/helper-manifest.ts`. Clicking “Download & enable desktop island” fetches the platform asset from the GitHub Release `v0.1.0`, verifies its SHA-256, caches, and starts the Helper. Helper binaries are **not** committed to this repository; they are built by the Release workflow from source.
 
 ## Screenshots
 
@@ -30,7 +30,7 @@ All screenshots below are rendered from the real `dist/panel.html` and the real 
 | Dark desktop · right dock | Light desktop · bottom dock |
 | --- | --- |
 | ![Dark desktop with right-side vertical capsule and hover card](docs/screenshots/island-dark.png) | ![Light desktop with bottom horizontal capsule and hover card](docs/screenshots/island-light.png) |
-| Right-side vertical capsule + hover details card, with Claude, Codex, DeepSeek, Antigravity brand icons, a cartoon Bot avatar, and needs-attention / working / done states. | Bottom-docked horizontal capsule + upward details card, showing the 16 px uncut soft shadow and complete horizontal layout. |
+| Right-side vertical capsule + hover details card, with Claude, Codex, DeepSeek, Antigravity brand icons, an emoji Bot avatar, and needs-attention / working / done states. | Bottom-docked horizontal capsule + upward details card, showing the 16 px uncut soft shadow and complete horizontal layout. |
 
 | Dark console | Light console |
 | --- | --- |
@@ -144,7 +144,7 @@ README.md                 English documentation (this file)
 README.zh-CN.md           Simplified Chinese documentation
 .github/workflows/
   ci.yml                  plugin checks + Helper Linux/Windows/macOS tests + three-platform Release builds
-  release.yml             on v* tag: build assets, generate SHA256SUMS.txt, create draft Release
+  release.yml             on v* tag: build assets, generate SHA256SUMS.txt, create a Release for manual publication
 ```
 
 ## Development and build
@@ -205,7 +205,7 @@ cargo check --target x86_64-unknown-linux-gnu
 
 - **Preview the island**: setting `AGENT_ISLAND_PREVIEW=1` starts the Helper in idle state so the island is visible even without an Orca window; normal startup stays hidden until Orca window state and `config` arrive.
 - **Protocol smoke test**: from the repo root run `node scripts/helper-smoke.mjs` (uses `helper/target/release/orca-agent-island-helper.exe` / the extensionless macOS binary by default). It starts the real Helper, asserts the first line is `ready`, sends `config/theme/snapshot` and malformed lines, validates JSON output and exit codes, and checks for residual processes. Pass a positional binary path to test another build, e.g. `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`.
-- **Connect to real Orca**: for local end-to-end testing, set `helperBinaryPath` to `helper/target/release/orca-agent-island-helper(.exe)` in settings (see the manual checklist below). With the published v0.1.0 manifest, the normal button downloads, verifies, and caches the GitHub Release asset instead.
+- **Connect to real Orca**: for local end-to-end testing, set `helperBinaryPath` to `helper/target/release/orca-agent-island-helper(.exe)` in settings (see the manual checklist below). With the v0.1.0 manifest backfilled, the normal button downloads, verifies, and caches the GitHub Release asset instead.
 - **Regenerate screenshots and store assets**: from the repo root run `node scripts/capture-panel-demo.mjs [outDir]` (default `outDir` is `docs/screenshots`; it also writes `assets/icon.png`). It uses a local headless Chromium (`CHROME_PATH` / `EDGE_PATH` overrides; Chrome/Edge are auto-detected), renders the real `dist/panel.html` and the real `helper/src/ui/` page with mock data, and prints dimensions/bytes for every image. It never starts the Helper or touches Orca settings/storage; the legacy `console-narrow-520.png` is left untouched.
 
 ### Load in real Orca for debugging
@@ -245,8 +245,8 @@ Notes:
 ### v0.1.0 release
 
 - `v0.1.0` tag was pushed once on the `main` squash commit `b8eba5034106b1c5ba754564bbab649dc8b2f312`.
-- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) completed successfully: three platform builds plus the draft Release job generated the checksums and assets.
-- The GitHub Release is currently a **draft** (`Agent Island v0.1.0`, tag `v0.1.0`, not yet published/prerelease). The maintainer performs the manual Publish step after reviewing the draft assets; do not move, delete, or re-push the `v0.1.0` tag because rebuild timestamps would change the binary hashes and invalidate the embedded digests.
+- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) completed successfully: three platform builds plus the Release publication job generated the checksums and assets.
+- The official GitHub Release `Agent Island v0.1.0` (tag `v0.1.0`) publishes the three Helper assets and `SHA256SUMS.txt`. Do not move, delete, or re-push the `v0.1.0` tag because rebuild timestamps would change the binary hashes and invalidate the embedded digests.
 - The four release assets were downloaded and verified locally against `SHA256SUMS.txt`; their three SHA-256 values are embedded in `src/helper-manifest.ts` (`HELPER_SHA256['0.1.0']`).
 
 `.github/workflows/release.yml` runs only for `v*` tag pushes (never for PR/CI):
@@ -262,11 +262,11 @@ Permissions are least-privilege: top-level `permissions: contents: read`, with o
    orca-agent-island-helper-darwin-x64
    ```
 
-3. Uses `gh release create "$TAG" ... --draft` to create a **draft** Release and uploads the three binaries plus `SHA256SUMS.txt` (or `gh release upload "$TAG" ... --clobber` if the Release already exists).
+3. Uses `gh release create "$TAG" ...` with the workflow's unpublished-release flag to create a Release held for manual publication and uploads the three binaries plus `SHA256SUMS.txt` (or `gh release upload "$TAG" ... --clobber` if the Release already exists).
 
 ## Download and SHA-256 verification (v0.1.0)
 
-Supported platforms: `win32-x64`, `darwin-arm64`, `darwin-x64`. After the draft Release is published, assets are available from:
+Supported platforms: `win32-x64`, `darwin-arm64`, `darwin-x64`. Release assets are available from:
 
 ```text
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/<asset>
@@ -338,7 +338,7 @@ Other failure classes (`lastError.code`): `manifest_placeholder`, `unsupported_p
 5. Verify in order: clicking a running item jumps to its terminal/workspace; Bot `Needs you` shows and opens the Bot chat; real Bot avatars (mascot/upload/emoji/Agent/Bot brand icons) and Bot names display; duplicate Bot entries are merged and historical read `done` Bot rows collapse; Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen brand icons are recognizable and unclipped; the console island-size slider scales live and resets to 80%; finished items show the completion toast and unread dot; jumping clears unread; hover expands the card without moving the capsule and collapses on leave; the `visible` master switch hides immediately; the Helper card shows running status and the real built-in SHA-256 digest.
 6. Confirm system notifications appear only on real transitions (initial load stays quiet), and no real data is written to logs/repo.
 7. Read-only check `orca plugin logs local.agent-island` for no errors, then `orca plugin dev unload .` and confirm the Helper process exits with the Worker.
-8. After the maintainer publishes the v0.1.0 draft Release: verify the three public download URLs and `SHA256SUMS.txt` hashes, then click **Download & enable desktop island** on a clean cache and confirm verified download/cache/launch works end-to-end.
+8. Verify the three public download URLs and `SHA256SUMS.txt` hashes, then click **Download & enable desktop island** on a clean cache and confirm verified download/cache/launch works end-to-end.
 9. On macOS hardware (when available): download `darwin-arm64` / `darwin-x64`, follow the Gatekeeper three-step guidance, and verify island visibility, click-to-jump, dragging, and Orca window layering.
 
 ## Capabilities
@@ -370,7 +370,7 @@ The manifest declares only these 7 least-privilege capabilities, all in object f
 
 ## Known limitations and risks
 
-- **v0.1.0 initial release**: Helper binaries are not Windows code-signed and not Apple-notarized (macOS uses ad-hoc signing only), so first launch may be blocked by Gatekeeper or SmartScreen; the console shows three-step guidance, and the user must trust the executable. The `v0.1.0` GitHub Release is a draft pending manual Publish at the time of this writing; the release assets and backfilled digests are already verified.
+- **v0.1.0 initial release**: Helper binaries are not Windows code-signed and not Apple-notarized (macOS uses ad-hoc signing only), so first launch may be blocked by Gatekeeper or SmartScreen; the console shows three-step guidance, and the user must trust the executable.
 - **macOS runtime not verified on this machine**: the development machine is Windows. The macOS backend is implemented, passes `DOCS_RS=1 cargo check --target aarch64-apple-darwin`, and is compiled/tested in CI, but has not been exercised on real macOS hardware; interaction with non-activating `NSPanel` levels, global drag polling, `NSWorkspace` notifications, and window layering needs verification on a Mac.
 - **macOS drag implementation**: the island is a custom non-activating `NSPanel`; dragging polls global `NSEvent` mouse state instead of `performWindowDragWithEvent`, so extreme multi-monitor switching may have slight latency on real hardware.
 - **Windows island click activation**: `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, `WM_MOUSEACTIVATE` subclassing, and `ShowWindow(SW_SHOWNOACTIVATE)` are used to prevent focus stealing; WebView2 child windows may still briefly gain focus on some systems — report if observed.

@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.1.0。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。`v0.1.0` tag 已推送，Release workflow 已构建并验证三平台 Helper 资产与 `SHA256SUMS.txt`，三个 SHA-256 摘要已回填到 `src/helper-manifest.ts`。当前 GitHub Release 仍为 **draft**，等待维护者手动 Publish；Publish 后 `releases/download/v0.1.0/...` 链接公开，点击「下载并启用桌面悬浮岛」会从 GitHub Release 下载、校验、缓存并启动 Helper。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
+> **当前状态：v0.1.0。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。`v0.1.0` tag 已推送，Release workflow 已构建并验证三平台 Helper 资产与 `SHA256SUMS.txt`，三个 SHA-256 摘要已回填到 `src/helper-manifest.ts`。点击「下载并启用桌面悬浮岛」会从 GitHub Release `v0.1.0` 获取对应平台资产、校验 SHA-256、缓存并启动 Helper。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
 
 ## 截图
 
@@ -30,7 +30,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 | 深色桌面 · 右侧停靠 | 浅色桌面 · 底部停靠 |
 | --- | --- |
 | ![深色桌面上右侧竖向胶囊与悬停详情卡](docs/screenshots/island-dark.png) | ![浅色桌面上底部横向胶囊与悬停详情卡](docs/screenshots/island-light.png) |
-| 右侧竖向胶囊 + 向左展开的悬停详情卡，展示 Claude、Codex、DeepSeek、Antigravity 品牌图标、卡通 Bot 头像以及待确认 / 运行中 / 完工状态。 | 底部横向胶囊 + 向上展开的详情卡，完整呈现 16px 无裁切柔和阴影与横向布局。 |
+| 右侧竖向胶囊 + 向左展开的悬停详情卡，展示 Claude、Codex、DeepSeek、Antigravity 品牌图标、emoji Bot 头像以及待确认 / 运行中 / 完工状态。 | 底部横向胶囊 + 向上展开的详情卡，完整呈现 16px 无裁切柔和阴影与横向布局。 |
 
 | 深色控制台 | 浅色控制台 |
 | --- | --- |
@@ -144,7 +144,7 @@ README.md                 英文文档
 README.zh-CN.md           简体中文文档（本文件）
 .github/workflows/
   ci.yml                  插件检查 + Helper Linux/Windows/macOS 单测 + 三平台 Release 构建
-  release.yml             推送 v* tag 时构建资产、生成 SHA256SUMS.txt 并创建 draft Release
+  release.yml             推送 v* tag 时构建资产、生成 SHA256SUMS.txt 并创建供手动公开的 Release
 ```
 
 ## 开发与构建
@@ -205,7 +205,7 @@ cargo check --target x86_64-unknown-linux-gnu
 
 - **预览悬浮岛**：设置环境变量 `AGENT_ISLAND_PREVIEW=1` 启动 Helper，会以空闲态显示悬浮岛（无 Orca 窗口也可查看外观）；正常启动则默认隐藏，等待 Orca 窗口状态与 `config`。
 - **协议冒烟**：在仓库根目录运行 `node scripts/helper-smoke.mjs`（默认使用 `helper/target/release/orca-agent-island-helper.exe` / 无扩展名 macOS 路径）。脚本启动真实 Helper，断言首行 `ready`、发送 `config/theme/snapshot` 与畸形行、验证 JSON 输出与退出码，并检查无残留进程。可传位置参数指定其他构建路径（例如 `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`）。
-- **接入真实 Orca**：本地端到端测试可通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)`（见下文手动验收清单）。v0.1.0 正式清单已回填摘要，正常按钮会从 GitHub Release 下载、校验并缓存 Helper。
+- **接入真实 Orca**：本地端到端测试可通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)`（见下文手动验收清单）。v0.1.0 清单已回填摘要，正常按钮会从 GitHub Release 下载、校验并缓存 Helper。
 - **重新生成截图与商店资产**：在仓库根目录运行 `node scripts/capture-panel-demo.mjs [outDir]`（默认 `outDir` 为 `docs/screenshots`，同时生成 `assets/icon.png`）。脚本使用本地无头 Chromium（可用 `CHROME_PATH` / `EDGE_PATH` 指定，自动探测 Chrome/Edge），用 mock 数据渲染真实 `dist/panel.html` 与真实 `helper/src/ui/` 页面，并输出每张图的尺寸/字节数；不会启动 Helper 或修改 Orca 设置/存储；历史文件 `console-narrow-520.png` 保持不动。
 
 ### 在真实 Orca 中加载调试
@@ -245,8 +245,8 @@ orca plugin dev unload .
 ### v0.1.0 发布说明
 
 - `v0.1.0` tag 已一次性推送到 `main` 的 squash 提交 `b8eba5034106b1c5ba754564bbab649dc8b2f312`。
-- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) 已成功完成：三平台构建任务与 draft Release 任务生成了校验和清单与全部资产。
-- 当前 GitHub Release 仍为 **draft**（`Agent Island v0.1.0`，tag_name `v0.1.0`，尚未 Publish，prerelease=false）。维护者检查 draft 资产后手动执行 Publish；**之后绝不移动、删除或重推 `v0.1.0` tag**，否则重新构建时间戳会改变二进制哈希并破坏已回填摘要。
+- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) 已成功完成：三平台构建任务与 Release 发布任务生成了校验和清单与全部资产。
+- 正式 GitHub Release `Agent Island v0.1.0`（tag `v0.1.0`）发布三平台 Helper 资产与 `SHA256SUMS.txt`。**绝不移动、删除或重推 `v0.1.0` tag**，否则重新构建时间戳会改变二进制哈希并破坏已回填摘要。
 - 四个 Release 资产已在本地下载并按 `SHA256SUMS.txt` 验证通过；三个平台的 SHA-256 已内嵌到 `src/helper-manifest.ts`（`HELPER_SHA256['0.1.0']`）。
 
 `.github/workflows/release.yml` 仅在推送 `v*` tag 时触发（普通 PR/CI 不会触发）：
@@ -262,11 +262,11 @@ orca plugin dev unload .
    orca-agent-island-helper-darwin-x64
    ```
 
-3. 使用 `gh release create "$TAG" ... --draft` 创建 **draft** Release 并上传 3 个二进制与 `SHA256SUMS.txt`（若同名 Release 已存在则 `gh release upload "$TAG" ... --clobber`）。
+3. 使用 `gh release create "$TAG" ...`（workflow 自带的未公开 Release 标志）创建供手动公开的 Release 并上传 3 个二进制与 `SHA256SUMS.txt`（若同名 Release 已存在则 `gh release upload "$TAG" ... --clobber`）。
 
 ## 下载与 SHA-256 校验（v0.1.0）
 
-支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。draft Release 由维护者 Publish 后，资产下载地址为：
+支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。Release 资产下载地址为：
 
 ```text
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/<asset>
@@ -338,7 +338,7 @@ v0.1.0 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple �
 5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；Bot 真实头像（mascot/upload/emoji/Agent/Bot 品牌图标）与 Bot 名称显示；同一 Bot 会话不重复出现（Agent 与 Bot 条目合并、历史已读 done 折叠）；Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen 品牌图标可辨识且无裁切；控制台“悬浮岛大小”滑块实时缩放并重置回 80%；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片保持胶囊不动、移出收起；`visible` 总开关关闭后立即隐藏；Helper 卡片显示运行状态与真实内置 SHA-256 摘要。
 6. 检查系统通知仅在状态真正变化时出现（初始加载保持安静），悬浮岛内不显示任何真实数据到日志/仓库。
 7. 只读检查 `orca plugin logs local.agent-island` 无错误后执行 `orca plugin dev unload .`，确认 Helper 进程随 Worker 退出。
-8. 维护者 Publish v0.1.0 draft Release 后：核对三个公开下载 URL 与 `SHA256SUMS.txt` 哈希，在干净缓存下点击「下载并启用桌面悬浮岛」，确认下载、校验、缓存与启动端到端可用。
+8. 核对三个公开下载 URL 与 `SHA256SUMS.txt` 哈希，在干净缓存下点击「下载并启用桌面悬浮岛」，确认下载、校验、缓存与启动端到端可用。
 9. macOS 实机（Owner 有设备时）：下载 `darwin-arm64` / `darwin-x64` 资产，按 Gatekeeper 三步指引放行，验证悬浮岛显示/隐藏/点击跳转/拖拽与 Orca 窗口层级。
 
 ## 权限说明（capabilities）
@@ -370,7 +370,7 @@ v0.1.0 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple �
 
 ## 已知限制与风险
 
-- **v0.1.0 首发**：Helper 二进制未做 Windows 代码签名，也未做 Apple 公证（macOS 仅 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。本文写作时 `v0.1.0` GitHub Release 仍为 draft，等待手动 Publish；发布资产与回填摘要均已验证。
+- **v0.1.0 首发**：Helper 二进制未做 Windows 代码签名，也未做 Apple 公证（macOS 仅 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。
 - **macOS 运行时未经本机实测**：本机为 Windows。macOS 后端已实现并通过 `DOCS_RS=1 cargo check --target aarch64-apple-darwin` 与 CI 真实编译测试，但未在 macOS 实机上运行；非激活 `NSPanel` 层级、全局拖拽轮询、`NSWorkspace` 通知与窗口层级需在 Mac 实机验证。
 - **macOS 拖拽实现**：悬浮岛是自定义非激活 `NSPanel`，拖拽通过轮询 `NSEvent` 全局鼠标状态实现，而非 `performWindowDragWithEvent`；实机上极端多显示器切换场景可能有细微延迟。
 - **Windows 悬浮岛点击激活**：已通过 `WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`、子类化拦截 `WM_MOUSEACTIVATE` 与 `ShowWindow(SW_SHOWNOACTIVATE)` 尽量防止抢焦点；WebView2 子窗口在部分系统上仍可能短暂获得焦点，若出现可在实机反馈。

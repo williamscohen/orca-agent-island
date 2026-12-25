@@ -2975,3 +2975,65 @@ describe('UI language setting and end-to-end localization', () => {
     expect(runtime.getState().settings.language).toBe('ko')
   })
 })
+
+// ---------------------------------------------------------------------------
+// Round-3 localization residuals
+// ---------------------------------------------------------------------------
+
+describe('Needs-you notification body localization and runJump language', () => {
+  const localBot: BotInfo = { id: 'bot-local', name: 'reviewer', agent: 'claude', paused: false, remote: false }
+
+  for (const [language, expectedTitle, expectedBody] of [
+    ['en', 'Orca Bot "reviewer" needs your confirmation #4', 'reviewer item #4'],
+    ['ko', 'Orca Bot "reviewer" 확인 필요 #4', 'reviewer 항목 #4'],
+    ['ja', 'Orca Bot「reviewer」の確認が必要 #4', 'reviewer の項目 #4']
+  ] as const) {
+    it(`sends a localized fallback title as the notification body in ${language}`, async () => {
+      const mock = createMockOrca({ settings: { language } })
+      addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+      let items: OrcaCliItem[] = []
+      const cli = createFakeCli({
+        bots: [localBot],
+        items: () => items,
+        chats: () => []
+      })
+      const runtime = await boot(mock, cli)
+      await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+      expect(mock.host.callsOf('notifications.show')).toEqual([])
+
+      clock.t += 5000
+      items = [
+        makeItem(4, 'needs_you', {
+          title: '',
+          question: null,
+          description: null,
+          updatedAt: clock.t,
+          rawStatus: 'needs_you',
+          chat: { id: 'chat-4', title: '对话' }
+        })
+      ]
+      await mock.request('island.refresh')
+      await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+      const shown = mock.host.callsOf('notifications.show')[0] as { title: string; body: string }
+      expect(shown.title).toBe(expectedTitle)
+      expect(shown.body).toBe(expectedBody)
+      expect(shown.body).not.toContain('事项')
+      if (language === 'en') expect(shown.body).not.toMatch(/[\u4e00-\u9fff]/)
+    })
+  }
+
+  it('passes the current UI language into executeJump for jump failure messages', async () => {
+    const mock = createMockOrca({ settings: { language: 'en' } })
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+    const item = runtime.getState().items.find((entry) => entry.id === 'agent:w1:t1')
+    expect(item).toBeDefined()
+    const result = (await mock.request('island.jump', { id: item!.id })) as JumpResponse
+    expect(result.ok).toBe(false)
+    expect(result.error?.code.startsWith('host_unavailable')).toBe(true)
+    expect(result.error?.message).toBe(
+      'This version of Orca does not support terminal.focus, and the target has no workspace to open.'
+    )
+    expect(result.steps[1]?.detail).toBe('This version of Orca does not provide terminal.focus')
+  })
+})

@@ -633,7 +633,7 @@ const EN: Record<MessageKey, string> = {
   'command.helperRestarted': 'Desktop floating-island helper restarted.',
   'command.helperNotStarted': 'Helper did not start: {detail}',
   'command.refreshed':
-    'Agent Island refreshed: {needsYou} blocked, {working} working, {unreadDone} unread done, {total} items.',
+    'Agent Island refreshed: {needsYou} needs you, {working} working, {unreadDone} unread done, {total} items.',
   'command.consoleNotFound':
     'No loaded Agent Island plugin key was found; click the Agent Island icon in the right sidebar to open the console.',
   'command.consoleOpened': 'Agent Island console opened in the right sidebar.',
@@ -836,16 +836,16 @@ const KO: Record<MessageKey, string> = {
     '꺼짐: 데스크톱 플로팅 창을 표시하지 않습니다. 상태 표시줄, 콘솔 및 시스템 알림은 계속 사용할 수 있습니다.',
   'settings.visibility': '표시 시점',
   'settings.visibilityHint.when-minimized':
-    'Orca 창이 최소화되거나 가려진 경우에만 플로팅 아일랜드을 표시합니다.',
+    'Orca 창이 최소화되거나 가려진 경우에만 플로팅 아일랜드를 표시합니다.',
   'settings.visibilityHint.when-unfocused':
-    'Orca가 화면에 있지만 포커스를 잃었을 때 플로팅 아일랜드을 표시합니다.',
+    'Orca가 화면에 있지만 포커스를 잃었을 때 플로팅 아일랜드를 표시합니다.',
   'settings.visibilityHint.always':
-    'Orca가 포그라운드에 있든 없든 항상 플로팅 아일랜드을 표시합니다.',
+    'Orca가 포그라운드에 있든 없든 항상 플로팅 아일랜드를 표시합니다.',
   'settings.dock': '도킹 위치',
-  'settings.dockHint.left': '플로팅 아일랜드이 화면 왼쪽 가장자리에 붙습니다.',
-  'settings.dockHint.right': '플로팅 아일랜드이 화면 오른쪽 가장자리에 붙습니다.',
-  'settings.dockHint.top': '플로팅 아일랜드이 화면 상단 중앙에 붙습니다.',
-  'settings.dockHint.bottom': '플로팅 아일랜드이 화면 하단 중앙에 붙습니다.',
+  'settings.dockHint.left': '플로팅 아일랜드가 화면 왼쪽 가장자리에 붙습니다.',
+  'settings.dockHint.right': '플로팅 아일랜드가 화면 오른쪽 가장자리에 붙습니다.',
+  'settings.dockHint.top': '플로팅 아일랜드가 화면 상단 중앙에 붙습니다.',
+  'settings.dockHint.bottom': '플로팅 아일랜드가 화면 하단 중앙에 붙습니다.',
   'settings.dockHint.custom':
     '현재 사용자 지정 드래그 위치({x}, {y})입니다. 도킹 가장자리를 선택하거나 중앙으로 재설정하면 다시 붙습니다.',
   'settings.resetPosition': '중앙으로 재설정',
@@ -956,8 +956,8 @@ const KO: Record<MessageKey, string> = {
   'panel.invalidState': 'worker가 반환한 상태 형식이 유효하지 않습니다.',
   'panel.requestFailed': '요청 실패: {detail}',
   'panel.saveSettingsFailed': '설정 저장에 실패했습니다.',
-  'panel.islandOn': '플로팅 아일랜드이 켜졌습니다.',
-  'panel.islandOff': '플로팅 아일랜드이 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).',
+  'panel.islandOn': '플로팅 아일랜드가 켜졌습니다.',
+  'panel.islandOff': '플로팅 아일랜드가 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).',
   'panel.toggleIslandFailed': '플로팅 아일랜드 전환에 실패했습니다.',
   'panel.scaleFailed': '플로팅 아일랜드 크기 조정에 실패했습니다.',
   'panel.scaleReset': '플로팅 아일랜드 크기가 {percent}%로 재설정되었습니다.',
@@ -969,7 +969,7 @@ const KO: Record<MessageKey, string> = {
   'panel.pathSaveFailed': 'Helper 경로 저장에 실패했습니다.',
   'panel.pathClearedCache': '사용자 지정 Helper 경로가 지워져 캐시 버전을 다시 사용합니다.',
   'panel.pathClearFailed': 'Helper 경로 지우기에 실패했습니다.',
-  'panel.helperStarted': '데스크톱 플로팅 아일랜드이 시작되었습니다.',
+  'panel.helperStarted': '데스크톱 플로팅 아일랜드가 시작되었습니다.',
   'panel.helperStartFailed': 'Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.',
   'panel.helperRestarted': 'Helper가 시작되었습니다.',
   'panel.helperRestartFailed': 'Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.',
@@ -1016,10 +1016,10 @@ const KO: Record<MessageKey, string> = {
   'notify.botNeedsYouTitle': '{bot} 확인 필요{number}',
   'notify.botNeedsYouBody': '확인이 필요한 항목이 있습니다. Agent Island를 클릭해 확인하세요.',
   'command.toggleOff':
-    'Agent Island 플로팅 아일랜드이 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).',
-  'command.toggleOn': 'Agent Island 플로팅 아일랜드이 켜졌습니다.',
+    'Agent Island 플로팅 아일랜드가 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).',
+  'command.toggleOn': 'Agent Island 플로팅 아일랜드가 켜졌습니다.',
   'command.toggleOnDegraded':
-    'Agent Island가 켜졌지만 데스크톱 플로팅 아일랜드이 실행되지 않았습니다: {summary}',
+    'Agent Island가 켜졌지만 데스크톱 플로팅 아일랜드가 실행되지 않았습니다: {summary}',
   'command.helperRestarted': '데스크톱 플로팅 아일랜드 Helper가 재시작되었습니다.',
   'command.helperNotStarted': 'Helper가 시작되지 않았습니다: {detail}',
   'command.refreshed':
@@ -1395,7 +1395,7 @@ const JA: Record<MessageKey, string> = {
   'summary.manifestUnavailable': '検証マニフェスト利用不可',
   'summary.idleManifest': '未ダウンロード · 検証マニフェスト利用不可',
   'summary.idleNone': '未ダウンロード',
-  'summary.idleNotRunning': '停止中',
+  'summary.idleNotRunning': '未起動',
   'notify.agentFailedTitle': 'Agent 失敗：{title}',
   'notify.agentFailedBody':
     'タスクは完了しませんでした。Agent Island をクリックして詳細を確認してください。',

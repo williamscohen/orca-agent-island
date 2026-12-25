@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { performLanguageSwitch } from '../src/panel/language'
+import {
+  handlePanelLanguageChange,
+  performLanguageSwitch,
+  type PanelLanguageChangeDeps
+} from '../src/panel/language'
 import {
   itemsSlotSnapshotState,
   resetItemsSlotState,
@@ -8,6 +12,7 @@ import {
 import { renderItems } from '../src/panel/render'
 import type {
   HelperStatusView,
+  IslandActionResult,
   IslandItemView,
   IslandSettings,
   IslandStateView,
@@ -260,5 +265,176 @@ describe('items slot language switch behaviour (syncItemsSlot)', () => {
     expect(container.querySelectorCalls).toBe(1)
     expect(container.innerHTML).toBe(nextHtml)
     expect(itemsSlotSnapshotState().language).toBe('en')
+  })
+})
+
+interface ControllerHarness {
+  pending: Set<string>
+  state: {
+    currentLanguage: UiLanguage
+    cachedLanguage: UiLanguage
+    documentLang: UiLanguage
+    renders: number
+    requests: UiLanguage[]
+    history: string[]
+  }
+  deps: PanelLanguageChangeDeps
+}
+
+function controllerHarness(
+  options: {
+    current?: UiLanguage
+    cached?: UiLanguage
+    documentLang?: UiLanguage
+    request?: (language: UiLanguage) => Promise<IslandActionResult | null | undefined>
+  } = {}
+): ControllerHarness {
+  const pending = new Set<string>()
+  const ui = {
+    currentLanguage: options.current ?? 'zh-CN',
+    cachedLanguage: options.cached ?? options.current ?? 'zh-CN',
+    documentLang: options.documentLang ?? options.current ?? 'zh-CN',
+    renders: 0,
+    requests: [] as UiLanguage[],
+    history: [] as string[]
+  }
+  const deps: PanelLanguageChangeDeps = {
+    pending,
+    getCurrentLanguage: () => ui.currentLanguage,
+    getCachedLanguage: () => ui.cachedLanguage,
+    setCurrentLanguage: (language) => {
+      ui.currentLanguage = language
+      ui.history.push(`current:${language}`)
+    },
+    setCachedLanguage: (language) => {
+      ui.cachedLanguage = language
+      ui.history.push(`cached:${language}`)
+    },
+    setDocumentLanguage: (language) => {
+      ui.documentLang = language
+      ui.history.push(`doc:${language}`)
+    },
+    render: () => {
+      ui.renders += 1
+      ui.history.push('render')
+    },
+    request: async (language) => {
+      ui.requests.push(language)
+      if (options.request) return options.request(language)
+      return { ok: true, state: state(language) }
+    },
+    adoptState: (adopted) => {
+      ui.currentLanguage = adopted.settings.language
+    }
+  }
+  return { pending, state: ui, deps }
+}
+
+describe('panel language change controller (handlePanelLanguageChange)', () => {
+  it('routes only data-setting=language changes and ignores other setting selects', async () => {
+    const h = controllerHarness()
+    const ignored = await handlePanelLanguageChange('visibility', 'en', h.deps)
+    expect(ignored).toBeNull()
+    expect(h.pending.size).toBe(0)
+    expect(h.state.renders).toBe(0)
+    expect(h.state.requests).toEqual([])
+    expect(h.state.currentLanguage).toBe('zh-CN')
+
+    const switched = await handlePanelLanguageChange('language', 'en', h.deps)
+    expect(switched).toMatchObject({ status: 'success', previous: 'zh-CN', language: 'en' })
+    expect(h.state.currentLanguage).toBe('en')
+    expect(h.state.cachedLanguage).toBe('en')
+    expect(h.state.documentLang).toBe('en')
+    expect(h.state.requests).toEqual(['en'])
+    expect(h.pending.size).toBe(0)
+    // Pending render before the optimistic update plus the optimistic render.
+    expect(h.state.renders).toBeGreaterThanOrEqual(2)
+    expect(h.state.history).toEqual([
+      'render',
+      'current:en',
+      'cached:en',
+      'doc:en',
+      'render'
+    ])
+  })
+
+  it('ignores a second change while pending and clears the pending key afterwards', async () => {
+    let resolveFirst: ((value: { ok: boolean; state: IslandStateView }) => void) | null = null
+    const h = controllerHarness({
+      request: (language) =>
+        language === 'en'
+          ? new Promise<{ ok: boolean; state: IslandStateView }>((resolve) => {
+              resolveFirst = resolve
+            })
+          : Promise.resolve({ ok: true, state: state(language) })
+    })
+    const first = handlePanelLanguageChange('language', 'en', h.deps)
+    expect(h.pending.has('language')).toBe(true)
+    expect(h.state.requests).toEqual(['en'])
+    expect(h.state.currentLanguage).toBe('en')
+
+    // Re-entrant selection while pending is dropped without touching state.
+    const second = await handlePanelLanguageChange('language', 'ja', h.deps)
+    expect(second).toBeNull()
+    expect(h.state.requests).toEqual(['en'])
+    expect(h.state.currentLanguage).toBe('en')
+
+    resolveFirst!({ ok: true, state: state('en') })
+    const result = await first
+    expect(result?.status).toBe('success')
+    expect(h.pending.has('language')).toBe(false)
+    // Once pending is cleared, a later change works again.
+    const third = await handlePanelLanguageChange('language', 'ja', h.deps)
+    expect(third?.status).toBe('success')
+    expect(h.state.requests).toEqual(['en', 'ja'])
+    expect(h.state.currentLanguage).toBe('ja')
+  })
+
+  it('restores current language, localStorage cache and html lang on ok:false and re-renders', async () => {
+    const h = controllerHarness({
+      current: 'zh-CN',
+      request: async () => ({ ok: false, error: 'save denied', state: state('zh-CN') })
+    })
+    const result = await handlePanelLanguageChange('language', 'ko', h.deps)
+    expect(result).toMatchObject({ status: 'failed', previous: 'zh-CN', language: 'ko', error: 'save denied' })
+    expect(h.state.currentLanguage).toBe('zh-CN')
+    expect(h.state.cachedLanguage).toBe('zh-CN')
+    expect(h.state.documentLang).toBe('zh-CN')
+    expect(h.pending.size).toBe(0)
+    // Optimistic writes happened before the rollback writes.
+    const koIndex = h.state.history.indexOf('current:ko')
+    const restoreIndex = h.state.history.lastIndexOf('current:zh-CN')
+    expect(koIndex).toBeGreaterThanOrEqual(0)
+    expect(restoreIndex).toBeGreaterThan(koIndex)
+    expect(h.state.history.slice(koIndex)).toContain('cached:zh-CN')
+    expect(h.state.history.slice(koIndex)).toContain('doc:zh-CN')
+    expect(h.state.renders).toBeGreaterThanOrEqual(3)
+  })
+
+  it('restores state, cache, html lang and re-renders when the request rejects', async () => {
+    const h = controllerHarness({
+      current: 'en',
+      request: async () => {
+        throw new Error('socket closed')
+      }
+    })
+    const result = await handlePanelLanguageChange('language', 'ja', h.deps)
+    expect(result).toMatchObject({
+      status: 'failed',
+      previous: 'en',
+      language: 'ja',
+      error: 'Request failed: socket closed'
+    })
+    expect(h.state.currentLanguage).toBe('en')
+    expect(h.state.cachedLanguage).toBe('en')
+    expect(h.state.documentLang).toBe('en')
+    expect(h.pending.size).toBe(0)
+    const jaIndex = h.state.history.indexOf('current:ja')
+    const restoreIndex = h.state.history.lastIndexOf('current:en')
+    expect(jaIndex).toBeGreaterThanOrEqual(0)
+    expect(restoreIndex).toBeGreaterThan(jaIndex)
+    expect(h.state.history.slice(jaIndex)).toEqual(
+      expect.arrayContaining(['cached:en', 'doc:en', 'render'])
+    )
   })
 })

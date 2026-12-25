@@ -121,14 +121,26 @@ describe('offline i18n dictionary completeness', () => {
     expect(koValues).toContain('플로팅 아일랜드')
     expect(koValues).toContain('Helper')
     expect(koValues).not.toContain('(으)로')
+    expect(koValues).not.toContain('플로팅 아일랜드을')
+    expect(koValues).not.toContain('플로팅 아일랜드이')
+    expect(koValues).toContain('플로팅 아일랜드를')
+    expect(koValues).toContain('플로팅 아일랜드가')
     const jaValues = Object.values(MESSAGES.ja as Record<string, string>).join('\n')
     expect(jaValues).not.toMatch(/フローティング島|島が|島は/)
     expect(jaValues).not.toContain('Helper')
     expect(jaValues).toContain('フローティングアイランド')
     expect(jaValues).toContain('ヘルパー')
     expect(MESSAGES.ja['helper.notRunning']).toBe('未起動')
+    expect(MESSAGES.ja['summary.idleNotRunning']).toBe('未起動')
+    expect(MESSAGES.ja['summary.stopped']).toBe('停止')
     expect(MESSAGES.ja['phase.stopped']).toBe('停止')
     expect(MESSAGES.ja['item.tokens.other']).toContain('トークン')
+    expect(t('en', 'command.refreshed', { needsYou: 2, working: 1, unreadDone: 3, total: 6 })).toContain(
+      '2 needs you'
+    )
+    expect(t('en', 'command.refreshed', { needsYou: 2, working: 1, unreadDone: 3, total: 6 })).not.toContain(
+      'blocked'
+    )
     // Error-code suffixes avoid full-width parentheses in en/ko.
     expect(t('en', 'error.codeSuffix', { code: 'E1' })).toBe(' (E1)')
     expect(t('ko', 'error.codeSuffix', { code: 'E1' })).toBe(' (E1)')

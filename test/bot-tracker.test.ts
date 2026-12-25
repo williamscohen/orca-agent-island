@@ -565,3 +565,45 @@ describe('bot tracker localization (en / zh-CN / ko / ja)', () => {
     expect(bySource('bot_item')).toMatchObject({ title: 'Tao の項目 #3' })
   })
 })
+
+describe('bot tracker Needs-you notification localization', () => {
+  it('passes localized fallback titles to onNeedsYou in en / ko / ja (zero Chinese)', async () => {
+    for (const [language, expectedTitle] of [
+      ['en', 'Tao item #4'],
+      ['ko', 'Tao 항목 #4'],
+      ['ja', 'Tao の項目 #4']
+    ] as const) {
+      const cli = makeCli()
+      cli.bots = [bot('Tao')]
+      cli.chats = { Tao: [] }
+      cli.items = { Tao: [] }
+      const { tracker, notified } = makeTracker(cli, { getLanguage: () => language })
+      await tracker.pollNow()
+      expect(notified).toHaveLength(0)
+      {
+        cli.items = {
+          Tao: [
+            item('Tao', 4, {
+              title: '',
+              question: null,
+              description: null,
+              status: 'needs_you',
+              rawStatus: 'needs_you',
+              updatedAt: T0 + 1000
+            })
+          ]
+        }
+      }
+      await tracker.pollNow()
+      expect(notified, language).toHaveLength(1)
+      const fresh = notified[0][0]
+      expect(fresh.title, language).toBe(expectedTitle)
+      if (language === 'en') expect(fresh.title, language).not.toMatch(/[\u4e00-\u9fff]/)
+      expect(fresh.subtitle, language).toBe('Bot · Tao · #4')
+      expect(fresh.question, language).toBeUndefined()
+      // The notification body fallback in main.ts uses item.title, so this is
+      // exactly what would be sent when question is empty.
+      expect(fresh.title, language).not.toContain('事项')
+    }
+  })
+})

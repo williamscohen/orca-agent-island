@@ -1,6 +1,6 @@
 // Optimistic language-switch controller used by the panel's change handler.
-// Kept DOM-free so the optimistic update, persistence request and rollback can
-// be tested behaviourally without a browser frame.
+// Kept DOM-free so routing, pending guards, optimistic state writes, the
+// persistence request and rollback can be tested behaviourally.
 
 import { normalizeLanguage, t } from '../i18n'
 import {
@@ -53,10 +53,9 @@ export async function performLanguageSwitch(
     return { status: 'ignored', previous }
   }
   const next = input.next
-  input.optimistic(next)
-
   let result: IslandActionResult | null | undefined
   try {
+    input.optimistic(next)
     result = await input.request(next)
   } catch (error) {
     input.rollback(previous)
@@ -82,4 +81,66 @@ export async function performLanguageSwitch(
     }
   }
   return { status: 'success', previous, language: next }
+}
+
+export interface PanelLanguageChangeDeps {
+  /** Panel pending-action set shared with other panel requests. */
+  pending: Set<string>
+  /** Reads the language currently held in panel state. */
+  getCurrentLanguage(): unknown
+  /** Reads the locally cached language used before the first state arrives. */
+  getCachedLanguage(): UiLanguage
+  /** Writes the language into panel state (`current.settings.language`). */
+  setCurrentLanguage(language: UiLanguage): void
+  /** Writes the localStorage language cache. */
+  setCachedLanguage(language: UiLanguage): void
+  /** Writes `document.documentElement.lang`. */
+  setDocumentLanguage(language: UiLanguage): void
+  /** Re-renders the panel (used while pending and after state changes). */
+  render(): void
+  /** Persists the language through the panel request bridge. */
+  request(language: UiLanguage): Promise<IslandActionResult | null | undefined>
+  adoptState?(state: IslandStateView): void
+  describeError?(error: unknown, language: UiLanguage): string
+}
+
+/**
+ * Full panel language-selector change handler:
+ *   - routes only `data-setting="language"`;
+ *   - guards re-entry with `pending.has('language')` and clears it afterwards;
+ *   - writes the optimistic language to panel state, cache, `<html lang>` and
+ *     re-renders;
+ *   - on ok:false or rejection restores the previous language through the same
+ *     state/cache/document hooks and re-renders.
+ */
+export async function handlePanelLanguageChange(
+  setting: string | undefined,
+  value: string,
+  deps: PanelLanguageChangeDeps
+): Promise<LanguageSwitchResult | null> {
+  if (setting !== 'language') return null
+  if (deps.pending.has('language')) return null
+  deps.pending.add('language')
+  deps.render()
+  let result: LanguageSwitchResult
+  try {
+    const applyLanguage = (language: UiLanguage): void => {
+      deps.setCurrentLanguage(language)
+      deps.setCachedLanguage(language)
+      deps.setDocumentLanguage(language)
+      deps.render()
+    }
+    result = await performLanguageSwitch({
+      current: deps.getCurrentLanguage() ?? deps.getCachedLanguage(),
+      next: value,
+      optimistic: applyLanguage,
+      rollback: applyLanguage,
+      request: deps.request,
+      adoptState: deps.adoptState,
+      describeError: deps.describeError
+    })
+  } finally {
+    deps.pending.delete('language')
+  }
+  return result
 }

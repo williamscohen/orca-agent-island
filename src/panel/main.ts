@@ -41,7 +41,7 @@ import {
   type PanelSlotId
 } from './render'
 import { reconcileChildOrder } from './reconcile'
-import { performLanguageSwitch, type LanguageSwitchResult } from './language'
+import { handlePanelLanguageChange } from './language'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -570,59 +570,57 @@ function setScaleOptimistic(scale: number): void {
   current = { ...current, settings: { ...current.settings, islandScale: scale } }
 }
 
-function setLanguageOptimistic(language: UiLanguage): void {
-  if (current) {
-    current = { ...current, settings: { ...current.settings, language } }
-  }
-  writeCachedLanguage(language)
-  syncDocumentLanguage(language)
-}
-
-function restoreLanguage(language: UiLanguage): void {
-  if (current) {
-    current = { ...current, settings: { ...current.settings, language } }
-  }
-  writeCachedLanguage(language)
-  syncDocumentLanguage(language)
-}
-
-async function changeLanguage(value: string): Promise<void> {
-  if (pending.has('language') || !current || !frame) return
-  pending.add('language')
-  render()
-  let result: LanguageSwitchResult | null = null
-  try {
-    result = await performLanguageSwitch({
-      current: current.settings.language,
-      next: value,
-      optimistic: (language) => {
-        setLanguageOptimistic(language)
-        render()
-      },
-      rollback: (language) => {
-        restoreLanguage(language)
-        render()
-      },
-      request: (language) => frame!.plugin.request('island.settings.update', { language }),
-      adoptState: (state) => {
-        adoptState(state)
-      },
-      describeError: (error, language) => describeError(error, language)
-    })
-  } finally {
-    pending.delete('language')
-  }
-  if (result === null) {
-    render()
+async function changeLanguage(
+  setting: string | undefined,
+  value: string
+): Promise<void> {
+  if (!current || !frame) return
+  const languageResult = await handlePanelLanguageChange(setting, value, {
+    pending,
+    getCurrentLanguage: () => current?.settings.language,
+    getCachedLanguage: readCachedLanguage,
+    setCurrentLanguage: (language) => {
+      if (current) current = { ...current, settings: { ...current.settings, language } }
+    },
+    setCachedLanguage: writeCachedLanguage,
+    setDocumentLanguage: syncDocumentLanguage,
+    render,
+    request: (language) => frame!.plugin.request('island.settings.update', { language }),
+    adoptState: (state) => {
+      if (!adoptState(state)) render()
+    },
+    describeError: (error, language) => describeError(error, language)
+  })
+  if (setting === 'language') {
+    if (languageResult?.status === 'success') {
+      const language = languageResult.language ?? uiLanguage()
+      showNotice('success', t(language, 'panel.languageSet', { label: languageLabel(language) }))
+    } else if (languageResult?.status === 'failed') {
+      showNotice(
+        'danger',
+        languageResult.error || t(languageResult.previous, 'panel.saveSettingsFailed')
+      )
+    } else {
+      render()
+    }
     return
   }
-  if (result.status === 'success') {
-    const language = result.language ?? uiLanguage()
-    showNotice('success', t(language, 'panel.languageSet', { label: languageLabel(language) }))
-  } else if (result.status === 'failed') {
-    showNotice('danger', result.error || t(result.previous, 'panel.saveSettingsFailed'))
-  } else {
-    render()
+  if (setting === 'visibility') {
+    const mode = value as IslandSettings['visibility']
+    const language = uiLanguage()
+    await updateSettings(
+      'visibility',
+      { visibility: mode },
+      t(language, 'panel.visibilitySet', { label: visibilityLabel(mode, language) })
+    )
+  } else if (setting === 'dockEdge') {
+    const edge = value as IslandSettings['dockEdge']
+    const language = uiLanguage()
+    await updateSettings(
+      'dockEdge',
+      { dockEdge: edge },
+      t(language, 'panel.dockSet', { label: dockLabel(edge, language) })
+    )
   }
 }
 
@@ -915,30 +913,7 @@ function onChange(event: Event): void {
     }
   }
   if (target instanceof HTMLSelectElement) {
-    const setting = target.dataset.setting
-    if (setting === 'language') {
-      void changeLanguage(target.value)
-      return
-    }
-    if (setting === 'visibility' || setting === 'dockEdge') {
-      const value = target.value
-      const language = uiLanguage()
-      if (setting === 'visibility') {
-        const mode = value as IslandSettings['visibility']
-        void updateSettings(
-          'visibility',
-          { visibility: mode },
-          t(language, 'panel.visibilitySet', { label: visibilityLabel(mode, language) })
-        )
-      } else {
-        const edge = value as IslandSettings['dockEdge']
-        void updateSettings(
-          'dockEdge',
-          { dockEdge: edge },
-          t(language, 'panel.dockSet', { label: dockLabel(edge, language) })
-        )
-      }
-    }
+    void changeLanguage(target.dataset.setting, target.value)
   }
 }
 

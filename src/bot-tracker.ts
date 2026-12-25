@@ -445,11 +445,12 @@ export class BotTracker {
     // Notify only for Needs you items that were not present (or changed) before.
     const currentNeedsYou = new Map<string, string>()
     const fresh: IslandItemView[] = []
+    const language = this.getLanguage()
     for (const entry of next) {
       if (entry.item.state !== 'blocked') continue
       currentNeedsYou.set(entry.item.id, entry.fingerprint)
       if (this.hasPolled && this.previousNeedsYou.get(entry.item.id) !== entry.fingerprint) {
-        fresh.push(entry.item)
+        fresh.push(this.localizeEntry(entry, language, now))
       }
     }
     this.previousNeedsYou = currentNeedsYou
@@ -560,34 +561,38 @@ export class BotTracker {
     return out
   }
 
+  /** Renders an internal entry in the requested language (shared by
+   *  `getEntries()` and `onNeedsYou` notifications so fallback titles match). */
+  private localizeEntry(entry: BotEntryInternal, language: UiLanguage, now: number): IslandItemView {
+    const item = entry.item
+    let title = item.title
+    if (entry.titleFallback === 'botChat') {
+      title = t(language, 'tracker.unnamedBotChat')
+    } else if (entry.titleFallback === 'botItem') {
+      title = clipText(
+        t(language, 'tracker.botItemFallbackTitle', {
+          name: entry.fallbackBotName ?? '',
+          number: entry.fallbackItemNumber ?? ''
+        }),
+        200
+      )
+    }
+    const subtitle =
+      entry.chatSubtitleBotName !== undefined
+        ? t(language, 'tracker.botChatSubtitle', { name: entry.chatSubtitleBotName })
+        : item.subtitle
+    return {
+      ...item,
+      title,
+      ...(subtitle !== undefined ? { subtitle } : {}),
+      elapsedMs: Math.max(0, now - item.startedAt)
+    }
+  }
+
   getEntries(): IslandItemView[] {
     const now = this.now()
     const language = this.getLanguage()
-    return this.entries.map((entry) => {
-      const item = entry.item
-      let title = item.title
-      if (entry.titleFallback === 'botChat') {
-        title = t(language, 'tracker.unnamedBotChat')
-      } else if (entry.titleFallback === 'botItem') {
-        title = clipText(
-          t(language, 'tracker.botItemFallbackTitle', {
-            name: entry.fallbackBotName ?? '',
-            number: entry.fallbackItemNumber ?? ''
-          }),
-          200
-        )
-      }
-      const subtitle =
-        entry.chatSubtitleBotName !== undefined
-          ? t(language, 'tracker.botChatSubtitle', { name: entry.chatSubtitleBotName })
-          : item.subtitle
-      return {
-        ...item,
-        title,
-        ...(subtitle !== undefined ? { subtitle } : {}),
-        elapsedMs: Math.max(0, now - item.startedAt)
-      }
-    })
+    return this.entries.map((entry) => this.localizeEntry(entry, language, now))
   }
 
   getCounts(): IslandCounts {

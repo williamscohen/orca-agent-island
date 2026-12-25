@@ -90,11 +90,30 @@ describe('panel remote Bot avatar controller behavior', () => {
     toggleRemoteBotPicker(control, 'bot:live')
     toggleRemoteBotPicker(control, 'bot:gone')
     recordRemoteBotAvatarError(control, 'bot:gone', 'old error')
+    recordRemoteBotAvatarError(control, 'bot:live', 'live error')
     rememberRemoteBotSelection(control, { key: 'bot:live', avatar: 'mascot:A1' })
+    rememberRemoteBotSelection(control, {
+      key: 'bot:gone',
+      avatar: 'mascot:B2',
+      avatarColor: '#112233'
+    })
+    expect(control.expanded.size).toBe(2)
     pruneRemoteBotControlState(control, [{ key: 'bot:live' }])
+    // Offline keys lose expanded/error/selection state; live keys keep theirs.
     expect([...control.expanded]).toEqual(['bot:live'])
     expect(control.errors.has('bot:gone')).toBe(false)
+    expect(control.errors.get('bot:live')).toBe('live error')
     expect(remoteBotSelectedMascotsRecord(control)).toEqual({ 'bot:live': 'mascot:A1' })
+    expect(control.selectedColors.has('bot:gone')).toBe(false)
+    expect(isRemoteBotPickerExpanded(control, 'bot:live')).toBe(true)
+    expect(isRemoteBotPickerExpanded(control, 'bot:gone')).toBe(false)
+
+    // An empty live list (e.g. state without remoteBots) clears everything.
+    pruneRemoteBotControlState(control, [])
+    expect(control.expanded.size).toBe(0)
+    expect(control.errors.size).toBe(0)
+    expect(control.selectedMascots.size).toBe(0)
+    expect(control.selectedColors.size).toBe(0)
   })
 
   it('builds mascot click payloads and preserves an existing colour', () => {

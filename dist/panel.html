@@ -2911,6 +2911,21 @@ html.light .brand-mark {
     state.expanded.add(key);
     return true;
   }
+  function pruneRemoteBotControlState(state, bots) {
+    const live = new Set(bots.map((bot) => bot.key));
+    for (const key of [...state.expanded]) {
+      if (!live.has(key)) state.expanded.delete(key);
+    }
+    for (const key of [...state.errors.keys()]) {
+      if (!live.has(key)) state.errors.delete(key);
+    }
+    for (const key of [...state.selectedMascots.keys()]) {
+      if (!live.has(key)) state.selectedMascots.delete(key);
+    }
+    for (const key of [...state.selectedColors.keys()]) {
+      if (!live.has(key)) state.selectedColors.delete(key);
+    }
+  }
   function validMascotKey(key) {
     return typeof key === "string" && REMOTE_BOT_MASCOT_KEY_PATTERN.test(key);
   }
@@ -3035,13 +3050,17 @@ html.light .brand-mark {
     if (error instanceof Error && error.message) return error.message;
     return String(error ?? "未知错误");
   }
+  function setCurrentState(next) {
+    current = next;
+    pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? []);
+  }
   function adoptState(value) {
     if (!isRecord(value)) return false;
     if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
       return false;
     }
     if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
-    current = value;
+    setCurrentState(value);
     loading = false;
     connectError = null;
     return true;
@@ -3351,7 +3370,7 @@ html.light .brand-mark {
   }
   function setScaleOptimistic(scale) {
     if (!current) return;
-    current = { ...current, settings: { ...current.settings, islandScale: scale } };
+    setCurrentState({ ...current, settings: { ...current.settings, islandScale: scale } });
   }
   function scheduleScaleLiveUpdate(scale) {
     scaleLiveValue = scale;
@@ -3376,7 +3395,10 @@ html.light .brand-mark {
       }
       if (sliderDragging) {
         if (scaleDraft !== null && current) {
-          current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } };
+          setCurrentState({
+            ...current,
+            settings: { ...current.settings, islandScale: scaleDraft }
+          });
         }
         return;
       }
@@ -3819,7 +3841,10 @@ html.light .brand-mark {
         if (!adoptState(state)) return;
         if (sliderDragging) {
           if (scaleDraft !== null && current) {
-            current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } };
+            setCurrentState({
+              ...current,
+              settings: { ...current.settings, islandScale: scaleDraft }
+            });
           }
         }
         render();

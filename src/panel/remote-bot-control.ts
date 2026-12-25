@@ -50,7 +50,8 @@ export function isRemoteBotPickerExpanded(
   return state.expanded.has(key)
 }
 
-/** Collapses pickers for keys that no longer exist; other keys stay open. */
+/** Collapses pickers and drops selection/error state for keys that no longer
+ *  exist; live keys stay open and keep their local state. */
 export function pruneRemoteBotControlState(
   state: RemoteBotControlState,
   bots: readonly Pick<RemoteBotSummary, 'key'>[]
@@ -61,6 +62,12 @@ export function pruneRemoteBotControlState(
   }
   for (const key of [...state.errors.keys()]) {
     if (!live.has(key)) state.errors.delete(key)
+  }
+  for (const key of [...state.selectedMascots.keys()]) {
+    if (!live.has(key)) state.selectedMascots.delete(key)
+  }
+  for (const key of [...state.selectedColors.keys()]) {
+    if (!live.has(key)) state.selectedColors.delete(key)
   }
 }
 

@@ -2127,3 +2127,98 @@ describe('dedicated Bot fallback avatar and remote Bot avatar picker', () => {
     expect(textOf(byClass(doc, 'remote-bot-avatar-emoji')[0])).toBe('<b>💥</b>')
   })
 })
+
+describe('idle remote Bot preview fallback to availableMascots', () => {
+  function idleRemoteState(patch: Partial<IslandStateView> = {}): IslandStateView {
+    return {
+      ...stateWithItems([], { avatars: {} }),
+      remoteBots: [
+        {
+          key: 'bot:remote-alpha',
+          botId: 'remote-alpha',
+          name: 'RemoteAlpha',
+          serverName: 'server-a',
+          selector: 'server-a',
+          autoAvatar: 'mascot:A1',
+          autoAvatarColor: '#112233',
+          effectiveAvatarKey: 'mascot:A1',
+          effectiveAvatarBg: '#112233',
+          hasOverride: true
+        }
+      ],
+      availableMascots: [{ id: 'A1', key: 'mascot:A1', dataUri: SAFE_WEBP_URI }],
+      ...patch
+    }
+  }
+
+  it('renders the selected mascot thumbnail for an idle Bot with no items and an empty avatars map', () => {
+    const state = idleRemoteState()
+    expect(state.items).toEqual([])
+    expect(state.avatars).toEqual({})
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const row = byClass(doc, 'remote-bot-row')[0]
+    const preview = byClass(row, 'remote-bot-avatar-preview')[0]
+    expect(preview.attrs.class).toBe('remote-bot-avatar-preview')
+    expect(preview.attrs.style).toBe('background-color:#112233')
+    const img = allElements(preview).find((el) => el.tag === 'img')!
+    expect(img).toBeDefined()
+    expect(img.attrs.src).toBe(SAFE_WEBP_URI)
+    expect(img.attrs.class).toBe('item-avatar-img')
+    expect(byClass(row, 'remote-bot-avatar-fallback')).toHaveLength(0)
+    expect(html).not.toContain('remote-bot-avatar-fallback"')
+  })
+
+  it('prefers state.avatars when present, validates both URIs, and keeps the Bot fallback when nothing is usable', () => {
+    // Referenced state.avatars entry wins over the mascot list copy.
+    const referenced = renderRemoteBotAvatars(
+      idleRemoteState({
+        avatars: { 'mascot:A1': SAFE_PNG_URI },
+        availableMascots: [{ id: 'A1', key: 'mascot:A1', dataUri: SAFE_WEBP_URI }]
+      })
+    )
+    const referencedDoc = parseHtml(referenced)
+    assertSafeAvatarDom(referencedDoc, referenced)
+    expect(
+      allElements(byClass(referencedDoc, 'remote-bot-avatar-preview')[0]).find((el) => el.tag === 'img')
+        ?.attrs.src
+    ).toBe(SAFE_PNG_URI)
+
+    // An unsafe state.avatars value never renders; a validated mascot URI still can.
+    const unsafeAvatar = renderRemoteBotAvatars(
+      idleRemoteState({
+        avatars: { 'mascot:A1': 'javascript:alert(1)' },
+        availableMascots: [{ id: 'A1', key: 'mascot:A1', dataUri: SAFE_PNG_URI }]
+      })
+    )
+    const unsafeAvatarDoc = parseHtml(unsafeAvatar)
+    assertSafeAvatarDom(unsafeAvatarDoc, unsafeAvatar)
+    expect(unsafeAvatar).not.toContain('javascript:')
+    expect(
+      allElements(byClass(unsafeAvatarDoc, 'remote-bot-avatar-preview')[0]).find((el) => el.tag === 'img')
+        ?.attrs.src
+    ).toBe(SAFE_PNG_URI)
+
+    // No available mascots -> dedicated Bot glyph fallback (no brand, no img).
+    const empty = renderRemoteBotAvatars(idleRemoteState({ availableMascots: [] }))
+    const emptyDoc = parseHtml(empty)
+    assertSafeAvatarDom(emptyDoc, empty)
+    expect(byClass(emptyDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(allElements(emptyDoc).some((el) => el.tag === 'img')).toBe(false)
+
+    // Unsafe mascot URIs are filtered by sanitizePanelMascots -> fallback.
+    const unsafeMascot = renderRemoteBotAvatars(
+      idleRemoteState({
+        availableMascots: [
+          { id: 'A1', key: 'mascot:A1', dataUri: 'https://example.invalid/a.webp' as unknown as string }
+        ]
+      })
+    )
+    const unsafeMascotDoc = parseHtml(unsafeMascot)
+    assertSafeAvatarDom(unsafeMascotDoc, unsafeMascot)
+    expect(byClass(unsafeMascotDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(unsafeMascot).not.toContain('<img')
+    expect(unsafeMascot).not.toContain('https://')
+  })
+})

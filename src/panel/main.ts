@@ -46,6 +46,7 @@ import {
   buildMascotSetInput,
   buildResetInput,
   createRemoteBotControlState,
+  pruneRemoteBotControlState,
   recordRemoteBotAvatarError,
   rememberRemoteBotSelection,
   remoteBotErrorsRecord,
@@ -105,13 +106,20 @@ function describeError(error: unknown): string {
   return String(error ?? '未知错误')
 }
 
+/** Single write point for the panel's current state: keeps remote-Bot picker
+ *  state (expanded keys / errors / selection) aligned with the live Bot list. */
+function setCurrentState(next: IslandStateView): void {
+  current = next
+  pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? [])
+}
+
 function adoptState(value: unknown): value is IslandStateView {
   if (!isRecord(value)) return false
   if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
     return false
   }
   if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
-  current = value as unknown as IslandStateView
+  setCurrentState(value as unknown as IslandStateView)
   loading = false
   connectError = null
   return true
@@ -511,7 +519,7 @@ function updateScaleReadout(scale: number): void {
 
 function setScaleOptimistic(scale: number): void {
   if (!current) return
-  current = { ...current, settings: { ...current.settings, islandScale: scale } }
+  setCurrentState({ ...current, settings: { ...current.settings, islandScale: scale } })
 }
 
 function scheduleScaleLiveUpdate(scale: number): void {
@@ -538,7 +546,10 @@ async function sendScaleLive(scale: number): Promise<void> {
     }
     if (sliderDragging) {
       if (scaleDraft !== null && current) {
-        current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+        setCurrentState({
+          ...current,
+          settings: { ...current.settings, islandScale: scaleDraft }
+        })
       }
       return
     }
@@ -1029,7 +1040,10 @@ function boot(): void {
         // while dragging so the range input under the pointer is not rebuilt,
         // while other sections still receive real updates.
         if (scaleDraft !== null && current) {
-          current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+          setCurrentState({
+            ...current,
+            settings: { ...current.settings, islandScale: scaleDraft }
+          })
         }
       }
       render()

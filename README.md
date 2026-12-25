@@ -30,7 +30,7 @@ All screenshots below are rendered from the real `dist/panel.html` and the real 
 | Dark desktop · right dock | Light desktop · bottom dock |
 | --- | --- |
 | ![Dark desktop with right-side vertical capsule and hover card](docs/screenshots/island-dark.png) | ![Light desktop with bottom horizontal capsule and hover card](docs/screenshots/island-light.png) |
-| Right-side vertical capsule + hover details card, with Claude, Codex, DeepSeek, Antigravity brand icons, an emoji Bot avatar, and needs-attention / working / done states. | Bottom-docked horizontal capsule + upward details card, showing the 16 px uncut soft shadow and complete horizontal layout. |
+| Right-side vertical capsule + hover details card, with Claude, Codex, DeepSeek, Antigravity brand icons, a cartoon Bot avatar, and needs-attention / working / done states. | Bottom-docked horizontal capsule + upward details card, showing the 16 px uncut soft shadow and complete horizontal layout. |
 
 | Dark console | Light console |
 | --- | --- |
@@ -144,7 +144,7 @@ README.md                 English documentation (this file)
 README.zh-CN.md           Simplified Chinese documentation
 .github/workflows/
   ci.yml                  plugin checks + Helper Linux/Windows/macOS tests + three-platform Release builds
-  release.yml             on v* tag: build assets, generate SHA256SUMS.txt, create a Release for manual publication
+  release.yml             on helper-v* tag: build assets, generate SHA256SUMS.txt, create draft Release vX.Y.Z
 ```
 
 ## Development and build
@@ -244,25 +244,30 @@ Notes:
 
 ### v0.1.0 release
 
-- `v0.1.0` tag was pushed once on the `main` squash commit `b8eba5034106b1c5ba754564bbab649dc8b2f312`.
-- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) completed successfully: three platform builds plus the Release publication job generated the checksums and assets.
-- The official GitHub Release `Agent Island v0.1.0` (tag `v0.1.0`) publishes the three Helper assets and `SHA256SUMS.txt`. Do not move, delete, or re-push the `v0.1.0` tag because rebuild timestamps would change the binary hashes and invalidate the embedded digests.
-- The four release assets were downloaded and verified locally against `SHA256SUMS.txt`; their three SHA-256 values are embedded in `src/helper-manifest.ts` (`HELPER_SHA256['0.1.0']`).
+- Release workflow run [`51713068677`](https://github.com/williamscohen/orca-agent-island/actions/runs/51713068677) built and verified the three platform Helper assets plus `SHA256SUMS.txt` on M1 (`b8eba5034106b1c5ba754564bbab649dc8b2f312`); the three SHA-256 values are backfilled in `src/helper-manifest.ts` (`HELPER_SHA256['0.1.0']`), and the four release assets were downloaded and verified locally against `SHA256SUMS.txt`.
+- The official GitHub Release `Agent Island v0.1.0` (tag `v0.1.0`) publishes the three Helper assets and `SHA256SUMS.txt`. The release tag `v0.1.0` is placed on the release commit `M2` (the PR #2 merge into `main` that contains the backfilled digests and store resources).
+- `.github/workflows/release.yml` is triggered only by `helper-v*` tags, so placing `v0.1.0` on `M2` does not rebuild or overwrite the assets verified by run `51713068677`. Never move, delete, or re-push a published release tag, because rebuild timestamps would change the binary hashes and invalidate the embedded digests.
 
-`.github/workflows/release.yml` runs only for `v*` tag pushes (never for PR/CI):
+`.github/workflows/release.yml` runs only for `helper-v*` tag pushes (never for PR/CI or plain plugin release tags):
 
 Permissions are least-privilege: top-level `permissions: contents: read`, with only the `release` job raised to `contents: write`; build/upload jobs stay read-only.
 
-1. Build Release binaries on the three-platform matrix and upload artifacts.
-2. The `release` job downloads all artifacts and writes `SHA256SUMS.txt` in fixed order:
+Staged release flow:
+
+1. Push `helper-vX.Y.Z`: the three-platform matrix builds the Helper binaries, the `release` job downloads all artifacts and writes `SHA256SUMS.txt` in fixed order, then creates draft Release `vX.Y.Z`.
+2. Open a PR to backfill the SHA-256 digests and store resources, and merge it into `main` (`M2`).
+3. Place annotated tag `vX.Y.Z` on `M2` (since the workflow only triggers on `helper-v*`, this does not rebuild or overwrite assets) and publish Release `vX.Y.Z`.
+4. Add the plugin to the Orca community directory from `M2`; `releases.lock.json` locks the complete release commit containing the real digests and store images.
+
+The `release` step guards tag safety: it strips the `helper-` prefix into `RELEASE_TAG`, validates `^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$` and fails on invalid names, queries an existing Release with `gh release view "$RELEASE_TAG" --json isDraft -q .isDraft` and uploads with `--clobber` only when `isDraft` is `true`, refuses with a non-zero exit if the Release is already published, and creates a new Release with `gh release create "$RELEASE_TAG" ... --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes`.
+
+The generated `SHA256SUMS.txt` contains, in fixed order:
 
    ```text
    orca-agent-island-helper-win32-x64.exe
    orca-agent-island-helper-darwin-arm64
    orca-agent-island-helper-darwin-x64
    ```
-
-3. Uses `gh release create "$TAG" ...` with the workflow's unpublished-release flag to create a Release held for manual publication and uploads the three binaries plus `SHA256SUMS.txt` (or `gh release upload "$TAG" ... --clobber` if the Release already exists).
 
 ## Download and SHA-256 verification (v0.1.0)
 

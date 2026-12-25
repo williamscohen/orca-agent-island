@@ -2,7 +2,7 @@
 
 Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件（Rust crate，位于 `helper/`），**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、Release workflow、v0.1.0 发布进度、校验值回填、商店资产，以及未签名二进制的用户指引。
 
-> **当前状态（v0.1.0）：** `v0.1.0` annotated tag 已推送到 `main` 的 squash 提交 `b8eba5034106b1c5ba754564bbab649dc8b2f312`；Release workflow run `51713068677` 已成功完成三平台构建与 draft Release 任务，`SHA256SUMS.txt` 与全部资产已验证。`src/helper-manifest.ts` 的 `HELPER_SHA256['0.1.0']` 三项摘要已按 `SHA256SUMS.txt` 回填（见第 4 节）。GitHub Release 仍为 **draft**（`Agent Island v0.1.0`，tag_name `v0.1.0`，draft=true，prerelease=false），后续由维护者在 Stage 2 手动 Publish；**Publish 前后都绝不移动、删除或重推 `v0.1.0` tag**（重新构建会改变 PE 时间戳/二进制哈希，破坏已回填摘要），也不要修改/重跑 Release workflow 或编辑 draft 资产。
+> **当前状态（v0.1.0）：** `v0.1.0` annotated tag 当前仍指向 M1 `b8eba5034106b1c5ba754564bbab649dc8b2f312`，但**尚未公开/未上架**；Release workflow run `51713068677` 已在 M1 上成功构建并验证三平台资产与 `SHA256SUMS.txt`，draft Release（`Agent Island v0.1.0`，tag_name `v0.1.0`，draft=true，prerelease=false）保持同一批资产。`src/helper-manifest.ts` 的 `HELPER_SHA256['0.1.0']` 三项摘要已按 `SHA256SUMS.txt` 回填（见第 4 节）。PR #2 负责回填摘要/商店资产，并将 `.github/workflows/release.yml` 的触发 tag 解耦为 `helper-v*`。Stage 2 计划：合并 PR #2 得到 `M2` 后，将**尚未公开**的 `v0.1.0` tag 一次性指向 `M2`（因触发器已是 `helper-v*`，不会触发重建或覆盖 run `51713068677` 的已验证资产；draft Release 保持同一资产），随后 Publish draft Release `v0.1.0`，并添加 `orca-plugin` topic/社区目录收录 `M2`（`releases.lock.json` 锁定 `M2`）。**已公开/已发布（Publish 后或社区目录已收录）的 tag 绝不移动、删除或重推，绝不覆盖已公开 Release 资产；不要修改/重跑 Release workflow 或编辑/替换 run `51713068677` 产出的 draft 资产/已回填摘要。**
 
 ## 1. 平台与资产名
 
@@ -26,7 +26,7 @@ be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb  orca-agent-isl
 114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6  orca-agent-island-helper-darwin-x64
 ```
 
-draft Release 由维护者手动 Publish 后，下载地址固定为：
+Release 由维护者发布后，下载地址固定为：
 
 ```
 https://github.com/williamscohen/orca-agent-island/releases/download/v<HELPER_VERSION>/<asset>
@@ -79,9 +79,16 @@ Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 
 ## 3. Release 流程与 v0.1.0 进度
 
-Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: ["v*"]`），普通提交、PR 与 `ci.yml` 都不会触发它。权限遵循最小化原则：顶层 `permissions: contents: read`，仅 `release` 任务声明 `contents: write`（用于创建/更新 draft Release），三平台构建任务只读。
+Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.tags: ["helper-v*"]`），普通提交、PR、普通插件发布 tag `vX.Y.Z` 与 `ci.yml` 都不会触发它。权限遵循最小化原则：顶层 `permissions: contents: read`，仅 `release` 任务声明 `contents: write`（用于创建/更新 draft Release），三平台构建任务只读。
 
-流程（供后续版本参考）：
+分阶段发版流程（当前 v0.1.0 与后续版本统一遵循）：
+
+1. **推送 `helper-vX.Y.Z`**：触发三平台构建矩阵生成 Helper 二进制；`release` 任务下载全部 artifact、生成 `SHA256SUMS.txt` 并创建 draft Release `vX.Y.Z`。
+2. **PR 回填并合入**：开 PR 回填 SHA-256 摘要与商店资源并合入 `main`（得到 `M2`）。
+3. **移动未公开插件 tag 并发布**：将 annotated tag `vX.Y.Z` 打在 `M2` 上；因为 Release workflow 仅触发于 `helper-v*`，在 `M2` 上推送 `vX.Y.Z` 不触发重建/覆盖已验证资产；随后在 GitHub Release 页面 Publish Release `vX.Y.Z`。
+4. **社区目录收录**：以 `M2` 收录插件（`releases.lock.json` 锁定含真实摘要与商店图片的完整发布提交）。
+
+流程细节（供后续版本参考）：
 
 1. **构建矩阵**（与 `ci.yml` 的 helper-build 相同）：
    - `windows-latest`：`cargo build --release --locked --manifest-path helper/Cargo.toml --target x86_64-pc-windows-msvc` → `orca-agent-island-helper-win32-x64.exe`
@@ -102,27 +109,36 @@ Release workflow **只在向仓库推送 `v*` tag 时触发**（`on.push.tags: [
      ```
 
      文件内容应为三行 `<64位小写hex>  <资产名>`，顺序与上面一致；
-   - 使用 `gh release create "$TAG" ... --draft --title "Agent Island ${TAG}" --generate-notes` 创建 **draft** Release 并上传 3 个二进制与 `SHA256SUMS.txt`；若同名 Release 已存在（例如重跑工作流）则改为 `gh release upload "$TAG" ... --clobber`。
-3. **不会自动公开发布**：workflow 只创建/更新 draft；Owner 需在 GitHub Release 页面检查资产完整性与校验和后再手动点击 Publish。
+   - `Create or update draft release` step（`shell: bash`，`set -euo pipefail`，`GH_TOKEN` 已配置）执行：
+     - 从 `GITHUB_REF_NAME` 剥离 `helper-` 前缀：`RELEASE_TAG="${GITHUB_REF_NAME#helper-}"`；
+     - 严格正则校验 tag：`if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then ... exit 1; fi`；
+     - 用 `gh release view "$RELEASE_TAG" --json isDraft -q .isDraft` 查询已有 Release：
+       - 若 `IS_DRAFT == "true"`（仍是 draft）：仅执行 `gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber`；
+       - 若 `IS_DRAFT != "true"`（已公开正式版）：输出 `::error::Release ${RELEASE_TAG} is already published; refusing to overwrite assets.` 并 `exit 1`，**绝不覆盖已公开资产**；
+       - 若 Release 尚不存在（`gh release view` 失败）：执行 `gh release create "$RELEASE_TAG" "${ASSETS[@]}" --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes`。
+3. **不会自动公开发布**：workflow 只创建/更新 draft 且拒绝覆盖已公开 Release；维护者确认资产完整后手动点击 Publish。
 
 ### v0.1.0 已完成 / 待完成清单
 
 **已完成（Stage 1）**
 
-- [x] `v0.1.0` tag 一次性推送到 `main` 的 M1 `b8eba5034106b1c5ba754564bbab649dc8b2f312`；避免再次触碰 tag。
-- [x] Release workflow run `51713068677` 成功（3 个平台构建 + `Draft GitHub Release with checksums` 共 4/4 jobs）；draft Release 已生成，tag_name `v0.1.0`、name `Agent Island v0.1.0`、draft=true、prerelease=false、target_commitish `main`。
+- [x] `v0.1.0` annotated tag 当前指向 M1 `b8eba5034106b1c5ba754564bbab649dc8b2f312`（**尚未公开/未上架**；按 Stage 2 计划一次性移至 `M2`）。
+- [x] Release workflow run `51713068677` 成功（3 个平台构建 + `Draft GitHub Release with checksums` 共 4/4 jobs），并由 M1 生成 draft Release（`Agent Island v0.1.0`，tag_name `v0.1.0`，draft=true，prerelease=false，target_commitish `main`）。
 - [x] 4 个资产已下载到本地并用 `sha256sum -c` 验证：三个二进制字节数与摘要见第 1 节，`SHA256SUMS.txt` 311 字节。
 - [x] `src/helper-manifest.ts` 已回填三个摘要；`test/helper-manifest.test.ts` 断言默认清单与 `SHA256SUMS.txt` 一致，并保留注入空/非法清单的占位拒绝测试。
 - [x] 商店资产已生成并纳入 PR #2：`assets/icon.png`（512×512）、`docs/screenshots/cover.png`（1600×1000）、`docs/screenshots/{island-dark,island-light,console-dark,console-light}.png`（1440×900）；`orca-plugin.json` 已添加 `icon`、`cover`、`screenshots` 字段；`scripts/capture-panel-demo.mjs` 可复现生成全部资产。
+- [x] PR #2 已将 `.github/workflows/release.yml` 触发 tag 解耦为 `helper-v*`（含剥离前缀/严格 semver 校验/仅 draft 可 `--clobber`/已公开拒绝覆盖/新建 `--draft --target main`），并同步 README 与本文档的新发版流程。
 
 **待完成（Stage 2，由维护者手动执行）**
 
-- [ ] 审阅并合并 PR #2（回填摘要、Low #1 安全修复、商店资产、双语文档）。
-- [ ] 在 GitHub Release 页面确认 draft `v0.1.0` 的 3 个二进制与 `SHA256SUMS.txt` 完整后，手动点击 **Publish**（不要在此前声称下载链接已公开）。
+- [ ] 审阅并合并 PR #2（回填摘要、Low #1 安全修复、商店资产、双语文档、`helper-v*` 触发解耦），得到 `M2`（`main` 上的合入提交，包含真实摘要与商店资源）。
+- [ ] 将**尚未公开**的 tag `v0.1.0` 一次性移动到 `M2`（annotated tag）；由于 trigger 已是 `helper-v*`，更新/推送 `v0.1.0` **不会**触发重建或覆盖 run `51713068677` 的已验证资产，draft Release 保持同一批资产。
+- [ ] 确认 draft Release `v0.1.0` 仍包含原 3 个二进制与 `SHA256SUMS.txt`（不得编辑/替换），随后手动点击 **Publish**。
 - [ ] Publish 后核对公开下载 URL 与 `SHA256SUMS.txt`，在干净缓存下点击「下载并启用桌面悬浮岛」做端到端验证。
-- [ ] 如后续配置 Windows 代码签名证书与 Apple Developer ID + notarization，可更新 workflow 并在**新版本**上发布；不要重推 `v0.1.0` tag。
+- [ ] 添加 `orca-plugin` topic，并以 `M2` 提交社区目录收录申请（`releases.lock.json` 将 `williamscohen.agent-island@0.1.0` 锁定到 `M2`）。
+- [ ] 如后续配置 Windows 代码签名证书与 Apple Developer ID + notarization，可更新 workflow 并在**新版本**上发布；绝不重推已公开 tag。
 
-**绝对不要做**：移动/删除/重推 `v0.1.0` tag；修改或重跑 v0.1.0 Release workflow；编辑或替换 draft Release 资产；用重新构建的二进制覆盖已回填摘要。
+**红线**：**已公开/已发布（Publish 后或社区目录已收录）的 tag 绝不移动、删除或重推，绝不覆盖已公开 Release 资产**；当前尚未公开的 `v0.1.0` 仅在 Stage 2 按上述计划一次性移至 `M2`，且因 `release.yml` 仅触发于 `helper-v*` 不会重建。不要重跑/修改 v0.1.0 Release workflow，不要编辑或替换 run `51713068677` 产出的 draft 资产，不要用重新构建的二进制覆盖已回填摘要。
 
 ## 4. SHA-256 回填位置与记录
 
@@ -154,7 +170,7 @@ v0.1.0 回填与验证步骤（同样适用于后续版本的历史流程）：
    orca plugin validate .
    node scripts/validate-plugin.mjs
    ```
-7. 提交更新后的 `src/helper-manifest.ts`、`test/helper-manifest.test.ts`、相关测试与 `dist/`，推送后在 GitHub Release 页面手动 Publish（不得重推 tag）。
+7. 提交更新后的 `src/helper-manifest.ts`、`test/helper-manifest.test.ts`、相关测试与 `dist/`，按第 3 节分阶段流程合入后，再将 annotated tag `vX.Y.Z` 打在发布提交上并手动 Publish（绝不重推已公开 tag）。
 
 ## 5. 构建产物、商店资产与提交
 

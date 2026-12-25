@@ -745,7 +745,10 @@ mod tests {
         brand_row.avatar_key = Some("brand:qwen-code".into());
         let mut bot_row = item("bot-row");
         bot_row.avatar_key = Some("upload:v1:active".into());
-        state.apply(WorkerMessage::Snapshot(snapshot(1, vec![brand_row, bot_row])));
+        state.apply(WorkerMessage::Snapshot(snapshot(
+            1,
+            vec![brand_row, bot_row],
+        )));
         for key in ["brand:qwen-code", "upload:v1:active"] {
             assert!(
                 state

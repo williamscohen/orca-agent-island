@@ -35,11 +35,26 @@ const helperCssPath = join(helperDir, 'styles.css');
 const helperJsPath = join(helperDir, 'app.js');
 const brandDataPath = join(root, 'src', 'agent-brand-data.json');
 const brandPngPath = join(root, 'src', 'agent-brand-icons.generated.json');
+const manifestSourcePath = join(root, 'src', 'helper-manifest.ts');
 
 const DEMO_NOW = 1_700_000_100_000;
-const MANIFEST_DIGEST = 'e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019';
 const BOT_AVATAR_KEY = 'cartoon:demo-bot';
 const HELPER_SCALE = 1.3;
+
+// Reads the `win32-x64` digest for a helper version directly from the static
+// `src/helper-manifest.ts` source (text parsing only, no code evaluation) so
+// the demo Helper status always shows the real embedded manifest digest.
+function readManifestDigest(version = '0.1.1', platform = 'win32-x64') {
+  const source = readFileSync(manifestSourcePath, 'utf8');
+  const block = new RegExp(`'${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'\\s*:\\s*\\{([^}]*)\\}`).exec(source);
+  if (!block) throw new Error(`missing HELPER_SHA256['${version}'] in src/helper-manifest.ts`);
+  const entry = new RegExp(`'${platform.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'\\s*:\\s*'([^']*)'`).exec(block[1]);
+  const digest = entry ? entry[1] : '';
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new Error(`invalid ${platform} digest for ${version} in src/helper-manifest.ts`);
+  }
+  return digest;
+}
 
 const IMAGE_LIMITS = {
   'assets/icon.png': { width: 512, height: 512, bytes: 256 * 1024 },
@@ -326,7 +341,7 @@ function panelItems() {
   ];
 }
 
-function panelState(theme, avatars) {
+function panelState(theme, avatars, manifestDigest) {
   const items = panelItems();
   const counts = {
     working: 2,
@@ -362,11 +377,11 @@ function panelState(theme, avatars) {
       cached: true,
       customPath: '',
       manifestReady: true,
-      manifestDigest: MANIFEST_DIGEST,
+      manifestDigest,
       running: true,
       pid: 4242,
       readyAt: DEMO_NOW - 600000,
-      helperVersion: '0.1.0',
+      helperVersion: '0.1.1',
       lastError: null,
       summary: 'Helper 正在运行，负责绘制桌面悬浮岛。'
     },
@@ -1226,6 +1241,39 @@ function pngDimensions(path) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
+const ALLOWED_PNG_CHUNKS = new Set(['IHDR', 'IDAT', 'IEND']);
+
+// Store assets must contain only IHDR / IDAT / IEND chunks (no color-profile,
+// text, or physical-pixel metadata). Returns the ordered chunk types.
+function pngChunkTypes(path) {
+  const bytes = readFileSync(path);
+  if (bytes.length < 8 || bytes.toString('ascii', 1, 4) !== 'PNG') {
+    throw new Error(`${path} is not a PNG`);
+  }
+  let offset = 8;
+  const types = [];
+  while (offset + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    types.push(type);
+    offset += 12 + length;
+    if (type === 'IEND') break;
+  }
+  if (offset !== bytes.length) {
+    throw new Error(`${path}: unexpected bytes after IEND`);
+  }
+  if (types[0] !== 'IHDR' || types[types.length - 1] !== 'IEND') {
+    throw new Error(`${path}: PNG must start with IHDR and end with IEND`);
+  }
+  for (const type of types) {
+    if (!ALLOWED_PNG_CHUNKS.has(type)) {
+      throw new Error(`${path}: disallowed PNG chunk ${type} (only IHDR/IDAT/IEND allowed)`);
+    }
+  }
+  if (!types.includes('IDAT')) throw new Error(`${path}: PNG has no IDAT chunk`);
+  return types;
+}
+
 function capture(browser, { name, width, height, theme, html, outPath, tempDir }) {
   const htmlPath = join(tempDir, `${name}.html`);
   const profileDir = join(tempDir, `profile-${name}`);
@@ -1286,6 +1334,7 @@ function capture(browser, { name, width, height, theme, html, outPath, tempDir }
     if (bytes > limit.bytes) {
       throw new Error(`${name}: ${bytes} bytes exceeds limit ${limit.bytes}`);
     }
+    pngChunkTypes(stagedPath);
     renameSync(stagedPath, outPath);
     moved = true;
     console.log(`[assets] ${name}: ${dimensions.width}x${dimensions.height} theme=${theme} ${bytes} bytes`);
@@ -1359,9 +1408,11 @@ try {
   const helperLightSrc = pathToFileURL(helperLightPath).href;
 
   // 1. Real control panel, dark and light themes.
+  const manifestDigest = readManifestDigest();
+  console.log(`[assets] helper manifest digest (0.1.1 win32-x64): ${manifestDigest}`);
   const consoleBytes = {};
   for (const theme of ['dark', 'light']) {
-    const state = panelState(theme, panelAvatars);
+    const state = panelState(theme, panelAvatars, manifestDigest);
     const html = buildPanelHtml(theme, state);
     consoleBytes[theme] = capture(browser, {
       name: `console-${theme}`,
@@ -1433,6 +1484,10 @@ try {
     join(outDir, 'console-dark.png'),
     join(outDir, 'console-light.png')
   ];
+  for (const file of manifestAssets) {
+    const chunks = [...new Set(pngChunkTypes(file))];
+    console.log(`[assets] ${file}: chunks ${chunks.join(',')}`);
+  }
   const total = manifestAssets.reduce((sum, file) => sum + statSync(file).size, 0);
   if (total > 8 * 1024 * 1024) {
     throw new Error(`manifest images total ${total} bytes exceeds 8 MB`);

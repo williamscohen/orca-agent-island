@@ -31,6 +31,8 @@ import {
   type BotAvatarSnapshot
 } from './bot-avatar'
 import { createOrcaCli, type OrcaCli } from './cli'
+import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
+import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
 import {
   HelperManager,
   type FetchLike,
@@ -1095,14 +1097,28 @@ export class AgentIslandRuntime {
   ): IslandItemView {
     const workspacePath = this.tracker.getEntryWorkspacePath(raw.id)
     const record = matchBotRecordForAgentItem(raw, workspacePath, avatarSnapshot)
-    if (!record) return raw
-    let item = applyBotAvatarFields(raw, record)
-    if (!item.botName) item = { ...item, botName: record.name }
-    const target = item.target
-    if (!target || target.type === 'workspace') {
-      const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id))
-      if (chatId) {
-        item = { ...item, target: { type: 'bot_chat', bot: record.name, chatId } }
+    let item = raw
+    if (record) {
+      item = applyBotAvatarFields(raw, record)
+      if (!item.botName) item = { ...item, botName: record.name }
+      const target = item.target
+      if (!target || target.type === 'workspace') {
+        const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id))
+        if (chatId) {
+          item = { ...item, target: { type: 'bot_chat', bot: record.name, chatId } }
+        }
+      }
+    }
+    // Agents without a Bot avatar get their original PNG brand mark (SVG brand
+    // marks are rendered inline by the panel/helper from the agent name).
+    if (!item.avatarKey && !item.avatarEmoji) {
+      const brand = agentBrandIconFor(item.agent)
+      if (brand && brand.kind === 'png') {
+        item = {
+          ...item,
+          avatarKey: brand.avatarKey,
+          ...(brand.lightBackdrop ? { avatarBg: BRAND_LIGHT_BACKDROP_BG } : {})
+        }
       }
     }
     return item
@@ -1125,7 +1141,7 @@ export class AgentIslandRuntime {
     const avatarSource = avatarSnapshot?.dataUris ?? this.botTracker.getAvatarDataUris()
     const avatars: Record<string, string> = {}
     for (const key of [...referencedAvatarKeys].sort()) {
-      const uri = avatarSource[key]
+      const uri = brandAvatarDataUri(key) ?? avatarSource[key]
       if (typeof uri === 'string' && uri.length > 0) avatars[key] = uri
     }
     const helper = this.helper.getStatus()

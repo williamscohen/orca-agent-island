@@ -523,12 +523,12 @@ describe('panel Bot avatars, custom position and island scale', () => {
     expect(byClass(doc, 'item-avatar-img')).toHaveLength(0)
     const avatars = byClass(doc, 'item-avatar')
     expect(avatars).toHaveLength(4)
-    // Emoji avatars carry no attacker-controlled style; brand fallbacks use
-    // only their validated hex brand background.
+    // Emoji avatars carry no attacker-controlled style; SVG brand fallbacks
+    // sit on the neutral CSS circle and never emit an inline background.
     expect(avatars[0].attrs.style).toBeUndefined()
     expect(avatars[1].attrs.style).toBeUndefined()
     for (const el of avatars.slice(2)) {
-      expect(el.attrs.style).toMatch(/^background-color:#[0-9A-F]{6}$/)
+      expect(el.attrs.style).toBeUndefined()
     }
     // Short markup-like emoji strings stay literal text (escaped in HTML), while
     // invalid emoji fields fall back to the known Coding Agent brand SVG.
@@ -635,32 +635,32 @@ describe('panel Bot avatars, custom position and island scale', () => {
 })
 
 describe('panel incremental skeleton, static agent brand avatars and slider precision', () => {
-  const AGENT_BRAND_AGENTS = [
-    'claude',
-    'codex',
+  const AGENT_SVG_BRANDS: Record<string, { viewBox: string; inks: string[] }> = {
+    claude: { viewBox: '0 0 24 24', inks: ['#D97757'] },
+    codex: { viewBox: '0 0 24 24', inks: ['currentColor'] },
+    opencode: { viewBox: '0 0 512 512', inks: ['currentColor'] },
+    copilot: { viewBox: '0 0 16 16', inks: ['currentColor'] },
+    aider: { viewBox: '0 0 436 436', inks: ['currentColor'] },
+    pi: { viewBox: '0 0 800 800', inks: ['currentColor'] },
+    grok: { viewBox: '0 0 35 33', inks: ['currentColor'] },
+    droid: { viewBox: '0 0 20 20', inks: ['#000', '#fff'] },
+    omp: { viewBox: '0 0 64 64', inks: ['#9362f4'] },
+    kilo: { viewBox: '0 0 512 512', inks: ['black', '#FAF74F'] }
+  }
+  const AGENT_SVG_AGENTS = Object.keys(AGENT_SVG_BRANDS)
+  const AGENT_PNG_ONLY = [
     'antigravity',
-    'gemini',
+    'hermes',
+    'dsh',
     'deepseek',
     'cursor',
-    'opencode',
-    'hermes',
-    'copilot',
+    'gemini',
     'kimi',
-    'qwen'
+    'qwen',
+    'qwen-code',
+    'trae',
+    'cline'
   ]
-  const AGENT_BRAND_COLORS: Record<string, string> = {
-    claude: '#D97757',
-    codex: '#10A37F',
-    deepseek: '#4D6BFE',
-    antigravity: '#2563EB',
-    gemini: '#4285F4',
-    cursor: '#18181B',
-    opencode: '#334155',
-    hermes: '#D97706',
-    copilot: '#24292F',
-    kimi: '#0EA5E9',
-    qwen: '#6366F1'
-  }
 
   function relativeState(): IslandStateView {
     const base = stateWithItems([botRow({ id: 'bot:item:writer:9', title: 'Alpha' })], {
@@ -995,39 +995,45 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(renderAgentBrandSvg({} as unknown as string, '')).toBeNull()
   })
 
-  it('renders concise static inline SVG brand avatars with no xmlns, links or scripts', () => {
-    for (const agent of AGENT_BRAND_AGENTS) {
+  it('renders concise static inline SVG brand avatars with neutral circles and no xmlns or links', () => {
+    for (const agent of AGENT_SVG_AGENTS) {
+      const spec = AGENT_SVG_BRANDS[agent]
       const svg = renderAgentBrandSvg(agent, '')
       expect(svg, agent).not.toBeNull()
       expect(svg!, agent).toContain('class="item-avatar item-avatar-brand"')
-      expect(svg!, agent).toContain(`style="background-color:${AGENT_BRAND_COLORS[agent]}"`)
-      expect(svg!, agent).toContain('<svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24"')
+      expect(svg!, agent).not.toContain('style="background-color')
+      expect(svg!, agent).toContain(`<svg class="item-avatar-svg" viewBox="${spec.viewBox}"`)
+      for (const ink of spec.inks) expect(svg!, agent).toContain(ink)
       expect(svg!, agent).not.toContain('xmlns')
       expect(svg!, agent).not.toContain('http://')
       expect(svg!, agent).not.toContain('https://')
       expect(svg!, agent).not.toContain('<script')
       expect(svg!, agent).not.toContain('onerror')
+      expect(svg!, agent).not.toContain('gradient')
       const doc = parseHtml(svg!)
       assertSafeDom(doc, svg!)
       expect(byClass(doc, 'item-avatar-brand')).toHaveLength(1)
       expect(allElements(doc).some((el) => el.tag === 'svg')).toBe(true)
       expect(allElements(doc).some((el) => 'xmlns' in el.attrs)).toBe(false)
     }
-    // Aliases map to the same static brand glyph/background.
-    expect(renderAgentBrandSvg('dsh', '')).toBe(renderAgentBrandSvg('deepseek', ''))
-    expect(renderAgentBrandSvg('agy', '')).toBe(renderAgentBrandSvg('antigravity', ''))
+    // SVG aliases resolve to the same static glyph; PNG-only keys stay out of
+    // the inline SVG path (they arrive through `state.avatars`).
     expect(renderAgentBrandSvg('claude-code', '')).toBe(renderAgentBrandSvg('claude', ''))
+    expect(renderAgentBrandSvg('claude-agent-teams', '')).toBe(renderAgentBrandSvg('claude', ''))
+    expect(renderAgentBrandSvg('Claude Code', '')).toBe(renderAgentBrandSvg('claude', ''))
     expect(renderAgentBrandSvg('openai', '')).toBe(renderAgentBrandSvg('codex', ''))
-    expect(renderAgentBrandSvg('cursor-agent', '')).toBe(renderAgentBrandSvg('cursor', ''))
     expect(renderAgentBrandSvg('opencode2', '')).toBe(renderAgentBrandSvg('opencode', ''))
     expect(renderAgentBrandSvg('MysteryAgent', '')).toBeNull()
     expect(renderAgentBrandSvg('', '')).toBeNull()
+    for (const agent of AGENT_PNG_ONLY) {
+      expect(renderAgentBrandSvg(agent, ''), agent).toBeNull()
+    }
 
     const html = renderView(
       stateWithItems([
-        botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'dsh' }),
+        botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'claude' }),
         // A Bot without raster/emoji avatar falls back to its agent brand.
-        botRow({ id: 'bot-brand-row', kind: 'bot', source: 'bot_item', agent: 'hermes', botName: 'Hermes' })
+        botRow({ id: 'bot-brand-row', kind: 'bot', source: 'bot_item', agent: 'codex', botName: 'Codex Bot' })
       ]),
       { now: NOW }
     )
@@ -1038,19 +1044,109 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     for (const avatar of avatars) {
       expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
       expect(allElements(avatar).some((el) => el.tag === 'img')).toBe(false)
+      expect(avatar.attrs.style).toBeUndefined()
     }
-    expect(avatars[0].attrs.style).toBe(`background-color:${AGENT_BRAND_COLORS.deepseek}`)
-    expect(avatars[1].attrs.style).toBe(`background-color:${AGENT_BRAND_COLORS.hermes}`)
     const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
-    expect(panelStyles).toContain('color: #ffffff;')
+    expect(panelStyles).toContain('--ai-brand-bg: #222733;')
+    expect(panelStyles).toContain('--ai-brand-ink: #f4f4f5;')
+    expect(panelStyles).toContain('--ai-brand-bg: #ffffff;')
+    expect(panelStyles).toContain('--ai-brand-ink: #18181b;')
+    expect(panelStyles).toContain('box-shadow: inset 0 0 0 1px var(--ai-brand-border);')
+    expect(panelStyles).not.toContain('#D97757')
+    expect(panelStyles).not.toContain('color: #ffffff;')
     expect(panelStyles).not.toContain('color: var(--ai-primary);')
-    expect(panelStyles).toContain('width: 15px;')
-    expect(panelStyles).toContain('height: 15px;')
+    expect(panelStyles).toContain('width: 16px;')
+    expect(panelStyles).toContain('height: 16px;')
+    // PNG brand avatars are contained at 68% inside the neutral circle; Bot
+    // avatars keep their full-bleed cover treatment.
+    expect(panelStyles).toContain('object-fit: cover;')
+    expect(panelStyles).toContain('object-fit: contain;')
+    expect(panelStyles).toContain('width: 68%;')
+    expect(panelStyles).toContain('height: 68%;')
     // The full HTML uses no external URLs or lazy-loaded data images.
     expect(html).not.toContain('loading="lazy"')
     const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
     expect(renderSource).not.toContain('loading="lazy"')
     expect(renderSource).toContain('decoding="sync"')
+  })
+
+  it('renders PNG brand avatars from state.avatars with pending placeholders and Bot avatar protection', () => {
+    const items: IslandItemView[] = [
+      botRow({
+        id: 'agent-antigravity',
+        kind: 'agent',
+        source: 'terminal',
+        agent: 'antigravity',
+        botName: undefined as unknown as string,
+        avatarKey: 'brand:antigravity'
+      }),
+      botRow({
+        id: 'agent-hermes',
+        kind: 'agent',
+        source: 'terminal',
+        agent: 'hermes',
+        botName: undefined as unknown as string,
+        avatarKey: 'brand:hermes',
+        avatarBg: '#f8fafc'
+      }),
+      botRow({
+        id: 'agent-dsh-pending',
+        kind: 'agent',
+        source: 'terminal',
+        agent: 'dsh',
+        botName: undefined as unknown as string,
+        avatarKey: 'brand:dsh'
+      }),
+      botRow({
+        id: 'bot-mascot',
+        kind: 'bot',
+        source: 'bot_item',
+        avatarKey: 'mascot:A1',
+        avatarBg: '#112233'
+      })
+    ]
+    const state = stateWithItems(items, {
+      avatars: {
+        'brand:antigravity': SAFE_PNG_URI,
+        'brand:hermes': SAFE_WEBP_URI,
+        'mascot:A1': SAFE_PNG_URI
+      }
+    })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const brandImages = byClass(doc, 'item-avatar-brand-img')
+    expect(brandImages).toHaveLength(2)
+    expect(brandImages[0].attrs.style).toBeUndefined()
+    expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
+    for (const avatar of brandImages) {
+      const img = allElements(avatar).find((el) => el.tag === 'img')!
+      expect(img.attrs.class).toBe('item-avatar-img')
+      expect(img.attrs.src).toMatch(/^data:image\/(?:png|webp);base64,/)
+    }
+    // Missing data URI → neutral placeholder, never the old hand-drawn glyph.
+    const pending = byClass(doc, 'item-avatar-brand-pending')
+    expect(pending).toHaveLength(1)
+    expect(pending[0].attrs.style).toBeUndefined()
+    expect(textOf(pending[0])).toBe('D')
+    expect(allElements(pending[0]).some((el) => el.tag === 'svg')).toBe(false)
+    // Bot raster avatars stay full-bleed: no brand class, validated background.
+    const mascot = byClass(doc, 'item-avatar').find(
+      (el) =>
+        el.attrs.class === 'item-avatar' &&
+        allElements(el).some((child) => child.tag === 'img' && child.attrs.src === SAFE_PNG_URI)
+    )!
+    expect(mascot.attrs.class).toBe('item-avatar')
+    expect(mascot.attrs.style).toBe('background-color:#112233')
+
+    // Keyed rows see the avatar change when state.avatars arrives later.
+    const pendingState = stateWithItems([items[2]], { avatars: {} })
+    const arrivedState = stateWithItems([items[2]], { avatars: { 'brand:dsh': SAFE_PNG_URI } })
+    const before = keyedItemRowSnapshots(pendingState)
+    const plan = planKeyedItemRows(before, arrivedState)
+    expect(plan.rows[0].avatarSignature).not.toBe(before[0].avatarSignature)
+    expect(plan.rows[0].preserveAvatar).toBe(false)
+    expect(plan.rows[0].action).toBe('update')
   })
 
   it('shows the exact 114% slider value for islandScale 1.14 with step 1', () => {

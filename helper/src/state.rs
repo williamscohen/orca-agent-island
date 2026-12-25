@@ -49,8 +49,9 @@ pub struct ApplyResult {
     pub avatar_dirty: bool,
 }
 
-/// Hard cap mirrored by the webview cache and the panel state map.
-pub const MAX_AVATARS: usize = 64;
+/// Hard cap mirrored by the webview cache and the panel state map. Holds Bot
+/// avatars (mascot/upload/cartoon) and `brand:<key>` PNG brand icons together.
+pub const MAX_AVATARS: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct SessionState {
@@ -733,6 +734,52 @@ mod tests {
         });
         assert!(replaced.avatar_dirty);
         assert_eq!(state.avatars.len(), MAX_AVATARS);
+    }
+
+    #[test]
+    fn avatar_cap_is_128_and_holds_bot_and_brand_keys_together() {
+        assert_eq!(MAX_AVATARS, 128);
+        let mut state = SessionState::new();
+        let uri = "data:image/png;base64,AAAA";
+        let mut brand_row = item("brand-row");
+        brand_row.avatar_key = Some("brand:qwen-code".into());
+        let mut bot_row = item("bot-row");
+        bot_row.avatar_key = Some("upload:v1:active".into());
+        state.apply(WorkerMessage::Snapshot(snapshot(1, vec![brand_row, bot_row])));
+        for key in ["brand:qwen-code", "upload:v1:active"] {
+            assert!(
+                state
+                    .apply(WorkerMessage::Avatar {
+                        key: key.into(),
+                        data_uri: uri.into(),
+                    })
+                    .avatar_dirty
+            );
+        }
+        // Fill the rest of the cache with brand keys; bot + brand keys coexist.
+        for i in 0..MAX_AVATARS - 2 {
+            assert!(
+                state
+                    .apply(WorkerMessage::Avatar {
+                        key: format!("brand:extra-{i:03}"),
+                        data_uri: uri.into(),
+                    })
+                    .avatar_dirty
+            );
+        }
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        assert!(state.avatars.contains_key("brand:qwen-code"));
+        assert!(state.avatars.contains_key("upload:v1:active"));
+        let inserted = state.apply(WorkerMessage::Avatar {
+            key: "brand:overflow".into(),
+            data_uri: uri.into(),
+        });
+        assert!(inserted.avatar_dirty);
+        assert_eq!(state.avatars.len(), MAX_AVATARS);
+        assert!(state.avatars.contains_key("brand:qwen-code"));
+        assert!(state.avatars.contains_key("upload:v1:active"));
+        assert!(state.avatars.contains_key("brand:overflow"));
+        assert!(!state.avatars.contains_key("brand:extra-000"));
     }
 
     #[test]

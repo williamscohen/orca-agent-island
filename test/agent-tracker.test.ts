@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   AgentTracker,
+  INFER_AGENT_ALIASES,
   countItems,
   deriveAgentState,
   inferAgentKind,
@@ -362,15 +363,16 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     expect(inferAgentKind('Antigravity')).toBe('antigravity')
     expect(inferAgentKind('agy')).toBe('antigravity')
     expect(inferAgentKind('gemini-cli')).toBe('gemini')
-    expect(inferAgentKind('deepseek')).toBe('deepseek')
-    expect(inferAgentKind('dsh')).toBe('deepseek')
-    expect(inferAgentKind('reasonix')).toBe('deepseek')
+    expect(inferAgentKind('deepseek')).toBe('dsh')
+    expect(inferAgentKind('dsh')).toBe('dsh')
+    expect(inferAgentKind('dsb')).toBe('dsh')
+    expect(inferAgentKind('reasonix')).toBe('reasonix')
     expect(inferAgentKind('cursor-agent')).toBe('cursor')
     expect(inferAgentKind('opencode2')).toBe('opencode')
     expect(inferAgentKind('hermes')).toBe('hermes')
     expect(inferAgentKind('copilot')).toBe('copilot')
     expect(inferAgentKind('kimi-k2')).toBe('kimi')
-    expect(inferAgentKind('qwen3')).toBe('qwen')
+    expect(inferAgentKind('qwen3')).toBe('qwen-code')
     expect(inferAgentKind('aider')).toBe('aider')
     expect(inferAgentKind('cline')).toBe('cline')
     expect(inferAgentKind('kiro')).toBe('kiro')
@@ -391,6 +393,78 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     expect(inferAgentKind('__proto__')).toBeUndefined()
     expect(inferAgentKind('hasOwnProperty')).toBeUndefined()
     expect(inferAgentKind('valueOf')).toBeUndefined()
+  })
+
+  it('covers every Orca Coding Agent id and alias through the shared brand resolver', () => {
+    const expected: Record<string, string> = {
+      claude: 'claude',
+      'claude-agent-teams': 'claude',
+      codebuddy: 'codebuddy',
+      openclaude: 'claude',
+      codex: 'codex',
+      autohand: 'autohand',
+      opencode: 'opencode',
+      opencode2: 'opencode',
+      'mimo-code': 'mimo-code',
+      'minimax-code': 'minimax-code',
+      pi: 'pi',
+      omp: 'omp',
+      qoder: 'qoder',
+      'qoder-cn': 'qoder-cn',
+      gemini: 'gemini',
+      antigravity: 'antigravity',
+      aider: 'aider',
+      goose: 'goose',
+      amp: 'amp',
+      kilo: 'kilo',
+      kiro: 'kiro',
+      crush: 'crush',
+      aug: 'aug',
+      cline: 'cline',
+      codebuff: 'codebuff',
+      freebuff: 'freebuff',
+      'command-code': 'command-code',
+      continue: 'continue',
+      cursor: 'cursor',
+      droid: 'droid',
+      kimi: 'kimi',
+      'mistral-vibe': 'mistral-vibe',
+      'qwen-code': 'qwen-code',
+      rovo: 'rovo',
+      hermes: 'hermes',
+      openclaw: 'openclaw',
+      copilot: 'copilot',
+      grok: 'grok',
+      devin: 'devin',
+      ante: 'ante',
+      trae: 'trae',
+      muse: 'muse',
+      zcode: 'zcode',
+      'prime-agent': 'prime-agent',
+      dsh: 'dsh',
+      reasonix: 'reasonix',
+      jcode: 'jcode',
+      dsb: 'dsh',
+      deepseek: 'dsh',
+      qwen: 'qwen-code',
+      openai: 'codex',
+      claudecode: 'claude',
+      'cursor-agent': 'cursor',
+      agy: 'antigravity'
+    }
+    expect(Object.keys(expected)).toHaveLength(54)
+    for (const [input, canonical] of Object.entries(expected)) {
+      expect(inferAgentKind(input), input).toBe(canonical)
+      expect(inferAgentKind(`Session · ${input} · demo`), `title ${input}`).toBe(canonical)
+    }
+    // Hyphenated ids with aliases across tokens resolve to the compound key.
+    expect(inferAgentKind('Qoder CN CLI')).toBe('qoder-cn')
+    expect(inferAgentKind('Prime Agent')).toBe('prime-agent')
+    expect(inferAgentKind('Command Code')).toBe('command-code')
+    // Frozen null-prototype alias table is not polluted by prototype keys.
+    expect(Object.getPrototypeOf(INFER_AGENT_ALIASES)).toBeNull()
+    expect(Object.isFrozen(INFER_AGENT_ALIASES)).toBe(true)
+    expect(INFER_AGENT_ALIASES.constructor).toBeUndefined()
   })
 
   it('reloadSnapshot falls back to session.agent and then safe inference', async () => {

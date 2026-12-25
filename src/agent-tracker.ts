@@ -25,6 +25,7 @@ import {
   type IslandItemView,
   type JumpTarget
 } from './types'
+import { AGENT_BRAND_ALIASES, resolveAgentBrandKey } from './agent-brand'
 import { clipText } from './protocol'
 
 export interface HostClient {
@@ -124,33 +125,11 @@ export interface WorkspaceChangedPayload {
   } | null
 }
 
-const INFER_AGENT_ALIASES: Readonly<Record<string, string>> = Object.freeze(
-  Object.assign(Object.create(null) as Record<string, string>, {
-    claude: 'claude',
-    claudecode: 'claude',
-    openclaude: 'claude',
-    codex: 'codex',
-    openai: 'codex',
-    deepseek: 'deepseek',
-    dsh: 'deepseek',
-    reasonix: 'deepseek',
-    antigravity: 'antigravity',
-    agy: 'antigravity',
-    gemini: 'gemini',
-    cursor: 'cursor',
-    cursoragent: 'cursor',
-    opencode: 'opencode',
-    opencode2: 'opencode',
-    hermes: 'hermes',
-    copilot: 'copilot',
-    kimi: 'kimi',
-    qwen: 'qwen',
-    aider: 'aider',
-    cline: 'cline',
-    kiro: 'kiro',
-    droid: 'droid',
-    devin: 'devin'
-  })
+/** Normalized alias -> canonical brand key, covering every Orca Coding Agent
+ *  (`TuiAgent` + `dsb`) and common aliases. Null-prototype + frozen so names
+ *  like `constructor` / `toString` / `__proto__` never resolve. */
+export const INFER_AGENT_ALIASES: Readonly<Record<string, string>> = Object.freeze(
+  Object.assign(Object.create(null) as Record<string, string>, AGENT_BRAND_ALIASES)
 )
 
 /** Conservative word-boundary inference for Coding Agent names from terminal
@@ -163,17 +142,8 @@ export function inferAgentKind(...values: Array<string | null | undefined>): str
     if (!value) continue
     // A path or directory-like title is never treated as an agent identity.
     if (/[\\/]/.test(value) || /^[a-zA-Z]:/.test(value) || value.startsWith('~')) continue
-    const tokens = value.toLowerCase().split(/[^a-z0-9]+/)
-    for (const token of tokens) {
-      if (!token) continue
-      let canonical = INFER_AGENT_ALIASES[token]
-      if (!canonical) {
-        // Versioned aliases like qwen3 / kimi-k2 tokenise to qwen3 / kimi.
-        const match = /^(opencode|qwen|kimi|claude|codex|gemini|cursor|hermes|copilot)(\d+)$/.exec(token)
-        if (match) canonical = INFER_AGENT_ALIASES[match[1]]
-      }
-      if (canonical) return canonical
-    }
+    const canonical = resolveAgentBrandKey(value)
+    if (canonical) return canonical
   }
   return undefined
 }

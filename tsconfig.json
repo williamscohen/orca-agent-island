@@ -1,6 +1,7 @@
 {
   "extends": "./.orca/types/tsconfig.json",
   "compilerOptions": {
+    "resolveJsonModule": true,
     "typeRoots": [
       "./.orca/types",
       "./node_modules/@types"

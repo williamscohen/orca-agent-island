@@ -641,6 +641,22 @@ describe('avatar, free position and scale protocol extensions', () => {
       })
     }
 
+    // `brand:<key>` PNG brand avatar keys are valid and survive the fitter.
+    const brandSource: IslandItemView = {
+      ...makeItem(2),
+      agent: 'qwen-code',
+      avatarKey: 'brand:qwen-code',
+      avatarBg: '#f8fafc'
+    }
+    const brandFitted = fitSnapshotMessage({ ...SNAPSHOT, items: [brandSource] })
+    expect(brandFitted.items[0]).toMatchObject({
+      avatarKey: 'brand:qwen-code',
+      avatarBg: '#f8fafc'
+    })
+    const brandLine = encodeWorkerMessage(brandFitted)
+    expect(Buffer.byteLength(brandLine, 'utf8')).toBeLessThanOrEqual(MAX_LINE_BYTES)
+    expect(decodeWorkerLine(brandLine).ok).toBe(true)
+
     const invalidFields: Array<Record<string, unknown>> = [
       { avatarKey: 'bad key' },
       { avatarKey: 'k'.repeat(129) },

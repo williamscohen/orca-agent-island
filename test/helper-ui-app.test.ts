@@ -443,43 +443,51 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
     expect(slotAgent.getAttribute('aria-label')).toMatch(/^codex · /)
   })
 
-  it('renders built-in static SVG brand icons for known agents without URLs', () => {
+  it('renders original static SVG brand icons on neutral circles for known agents without URLs', () => {
     const app = bootApp()
     const brands = [
-      ['claude', 'claude', '#D97757'],
-      ['claude-code', 'claude', '#D97757'],
-      ['openclaude', 'claude', '#D97757'],
-      ['codex', 'codex', '#10A37F'],
-      ['openai', 'codex', '#10A37F'],
-      ['antigravity', 'antigravity', '#2563EB'],
-      ['agy', 'antigravity', '#2563EB'],
-      ['gemini', 'gemini', '#4285F4'],
-      ['deepseek', 'deepseek', '#4D6BFE'],
-      ['dsh', 'deepseek', '#4D6BFE'],
-      ['cursor', 'cursor', '#18181B'],
-      ['opencode', 'opencode', '#334155'],
-      ['opencode2', 'opencode', '#334155'],
-      ['hermes', 'hermes', '#D97706'],
-      ['copilot', 'copilot', '#24292F'],
-      ['kimi', 'kimi', '#0EA5E9'],
-      ['qwen', 'qwen', '#6366F1'],
-      ['Claude Code', 'claude', '#D97757']
+      ['claude', 'claude'],
+      ['claude-code', 'claude'],
+      ['openclaude', 'claude'],
+      ['claude-agent-teams', 'claude'],
+      ['codex', 'codex'],
+      ['openai', 'codex'],
+      ['cursor-agent', 'cursor-agent'],
+      ['opencode', 'opencode'],
+      ['opencode2', 'opencode'],
+      ['copilot', 'copilot'],
+      ['Claude Code', 'claude'],
+      ['droid', 'droid'],
+      ['aider', 'aider'],
+      ['pi', 'pi'],
+      ['omp', 'omp'],
+      ['grok', 'grok'],
+      ['kilo', 'kilo']
     ] as const
     const items = brands.map(([agent], index) => makeItem(`brand-${index}`, { kind: 'agent', agent }))
     // Bots without a raster avatar or emoji fall back to their agent brand too.
-    items.push(makeItem('brand-bot', { kind: 'bot', source: 'bot_item', agent: 'claude', botName: 'Writer' }))
+    items.push(makeItem('brand-bot', { kind: 'bot', source: 'bot_item', agent: 'codex', botName: 'Writer' }))
     items.push(makeItem('unknown-agent', { kind: 'agent', agent: 'mystery' }))
+    // PNG-only brands without an avatarKey never use the old hand-drawn glyph.
+    items.push(makeItem('png-bare', { kind: 'agent', agent: 'antigravity' }))
+    items.push(makeItem('png-hermes-bare', { kind: 'agent', agent: 'hermes' }))
     app.applyState(makePayload(app, {
       expanded: true,
       snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
     }))
     const rows = app.card.querySelectorAll('.row')
     const rowById = new Map(rows.map((row) => [row.getAttribute('data-id'), row]))
-    brands.forEach(([agent, _canonical, color], index) => {
+    brands.forEach(([agent, canonical], index) => {
       const row = rowById.get(`brand-${index}`)!
       const brand = row.querySelector('.avatar-brand')
+      if (canonical === 'cursor-agent') {
+        // Cursor is a PNG brand icon now; without a data URI it keeps the neutral initial.
+        expect(brand, agent).toBeNull()
+        return
+      }
       expect(brand, agent).not.toBeNull()
-      expect(brand?.style.backgroundColor, agent).toBe(color)
+      // Neutral circle background comes from CSS variables, never inline brand colours.
+      expect(brand?.style.backgroundColor, agent).toBe('')
       const glyph = brand?.querySelector('.avatar-glyph')
       expect(glyph?.innerHTML, agent).toContain('<svg class="brand-icon"')
       expect(glyph?.innerHTML, agent).not.toContain('http://')
@@ -489,14 +497,32 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
     })
     const botBrand = rowById.get('brand-bot')!.querySelector('.avatar-brand')
     expect(botBrand).not.toBeNull()
-    expect(botBrand?.style.backgroundColor).toBe('#D97757')
+    expect(botBrand?.style.backgroundColor).toBe('')
     expect(botBrand?.querySelector('.avatar-glyph')?.innerHTML).toContain('<svg class="brand-icon"')
     const slots = app.capsule.querySelectorAll('.avatar-brand')
-    // The capsule caps visible slots at 8; every visible slot here is branded.
-    expect(slots).toHaveLength(8)
+    // The capsule caps visible slots at 8; visible branded slots use the same markup.
+    expect(slots.length).toBeGreaterThan(0)
+    expect(slots.length).toBeLessThanOrEqual(8)
+    for (const slot of slots) {
+      expect(slot.querySelector('.avatar-glyph')?.innerHTML ?? '').toContain('<svg class="brand-icon"')
+    }
     const unknownRow = rowById.get('unknown-agent')!
     expect(unknownRow.querySelectorAll('.avatar-brand')).toHaveLength(0)
     expect(unknownRow.querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('M')
+    for (const id of ['png-bare', 'png-hermes-bare']) {
+      const row = rowById.get(id)!
+      expect(row.querySelectorAll('.avatar-brand')).toHaveLength(0)
+      expect(row.querySelector('.avatar-brand-img')).toBeNull()
+      expect(row.querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBeTruthy()
+    }
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    expect(css).toContain('--brand-bg: #222733;')
+    expect(css).toContain('--brand-ink: #f4f4f5;')
+    expect(css).toContain('--brand-bg: #ffffff;')
+    expect(css).toContain('--brand-ink: #18181b;')
+    expect(css).toContain('box-shadow: inset 0 0 0 1px var(--brand-border);')
+    expect(css).not.toContain('background: #D97757')
+    expect(css).not.toContain('color: #ffffff;\n  border-radius: 50%')
   })
 
   it('uses cached raster avatars first, applies validated backgrounds and falls back on image error', () => {
@@ -1022,31 +1048,54 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
   })
 })
 
-describe('helper app.js dsh brand, late Bot avatar naming and bottom edge', () => {
-  it('maps the dsh shell agent to the static DeepSeek brand icon', () => {
+describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edge', () => {
+  it('renders brand:<key> PNG icons with a pending placeholder and repaints when setAvatar arrives', () => {
     const app = bootApp()
     const items = [
-      makeItem('dsh-agent', { kind: 'agent', agent: 'dsh' }),
-      makeItem('deepseek-agent', { kind: 'agent', agent: 'deepseek' })
+      makeItem('dsh-agent', { kind: 'agent', agent: 'dsh', avatarKey: 'brand:dsh' }),
+      makeItem('deepseek-agent', { kind: 'agent', agent: 'deepseek', avatarKey: 'brand:dsh' }),
+      makeItem('hermes-agent', { kind: 'agent', agent: 'hermes', avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })
     ]
     app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
-    const rows = app.card.querySelectorAll('.row')
-    const dshRow = rows.find((row) => row.getAttribute('data-id') === 'dsh-agent')!
-    const dsRow = rows.find((row) => row.getAttribute('data-id') === 'deepseek-agent')!
-    const dshAvatar = dshRow.querySelector('.row-avatar')!
-    const dsAvatar = dsRow.querySelector('.row-avatar')!
-    const dshGlyph = dshAvatar.querySelector('.avatar-glyph')?.innerHTML ?? ''
-    const dsGlyph = dsAvatar.querySelector('.avatar-glyph')?.innerHTML ?? ''
-    expect(dshGlyph).toContain('<svg class="brand-icon"')
-    expect(dshGlyph).toBe(dsGlyph)
-    expect(dshGlyph).not.toContain('xmlns')
-    expect(dshGlyph).not.toContain('http://')
-    expect(dshGlyph).not.toContain('https://')
-    expect(dshAvatar.className).toContain('avatar-brand')
-    const slots = app.capsule.querySelectorAll('.slot')
-    const dshSlot = slots.find((slot) => slot.getAttribute('data-id') === 'dsh-agent')!
-    const dsSlot = slots.find((slot) => slot.getAttribute('data-id') === 'deepseek-agent')!
-    expect(dshSlot.querySelector('.avatar-glyph')?.innerHTML).toBe(dsSlot.querySelector('.avatar-glyph')?.innerHTML)
+    const rowsFor = () => app.card.querySelectorAll('.row')
+    const slotFor = (id: string) => app.capsule.querySelectorAll('.slot').find((slot) => slot.getAttribute('data-id') === id)!
+    const rowFor = (id: string) => rowsFor().find((row) => row.getAttribute('data-id') === id)!
+    // Before the data URI arrives: neutral pending placeholder, no legacy svg.
+    for (const id of ['dsh-agent', 'deepseek-agent', 'hermes-agent']) {
+      const avatar = rowFor(id).querySelector('.row-avatar')!
+      expect(avatar.className).toContain('avatar-brand-pending')
+      expect(avatar.querySelector('.avatar-glyph')?.innerHTML).toBe('')
+      expect(avatar.querySelector('.avatar-img')).toBeNull()
+      expect(avatar.querySelector('.avatar-glyph')?.textContent).toMatch(/^[A-Z]$/)
+    }
+    expect(rowFor('dsh-agent').querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('D')
+    expect(rowFor('hermes-agent').querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('H')
+    expect(rowFor('hermes-agent').querySelector('.row-avatar')?.getAttribute('data-avatar-key')).toBe('brand:hermes')
+
+    // setAvatar repaints every instance of the key in place (rows + capsule slots).
+    expect(app.window.__agentIsland.setAvatar('brand:dsh', SAFE_PNG_URI)).toBe(true)
+    for (const id of ['dsh-agent', 'deepseek-agent']) {
+      const avatar = rowFor(id).querySelector('.row-avatar')!
+      expect(avatar.className).toContain('avatar-brand-img')
+      expect(avatar.className).not.toContain('avatar-brand-pending')
+      expect(avatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+      expect(avatar.style.backgroundColor).toBe('')
+      const slotAvatar = slotFor(id).querySelector('.avatar')!
+      expect(slotAvatar.className).toContain('avatar-brand-img')
+      expect(slotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    }
+    // A light-backdrop brand carries its validated avatarBg on the neutral circle.
+    expect(app.window.__agentIsland.setAvatar('brand:hermes', SAFE_WEBP_URI)).toBe(true)
+    const hermesRowAvatar = rowFor('hermes-agent').querySelector('.row-avatar')!
+    expect(hermesRowAvatar.className).toContain('avatar-brand-img')
+    expect(hermesRowAvatar.style.backgroundColor).toBe('#f8fafc')
+    expect(hermesRowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    expect(css).toContain('.avatar-brand-img .avatar-img')
+    expect(css).toContain('object-fit: contain;')
+    expect(css).toContain('width: 68%;')
+    expect(css).toContain('object-fit: cover;')
   })
 
   it('prefers the real Bot name once an Agent-looking item gets a cached avatar, updating names in place', () => {

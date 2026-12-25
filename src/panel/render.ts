@@ -2,6 +2,7 @@
 // side-effect free (no DOM, no network) so the exact production templates can
 // be rendered and inspected in unit tests; `main.ts` wires events and state.
 
+import { buildAgentBrandSvgMarkup, resolveAgentBrandKey } from '../agent-brand'
 import {
   DEFAULT_ISLAND_SCALE,
   MAX_ISLAND_SCALE,
@@ -54,95 +55,15 @@ const EMPTY_PENDING: ReadonlySet<string> = new Set()
 // Icons (inline SVG, no external resources)
 // ---------------------------------------------------------------------------
 
-interface AgentBrandIcon {
-  bg: string
-  paths: string
-}
-
-// Shared brand marks/backgrounds with the helper UI (white foreground,
-// static inline SVG, no xmlns or external resources).
-const AGENT_BRAND_ICONS: Record<string, AgentBrandIcon> = {
-  claude: {
-    bg: '#D97757',
-    paths:
-      '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M12 3v4.6M12 16.4V21M3 12h4.6M16.4 12H21M5.64 5.64l3.25 3.25M15.11 15.11l3.25 3.25M18.36 5.64l-3.25 3.25M8.89 15.11l-3.25 3.25"/><circle fill="currentColor" cx="12" cy="12" r="2.1"/>'
-  },
-  codex: {
-    bg: '#10A37F',
-    paths:
-      '<g fill="none" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"><ellipse cx="12" cy="7.6" rx="3.2" ry="5"/><ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(60 12 12)"/><ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(120 12 12)"/><ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(180 12 12)"/><ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(240 12 12)"/><ellipse cx="12" cy="7.6" rx="3.2" ry="5" transform="rotate(300 12 12)"/></g>'
-  },
-  deepseek: {
-    bg: '#4D6BFE',
-    paths:
-      '<path fill="currentColor" fill-rule="evenodd" d="M2.7 13.4c2.2-4.2 6.1-6.3 10-5.5 1.8.4 3.3 1.4 4.4 2.9 1.1-1.3 2.2-2 3.2-2.2.3 1.6-.2 2.9-1.4 4 .8 3.6-2.3 6.3-6.6 6.3-4.1 0-8-1.9-9.6-5.5zM15.4 10.9a1.05 1.05 0 1 0 0 2.1 1.05 1.05 0 0 0 0-2.1z"/>'
-  },
-  antigravity: {
-    bg: '#2563EB',
-    paths:
-      '<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M4.2 19.3c2.1-5.2 4.7-10.3 7.8-15.5 3.1 5.2 5.7 10.3 7.8 15.5"/><path fill="currentColor" d="M9.5 15.8h5l1.1 2.6h-7.2z"/>'
-  },
-  gemini: {
-    bg: '#4285F4',
-    paths:
-      '<path fill="currentColor" d="M12 2.2c.7 5.1 4.7 9.1 9.8 9.8-5.1.7-9.1 4.7-9.8 9.8-.7-5.1-4.7-9.1-9.8-9.8 5.1-.7 9.1-4.7 9.8-9.8z"/>'
-  },
-  cursor: {
-    bg: '#18181B',
-    paths:
-      '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round" d="M12 2.8l7.8 4.5v9.4L12 21.2l-7.8-4.5V7.3z"/><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" d="M4.4 7.4L12 11.9l7.6-4.5M12 11.9v9"/>'
-  },
-  opencode: {
-    bg: '#334155',
-    paths:
-      '<rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.9"/><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M7.4 9.6l3 2.4-3 2.4M12.4 15.1h4.2"/>'
-  },
-  hermes: {
-    bg: '#D97706',
-    paths:
-      '<path fill="currentColor" d="M3 14.2c3.3.1 6.1 1.3 8.2 3.3l1.2 1.2-1.2 1.2-1.2-1.2c-1.7-1.7-3.9-2.7-6.7-3v-1.5zm3.1-4.9c3.5.3 6.5 1.7 8.8 4.2l1 1.1-1.1.9-.9-1c-2-2.2-4.6-3.4-7.8-3.7V9.3zm3.6-4.1c3 .4 5.5 1.7 7.4 4l1 1.2-1.1.8-.9-1c-1.7-1.9-3.9-3-6.4-3.4V5.2zm4.7-2.3c1.8.5 3.4 1.5 4.7 2.9l1 1.1-1.1.8-.9-1c-1.1-1.1-2.3-1.8-3.7-2.2V2.9z"/>'
-  },
-  copilot: {
-    bg: '#24292F',
-    paths:
-      '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M5.2 8.2C6.3 6 8.7 4.6 12 4.6s5.7 1.4 6.8 3.6c1 2.1.4 4.4-.9 6.3l-1.2 2c-.7 1.2-2 1.9-3.4 1.9H10.7c-1.4 0-2.7-.7-3.4-1.9l-1.2-2c-1.3-1.9-1.9-4.2-.9-6.3z"/><circle fill="currentColor" cx="9.2" cy="11.2" r="1.25"/><circle fill="currentColor" cx="14.8" cy="11.2" r="1.25"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M9.7 15.2c1.5.8 3.1.8 4.6 0"/>'
-  },
-  kimi: {
-    bg: '#0EA5E9',
-    paths:
-      '<path fill="currentColor" d="M14.8 3.1a8.8 8.8 0 1 0 6.1 9.5 6.8 6.8 0 0 1-6.1-9.5z"/><path fill="currentColor" d="M17.4 4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z"/>'
-  },
-  qwen: {
-    bg: '#6366F1',
-    paths:
-      '<path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" d="M18.4 8.2A8 8 0 1 0 19.1 13"/><path fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" d="M14.1 14.1l5.4 5.4"/>'
-  }
-}
-
-function resolveAgentBrandKey(agent: string): string | null {
-  if (typeof agent !== 'string') return null
-  const normalized = agent.toLowerCase().replace(/[^a-z0-9]/g, '')
-  if (!normalized) return null
-  if (normalized === 'dsh' || normalized === 'reasonix' || normalized.includes('deepseek')) {
-    return 'deepseek'
-  }
-  if (normalized === 'agy' || normalized.includes('antigravity')) return 'antigravity'
-  if (normalized === 'openai' || normalized.includes('codex')) return 'codex'
-  if (normalized.includes('claude')) return 'claude'
-  for (const key of ['gemini', 'cursor', 'opencode', 'hermes', 'copilot', 'kimi', 'qwen']) {
-    if (normalized.includes(key)) return key
-  }
-  return null
-}
-
-/** Static 24px icon for a known Coding Agent; no xmlns, URLs or links. */
-export function renderAgentBrandSvg(agent: string, bgStyle: string): string | null {
+/** Static 24px neutral-circle icon for a known Coding Agent; no xmlns, URLs or
+ *  links. PNG-only brand marks are delivered through `state.avatars` as
+ *  `brand:<key>` data URIs and are not rendered as inline SVG. */
+export function renderAgentBrandSvg(agent: string, _bgStyle?: string): string | null {
   const key = resolveAgentBrandKey(agent)
   if (!key) return null
-  const icon = AGENT_BRAND_ICONS[key]
-  if (!icon) return null
-  const background = bgStyle || ` style="background-color:${icon.bg}"`
-  return `<span class="item-avatar item-avatar-brand" aria-hidden="true"${background}><svg class="item-avatar-svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${icon.paths}</svg></span>`
+  const svg = buildAgentBrandSvgMarkup(key, 'item-avatar-svg')
+  if (!svg) return null
+  return `<span class="item-avatar item-avatar-brand" aria-hidden="true">${svg}</span>`
 }
 
 const ICON_PATHS: Record<string, string> = {
@@ -217,11 +138,21 @@ function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string
   const uri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : undefined
   const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : ''
   const bgStyle = bg ? ` style="background-color:${bg}"` : ''
+  const isBrandKey = key.startsWith('brand:')
   if (isSafePanelAvatarUri(uri)) {
+    if (isBrandKey) {
+      return `<span class="item-avatar item-avatar-brand-img" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
+    }
     return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
   }
   if (isAvatarEmoji(item.avatarEmoji)) {
     return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`
+  }
+  if (isBrandKey) {
+    // Brand PNG data URI not delivered yet: neutral placeholder, never the
+    // legacy hand-drawn brand glyph. The keyed row updates when avatars arrive.
+    const label = item.agent || item.botName || item.title || '?'
+    return `<span class="item-avatar item-avatar-brand-pending" aria-hidden="true">${escapeHtml(initialOf(label))}</span>`
   }
   if (item.agent) {
     const brand = renderAgentBrandSvg(item.agent, bgStyle)

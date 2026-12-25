@@ -67,6 +67,10 @@ export function resolveAgentBrandToken(token: string): string | null {
   if (!token) return null
   const direct = AGENT_BRAND_ALIASES[token]
   if (direct) return direct
+  // Linear guards before the version-suffix regex: versioned tokens end in a
+  // digit and are short, so long or non-digit-ending tokens never reach the
+  // backtracking pattern.
+  if (token.length > 64 || !/\d$/.test(token)) return null
   const versioned = /^([a-z][a-z0-9]*?)(\d+)$/.exec(token)
   if (versioned) {
     const base = AGENT_BRAND_ALIASES[versioned[1]]

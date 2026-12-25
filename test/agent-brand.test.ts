@@ -6,7 +6,8 @@ import {
   AGENT_BRAND_PNG_LIGHT_BACKDROP,
   SVG_BRAND_ICONS,
   normalizeAgentId,
-  resolveAgentBrandKey
+  resolveAgentBrandKey,
+  resolveAgentBrandToken
 } from '../src/agent-brand'
 import {
   AGENT_BRAND_PNG_BYTES,
@@ -264,6 +265,29 @@ describe('original Coding Agent brand icons', () => {
     expect(brandAvatarDataUri('mascot:A1')).toBeNull()
     expect(brandAvatarDataUri('brand:unknown')).toBeNull()
     expect(brandAvatarDataUri(null)).toBeNull()
+  })
+
+  it('guards version-suffix resolution against long and non-digit-ending tokens', () => {
+    const longNonDigit = 'a'.repeat(100_000)
+    const started = performance.now()
+    expect(resolveAgentBrandToken(longNonDigit)).toBeNull()
+    expect(resolveAgentBrandKey(longNonDigit)).toBeNull()
+    expect(performance.now() - started).toBeLessThan(500)
+    // Length guard applies before the regex even when the token ends in a digit.
+    const longDigit = 'a'.repeat(100_000) + '3'
+    expect(resolveAgentBrandToken(longDigit)).toBeNull()
+    expect(resolveAgentBrandKey(longDigit)).toBeNull()
+    expect(resolveAgentBrandToken('a'.repeat(64) + '3')).toBeNull()
+    expect(resolveAgentBrandToken('a'.repeat(63) + '3')).toBeNull()
+    // Normal aliases and versioned shortcuts keep resolving.
+    expect(resolveAgentBrandToken('claude')).toBe('claude')
+    expect(resolveAgentBrandToken('qwen')).toBe('qwen-code')
+    expect(resolveAgentBrandToken('qwen3')).toBe('qwen-code')
+    expect(resolveAgentBrandToken('kimi2')).toBe('kimi')
+    expect(resolveAgentBrandToken('mystery')).toBeNull()
+    expect(resolveAgentBrandToken('mystery2')).toBeNull()
+    // Oversized prose still resolves an unambiguous token when present.
+    expect(resolveAgentBrandKey(`${'x'.repeat(5_000)} claude`)).toBe('claude')
   })
 
   it('never resolves prototype names or non-string inputs', () => {

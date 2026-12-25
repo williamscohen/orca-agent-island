@@ -387,6 +387,39 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     expect(inferAgentKind(null, undefined, '')).toBeUndefined()
   })
 
+  it('keeps common-word agents exact-title only while unambiguous brands infer from prose', () => {
+    for (const title of [
+      'Factory reset',
+      'Augment docs',
+      'Pi notes',
+      'Continue work',
+      'Goose recipes',
+      'Amp volume',
+      'Crush docs',
+      'Muse essay',
+      'Ante up',
+      'Droid build',
+      'Kilo docs'
+    ]) {
+      expect(inferAgentKind(title), title).toBeUndefined()
+    }
+    expect(inferAgentKind('Continue')).toBe('continue')
+    expect(inferAgentKind('continue')).toBe('continue')
+    expect(inferAgentKind('Pi')).toBe('pi')
+    expect(inferAgentKind('pi')).toBe('pi')
+    expect(inferAgentKind('Factory')).toBe('droid')
+    expect(inferAgentKind('Droid')).toBe('droid')
+    expect(inferAgentKind('Augment')).toBe('aug')
+    expect(inferAgentKind('Aug')).toBe('aug')
+    expect(inferAgentKind('Continue CLI')).toBe('continue')
+    expect(inferAgentKind('Factory Droid')).toBe('droid')
+    expect(inferAgentKind('Fix claude bug')).toBe('claude')
+    expect(inferAgentKind('codex review')).toBe('codex')
+    expect(inferAgentKind('Debug antigravity session')).toBe('antigravity')
+    expect(inferAgentKind('OpenCode refactor')).toBe('opencode')
+    expect(inferAgentKind('qwen3 run')).toBe('qwen-code')
+  })
+
   it('never resolves Object.prototype names as agent aliases', () => {
     expect(inferAgentKind('constructor.ts')).toBeUndefined()
     expect(inferAgentKind('toString')).toBeUndefined()
@@ -453,9 +486,15 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
       agy: 'antigravity'
     }
     expect(Object.keys(expected)).toHaveLength(54)
+    const exactOnly = new Set(['amp', 'ante', 'aug', 'continue', 'crush', 'droid', 'goose', 'kilo', 'muse', 'pi'])
     for (const [input, canonical] of Object.entries(expected)) {
       expect(inferAgentKind(input), input).toBe(canonical)
-      expect(inferAgentKind(`Session · ${input} · demo`), `title ${input}`).toBe(canonical)
+      if (exactOnly.has(input)) {
+        // Common-word aliases never match inside prose titles.
+        expect(inferAgentKind(`Session · ${input} · demo`), `title ${input}`).toBeUndefined()
+      } else {
+        expect(inferAgentKind(`Session · ${input} · demo`), `title ${input}`).toBe(canonical)
+      }
     }
     // Hyphenated ids with aliases across tokens resolve to the compound key.
     expect(inferAgentKind('Qoder CN CLI')).toBe('qoder-cn')

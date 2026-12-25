@@ -25,7 +25,11 @@ import {
   type IslandItemView,
   type JumpTarget
 } from './types'
-import { AGENT_BRAND_ALIASES, resolveAgentBrandKey } from './agent-brand'
+import {
+  AGENT_BRAND_ALIASES,
+  normalizeAgentId,
+  resolveAgentBrandToken
+} from './agent-brand'
 import { clipText } from './protocol'
 
 export interface HostClient {
@@ -132,6 +136,53 @@ export const INFER_AGENT_ALIASES: Readonly<Record<string, string>> = Object.free
   Object.assign(Object.create(null) as Record<string, string>, AGENT_BRAND_ALIASES)
 )
 
+/** Common English words that double as agent aliases. Terminal-title
+ *  inference only maps these when the whole normalized title is the word
+ *  (`Continue`, `Pi`, `Factory`), never from prose tokens (`Continue work`,
+ *  `Pi notes`, `Factory reset`). Display lookup (`resolveAgentBrandKey`)
+ *  remains permissive. */
+const EXACT_MATCH_ONLY_AGENT_WORDS: ReadonlySet<string> = new Set([
+  'amp',
+  'ante',
+  'aug',
+  'augment',
+  'continue',
+  'crush',
+  'droid',
+  'factory',
+  'goose',
+  'kilo',
+  'muse',
+  'pi'
+])
+
+function resolveInferAgentToken(token: string): string | null {
+  if (!token || EXACT_MATCH_ONLY_AGENT_WORDS.has(token)) return null
+  return resolveAgentBrandToken(token)
+}
+
+/** Conservative inference resolver: exact whole-title aliases (including the
+ *  common-word ones), then unambiguous prose tokens / hyphenated pairs. */
+function resolveInferAgentKey(value: string): string | null {
+  const normalized = normalizeAgentId(value)
+  if (!normalized) return null
+  const direct = AGENT_BRAND_ALIASES[normalized]
+  if (direct) return direct
+  const tokens = value.toLowerCase().split(/[^a-z0-9]+/)
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index]
+    if (!token) continue
+    const next = tokens[index + 1]
+    if (next) {
+      const pair = resolveInferAgentToken(token + next)
+      if (pair) return pair
+    }
+    const resolved = resolveInferAgentToken(token)
+    if (resolved) return resolved
+  }
+  return null
+}
+
 /** Conservative word-boundary inference for Coding Agent names from terminal
  *  titles, pane keys and ids. Path-like strings and soft substrings are
  *  ignored so ordinary project directory names are not misclassified. */
@@ -142,7 +193,7 @@ export function inferAgentKind(...values: Array<string | null | undefined>): str
     if (!value) continue
     // A path or directory-like title is never treated as an agent identity.
     if (/[\\/]/.test(value) || /^[a-zA-Z]:/.test(value) || value.startsWith('~')) continue
-    const canonical = resolveAgentBrandKey(value)
+    const canonical = resolveInferAgentKey(value)
     if (canonical) return canonical
   }
   return undefined

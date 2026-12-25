@@ -107,6 +107,7 @@ export const REMOTE_BOT_AVATARS_STORAGE_KEY = 'remoteBotAvatars'
 export const MAX_REMOTE_BOT_AVATAR_OVERRIDES = 64
 export const MAX_REMOTE_BOT_AVATAR_KEY_LENGTH = 256
 export const MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS = 128 * 1024
+export const PANEL_POST_MAX_BYTES_BUDGET = 200 * 1024
 const NOTIFY_COOLDOWN_MS = 1200
 const REMOTE_BOT_KEY_PATTERN = /^[\p{L}\p{N}:._@+-]+$/u
 const REMOTE_BOT_KEY_INVALID_RUN = /[^\p{L}\p{N}:._@+-]+/gu
@@ -244,21 +245,23 @@ function parseStructuredRemoteBotId(id: string): { selector: string; botName?: s
   return { selector, ...(botName ? { botName } : {}) }
 }
 
-/** True for bot rows that belong to a paired Remote Orca Server. */
+/** True for bot rows that belong to a paired Remote Orca Server. Requires
+ *  explicit remote evidence; structured `bot:item:<selector>:...` ids alone
+ *  are not enough because a local Bot name may legitimately contain `:`. */
 export function isRemoteBotItem(item: IslandItemView): boolean {
   if (item.kind !== 'bot') return false
   if (typeof item.hostLabel === 'string' && item.hostLabel.trim()) return true
   const target = item.target
   if (
     target &&
+    typeof target === 'object' &&
     'environment' in target &&
     typeof target.environment === 'string' &&
     target.environment.trim()
   ) {
     return true
   }
-  if (item.id.startsWith('remote:')) return true
-  return parseStructuredRemoteBotId(item.id) !== null
+  return typeof item.id === 'string' && item.id.startsWith('remote:')
 }
 
 /** Reads the optional `botId` that PR #23's RemoteTracker `botHome` rows put
@@ -520,6 +523,42 @@ export function matchBotRecordForAgentItem(
     return snapshot.byName.get(item.title)
   }
   return undefined
+}
+
+/** Builds the state payload posted through `orca.panels.post`, whose host
+ *  limit is 256 KiB. The panel requests the full state through the 1 MiB
+ *  request channel and caches static mascot/avatar data, so the push always
+ *  omits `availableMascots`, drops `mascot:*` avatars the panel can resolve
+ *  from that catalog, and finally omits `avatars` entirely when still over
+ *  the byte budget. Never mutates the input state. */
+export function buildPanelPushState(
+  state: IslandStateView,
+  maxBytes: number = PANEL_POST_MAX_BYTES_BUDGET
+): IslandStateView {
+  const pushState: IslandStateView = { ...state }
+  const catalogMascotKeys = new Set<string>()
+  if (Array.isArray(state.availableMascots)) {
+    for (const mascot of state.availableMascots) {
+      if (mascot && typeof mascot.key === 'string' && mascot.key.startsWith('mascot:')) {
+        catalogMascotKeys.add(mascot.key)
+      }
+    }
+  }
+  // 1. Static catalog is fetched via island.getState / island.refresh.
+  delete pushState.availableMascots
+  // 2. Mascot avatars present in the catalog are re-resolved by the panel.
+  if (state.avatars && typeof state.avatars === 'object' && !Array.isArray(state.avatars)) {
+    const avatars: Record<string, string> = { ...state.avatars }
+    for (const key of Object.keys(avatars)) {
+      if (key.startsWith('mascot:') && catalogMascotKeys.has(key)) delete avatars[key]
+    }
+    pushState.avatars = avatars
+  }
+  // 3. Over budget (e.g. large upload:* images): omit avatars entirely.
+  if (Buffer.byteLength(JSON.stringify(pushState), 'utf8') > maxBytes) {
+    delete pushState.avatars
+  }
+  return pushState
 }
 
 /** Stable panel-state signature: ignores generatedAt and clock-derived
@@ -2019,7 +2058,7 @@ export class AgentIslandRuntime {
       if (panelSignature !== this.lastPanelStateSignature) {
         this.lastPanelStateSignature = panelSignature
         try {
-          this.orca.panels.post(PANEL_STATE_EVENT, state)
+          this.orca.panels.post(PANEL_STATE_EVENT, buildPanelPushState(state))
         } catch (error) {
           this.log(`panels.post 失败：${describeError(error)}`)
         }

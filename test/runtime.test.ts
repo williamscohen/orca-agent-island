@@ -4000,8 +4000,44 @@ describe('remote Bot avatars, overrides and dedicated fallback', () => {
     expect(
       isRemoteBotItem({ ...base, id: 'bot:item:LocalBot:1', botId: undefined, hostLabel: undefined, target: undefined })
     ).toBe(false)
+    // A local Bot name containing ':' is not treated as remote without
+    // explicit remote evidence (hostLabel, target.environment or remote: id).
     expect(
-      isRemoteBotItem({ ...base, hostLabel: undefined, target: undefined })
+      isRemoteBotItem({
+        ...base,
+        id: 'bot:item:Ops:Prod:12',
+        botId: undefined,
+        hostLabel: undefined,
+        target: undefined
+      })
+    ).toBe(false)
+    expect(isRemoteBotItem({ ...base, hostLabel: undefined, target: undefined })).toBe(false)
+    expect(
+      isRemoteBotItem({ ...base, id: 'remote:bot:server-a:RemoteAlpha', hostLabel: undefined, target: undefined })
+    ).toBe(true)
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'bot:home:server-a:RemoteAlpha',
+        hostLabel: undefined,
+        target: undefined
+      })
+    ).toBe(false)
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'remote:bot:server-a:RemoteAlpha',
+        hostLabel: 'server-a',
+        target: undefined
+      })
+    ).toBe(true)
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'local-style-id',
+        hostLabel: undefined,
+        target: { type: 'bot_chat', bot: 'RemoteAlpha', chatId: 'chat-1', environment: 'server-a' }
+      })
     ).toBe(true)
     const described = describeRemoteBotItem(base)
     expect(described).toMatchObject({
@@ -4707,5 +4743,73 @@ describe('remote Bot avatars, overrides and dedicated fallback', () => {
       .filter((msg) => msg.type === 'avatar')
       .map((msg) => msg.key)
     expect(latestAvatarKeys).toEqual(['mascot:A1', 'mascot:B2'])
+  })
+
+  it('posts a budget-trimmed panel payload while helper and getState keep full avatars', async () => {
+    const assetsDir = await writeMascotAssets()
+    const helperFile = path.join(tempRoot, 'trim-helper.exe')
+    await writeFile(helperFile, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(helperFile, 0o755)
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: helperFile },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    installSettingsHost(mock)
+    const cli = createFakeCli({
+      bots: [remoteBot({ avatar: 'mascot:A1', avatarColor: '#aabbcc' })],
+      items: (botName) => [remoteItem(botName, 1)],
+      chats: () => []
+    })
+    const spawn = readySpawn()
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir,
+      spawn: spawn.spawn
+    })
+    await waitFor(() => runtime.getState().items.some((item) => item.kind === 'bot'))
+    await waitFor(() => runtime.getState().helper.running)
+    await waitFor(() => mock.posts.some((post) => post.event === PANEL_STATE_EVENT))
+
+    const full = runtime.getState()
+    expect(full.availableMascots?.map((mascot) => mascot.key)).toEqual(['mascot:A1', 'mascot:B2'])
+    expect(full.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
+
+    const posts = panelPosts(mock)
+    expect(posts.length).toBeGreaterThan(0)
+    expect(posts.every((post) => post.availableMascots === undefined)).toBe(true)
+    const lastPost = posts.at(-1)!
+    expect(lastPost.availableMascots).toBeUndefined()
+    // Mascot avatar was omitted from the push because the panel resolves it
+    // from the cached mascot catalog.
+    expect(lastPost.avatars).toEqual({})
+    expect(lastPost.items.some((item) => item.avatarKey === 'mascot:A1')).toBe(true)
+
+    // Helper stdio still receives the full avatar map and item avatar key.
+    const child = spawn.records[0].child
+    await waitFor(() =>
+      allLines(child).some(
+        (msg) => msg.type === 'avatar' && msg.key === 'mascot:A1' && msg.dataUri === WEBP_URI_A
+      )
+    )
+    await waitFor(() =>
+      allLines(child)
+        .filter((msg) => msg.type === 'snapshot')
+        .some((msg) => {
+          const items = msg.items as IslandItemView[] | undefined
+          return (
+            Array.isArray(items) &&
+            items.some((item) => item.kind === 'bot' && item.avatarKey === 'mascot:A1')
+          )
+        })
+    )
+
+    // The 1 MiB request channel keeps returning the full state.
+    const requested = (await mock.request('island.getState')) as IslandStateView
+    expect(requested.availableMascots?.map((mascot) => mascot.key)).toEqual([
+      'mascot:A1',
+      'mascot:B2'
+    ])
+    expect(requested.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
   })
 })

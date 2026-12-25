@@ -3753,7 +3753,7 @@ var MAX_BOT_JSON_BYTES = 64 * 1024;
 var MAX_MASCOT_BYTES = 64 * 1024;
 var MAX_UPLOAD_BYTES = 160 * 1024;
 var MAX_AVAILABLE_MASCOTS = 32;
-var MAX_MASCOT_SCAN_ENTRIES = 512;
+var MAX_MASCOT_DIR_ENTRIES = 8192;
 var DEFAULT_MASCOT_LIST_CACHE_TTL_MS = 6e4;
 var DEFAULT_MASCOT_BG = "#b3dbf4";
 var MAX_BOT_AVATAR_SPEC_CHARS = 256;
@@ -4198,20 +4198,33 @@ function readBoundedRegularSync(filePath, maxBytes, parentDir) {
     return null;
   }
 }
+function collectMascotFilesSync(assetsDir) {
+  let entries;
+  try {
+    entries = readdirSync(assetsDir);
+  } catch {
+    return [];
+  }
+  const bounded = entries.length > MAX_MASCOT_DIR_ENTRIES ? entries.slice(0, MAX_MASCOT_DIR_ENTRIES) : entries;
+  const files = [];
+  for (const name of bounded) {
+    const id = parseMascotFileName(name);
+    if (id) files.push({ id, name });
+  }
+  files.sort((a, b) => {
+    const byId = compareMascotIds(a.id, b.id);
+    if (byId !== 0) return byId;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return files;
+}
 function loadMascotSpecSync(mascotId, avatarColor, options) {
   if (!MASCOT_ID_PATTERN.test(mascotId)) return null;
   const candidates = resolveOrcaAssetsDirCandidates(options);
   for (const assetsDir of candidates) {
-    let entries;
-    try {
-      entries = readdirSync(assetsDir).sort();
-    } catch {
-      continue;
-    }
-    const limited = entries.slice(0, MAX_MASCOT_SCAN_ENTRIES);
-    for (const name of limited) {
-      if (parseMascotFileName(name) !== mascotId) continue;
-      const filePath = path.join(assetsDir, name);
+    const matches = collectMascotFilesSync(assetsDir).filter((file) => file.id === mascotId);
+    for (const file of matches) {
+      const filePath = path.join(assetsDir, file.name);
       const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir);
       if (!bytes || !hasWebpMagic(bytes)) continue;
       return {
@@ -4266,24 +4279,17 @@ function listAvailableMascots(options = {}) {
   const byId = /* @__PURE__ */ new Map();
   for (const assetsDir of candidates) {
     if (byId.size >= MAX_AVAILABLE_MASCOTS) break;
-    let entries;
-    try {
-      entries = readdirSync(assetsDir).sort();
-    } catch {
-      continue;
-    }
-    const limited = entries.slice(0, MAX_MASCOT_SCAN_ENTRIES);
-    for (const name of limited) {
+    const files = collectMascotFilesSync(assetsDir);
+    for (const file of files) {
       if (byId.size >= MAX_AVAILABLE_MASCOTS) break;
-      const id = parseMascotFileName(name);
-      if (!id || byId.has(id)) continue;
-      const filePath = path.join(assetsDir, name);
+      if (byId.has(file.id)) continue;
+      const filePath = path.join(assetsDir, file.name);
       const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir);
       if (!bytes || !hasWebpMagic(bytes)) continue;
-      const key = `mascot:${id}`;
+      const key = `mascot:${file.id}`;
       if (!isAvatarKey(key)) continue;
-      byId.set(id, {
-        id,
+      byId.set(file.id, {
+        id: file.id,
         key,
         dataUri: `data:image/webp;base64,${bytes.toString("base64")}`
       });
@@ -7643,6 +7649,7 @@ var REMOTE_BOT_AVATARS_STORAGE_KEY = "remoteBotAvatars";
 var MAX_REMOTE_BOT_AVATAR_OVERRIDES = 64;
 var MAX_REMOTE_BOT_AVATAR_KEY_LENGTH = 256;
 var MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS = 128 * 1024;
+var PANEL_POST_MAX_BYTES_BUDGET = 200 * 1024;
 var NOTIFY_COOLDOWN_MS = 1200;
 var REMOTE_BOT_KEY_PATTERN = /^[\p{L}\p{N}:._@+-]+$/u;
 var REMOTE_BOT_KEY_INVALID_RUN = /[^\p{L}\p{N}:._@+-]+/gu;
@@ -7746,11 +7753,10 @@ function isRemoteBotItem(item) {
   if (item.kind !== "bot") return false;
   if (typeof item.hostLabel === "string" && item.hostLabel.trim()) return true;
   const target = item.target;
-  if (target && "environment" in target && typeof target.environment === "string" && target.environment.trim()) {
+  if (target && typeof target === "object" && "environment" in target && typeof target.environment === "string" && target.environment.trim()) {
     return true;
   }
-  if (item.id.startsWith("remote:")) return true;
-  return parseStructuredRemoteBotId(item.id) !== null;
+  return typeof item.id === "string" && item.id.startsWith("remote:");
 }
 function readRemoteBotTargetBotId(item) {
   const target = item.target;
@@ -7928,6 +7934,29 @@ function matchBotRecordForAgentItem(item, workspacePath, snapshot) {
     return snapshot.byName.get(item.title);
   }
   return void 0;
+}
+function buildPanelPushState(state, maxBytes = PANEL_POST_MAX_BYTES_BUDGET) {
+  const pushState = { ...state };
+  const catalogMascotKeys = /* @__PURE__ */ new Set();
+  if (Array.isArray(state.availableMascots)) {
+    for (const mascot of state.availableMascots) {
+      if (mascot && typeof mascot.key === "string" && mascot.key.startsWith("mascot:")) {
+        catalogMascotKeys.add(mascot.key);
+      }
+    }
+  }
+  delete pushState.availableMascots;
+  if (state.avatars && typeof state.avatars === "object" && !Array.isArray(state.avatars)) {
+    const avatars = { ...state.avatars };
+    for (const key of Object.keys(avatars)) {
+      if (key.startsWith("mascot:") && catalogMascotKeys.has(key)) delete avatars[key];
+    }
+    pushState.avatars = avatars;
+  }
+  if (Buffer.byteLength(JSON.stringify(pushState), "utf8") > maxBytes) {
+    delete pushState.avatars;
+  }
+  return pushState;
 }
 function panelStateSignature(state) {
   const items = state.items.map((item) => {
@@ -9090,7 +9119,7 @@ var AgentIslandRuntime = class {
       if (panelSignature !== this.lastPanelStateSignature) {
         this.lastPanelStateSignature = panelSignature;
         try {
-          this.orca.panels.post(PANEL_STATE_EVENT, state);
+          this.orca.panels.post(PANEL_STATE_EVENT, buildPanelPushState(state));
         } catch (error) {
           this.log(`panels.post 失败：${describeError5(error)}`);
         }
@@ -9582,6 +9611,7 @@ export {
   MAX_REMOTE_BOT_AVATAR_KEY_LENGTH,
   MAX_REMOTE_BOT_AVATAR_OVERRIDES,
   PANEL_ID,
+  PANEL_POST_MAX_BYTES_BUDGET,
   POSITION_STORAGE_KEY,
   REMOTE_BOT_AVATARS_STORAGE_KEY,
   STATUS_BAR_ID,
@@ -9589,6 +9619,7 @@ export {
   VISIBLE_STORAGE_KEY,
   activateWith,
   botChatIdFromPane,
+  buildPanelPushState,
   deactivate,
   dedupeBotItems,
   activate as default,

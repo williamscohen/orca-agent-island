@@ -9,6 +9,7 @@ import {
   MAX_BOT_FOLDERS,
   MAX_BOT_JSON_BYTES,
   MAX_AVAILABLE_MASCOTS,
+  MAX_MASCOT_DIR_ENTRIES,
   MAX_MASCOT_BYTES,
   MAX_UPLOAD_BYTES,
   applyBotAvatarFields,
@@ -720,5 +721,42 @@ describe('listAvailableMascots bounded scanning and cache', () => {
     expect(listAvailableMascots(options).map((mascot) => mascot.id)).toEqual(['A1', 'B2'])
     now += 60_001
     expect(listAvailableMascots(options).map((mascot) => mascot.id)).toEqual(['A1', 'B2'])
+  })
+})
+
+describe('mascot directory scan beyond the old 512-entry raw window', () => {
+  beforeEach(() => {
+    resetAvailableMascotsCache()
+  })
+
+  afterEach(() => {
+    resetAvailableMascotsCache()
+  })
+
+  it('lists and resolves 20 mascots including T1 after 600 non-mascot renderer assets', async () => {
+    expect(MAX_MASCOT_DIR_ENTRIES).toBe(8192)
+    const dir = path.join(root, 'assets-many')
+    await mkdir(dir, { recursive: true })
+    for (let i = 0; i < 600; i += 1) {
+      await writeFile(
+        path.join(dir, `0000-${String(i).padStart(4, '0')}-zzz.png`),
+        Buffer.from('not-a-mascot')
+      )
+    }
+    const letters = 'ABCDEFGHIJKLMNOPQRST'.split('')
+    for (const letter of letters) {
+      await writeFile(path.join(dir, `${letter}1-hash.webp`), webpBytes(`mascot-${letter}1`))
+    }
+    const mascots = listAvailableMascots({ orcaAssetsDir: dir, cacheTtlMs: 0 })
+    expect(mascots).toHaveLength(20)
+    expect(mascots.map((mascot) => mascot.id)).toEqual(letters.map((letter) => `${letter}1`))
+    expect(mascots.some((mascot) => mascot.id === 'T1')).toBe(true)
+    expect(mascots[mascots.length - 1].id).toBe('T1')
+    const t1 = resolveAvatarSpec('mascot:T1', '#112233', { orcaAssetsDir: dir })
+    expect(t1).toEqual({
+      avatarKey: 'mascot:T1',
+      avatarBg: '#112233',
+      dataUri: `data:image/webp;base64,${webpBytes('mascot-T1').toString('base64')}`
+    })
   })
 })

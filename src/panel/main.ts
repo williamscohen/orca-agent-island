@@ -55,6 +55,16 @@ import {
   toggleRemoteBotPicker,
   type RemoteBotControlState
 } from './remote-bot-control'
+import {
+  beginMissingAvatarFetch,
+  clearMissingAvatarFetchAttempts,
+  completeMissingAvatarFetch,
+  createMissingAvatarFetchGate,
+  createPanelStateCache,
+  mergePanelState,
+  type MissingAvatarFetchGate,
+  type PanelStateCache
+} from './state-cache'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -81,6 +91,8 @@ let skeletonMounted = false
 const sectionSignatures: Partial<Record<PanelSlotId, string>> = {}
 let keyedItemSnapshots: KeyedItemRowSnapshot[] = []
 const remoteBotControl: RemoteBotControlState = createRemoteBotControlState()
+const panelStateCache: PanelStateCache = createPanelStateCache()
+const missingAvatarFetchGate: MissingAvatarFetchGate = createMissingAvatarFetchGate()
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -113,15 +125,41 @@ function setCurrentState(next: IslandStateView): void {
   pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? [])
 }
 
+/** One background `island.getState` fetch per missing non-mascot avatar-key
+ *  signature when the trimmed push omitted `avatars`. The gate blocks
+ *  concurrent requests and repeated retries for the same missing signature. */
+function requestMissingPanelAvatars(keys: readonly string[]): void {
+  if (!frame) return
+  if (beginMissingAvatarFetch(missingAvatarFetchGate, keys) === null) return
+  void (async () => {
+    try {
+      const state = await frame.plugin.request('island.getState')
+      if (adoptState(state)) render()
+    } catch (error) {
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn(`[agent-island] 补拉面板状态失败：${describeError(error)}`)
+      }
+      render()
+    } finally {
+      completeMissingAvatarFetch(missingAvatarFetchGate)
+    }
+  })()
+}
+
 function adoptState(value: unknown): value is IslandStateView {
   if (!isRecord(value)) return false
   if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
     return false
   }
   if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
-  setCurrentState(value as unknown as IslandStateView)
+  const merged = mergePanelState(panelStateCache, value as unknown as IslandStateView)
+  setCurrentState(merged.state)
   loading = false
   connectError = null
+  if (merged.missingAvatarKeys.length === 0) {
+    clearMissingAvatarFetchAttempts(missingAvatarFetchGate)
+  }
+  requestMissingPanelAvatars(merged.missingAvatarKeys)
   return true
 }
 

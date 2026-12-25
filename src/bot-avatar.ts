@@ -29,7 +29,9 @@ export const MAX_BOT_JSON_BYTES = 64 * 1024
 export const MAX_MASCOT_BYTES = 64 * 1024
 export const MAX_UPLOAD_BYTES = 160 * 1024
 export const MAX_AVAILABLE_MASCOTS = 32
-export const MAX_MASCOT_SCAN_ENTRIES = 512
+export const MAX_MASCOT_DIR_ENTRIES = 8192
+/** Backward-compatible alias for the directory-entry read bound. */
+export const MAX_MASCOT_SCAN_ENTRIES = MAX_MASCOT_DIR_ENTRIES
 export const DEFAULT_MASCOT_LIST_CACHE_TTL_MS = 60_000
 export const DEFAULT_MASCOT_BG = '#b3dbf4'
 export const MAX_BOT_AVATAR_SPEC_CHARS = 256
@@ -633,6 +635,39 @@ function readBoundedRegularSync(
   }
 }
 
+interface MascotDirFile {
+  id: string
+  name: string
+}
+
+/** Reads a bounded slice of one asset directory, filters only valid mascot
+ *  file names (`-rim-`/`-cut-` excluded by the parser), then sorts them
+ *  deterministically by mascot id and file name. Non-mascot renderer assets
+ *  never crowd mascots out of the scan window. */
+function collectMascotFilesSync(assetsDir: string): MascotDirFile[] {
+  let entries: string[]
+  try {
+    entries = readdirSync(assetsDir)
+  } catch {
+    return []
+  }
+  const bounded =
+    entries.length > MAX_MASCOT_DIR_ENTRIES
+      ? entries.slice(0, MAX_MASCOT_DIR_ENTRIES)
+      : entries
+  const files: MascotDirFile[] = []
+  for (const name of bounded) {
+    const id = parseMascotFileName(name)
+    if (id) files.push({ id, name })
+  }
+  files.sort((a, b) => {
+    const byId = compareMascotIds(a.id, b.id)
+    if (byId !== 0) return byId
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  })
+  return files
+}
+
 function loadMascotSpecSync(
   mascotId: string,
   avatarColor: unknown,
@@ -641,16 +676,9 @@ function loadMascotSpecSync(
   if (!MASCOT_ID_PATTERN.test(mascotId)) return null
   const candidates = resolveOrcaAssetsDirCandidates(options)
   for (const assetsDir of candidates) {
-    let entries: string[]
-    try {
-      entries = readdirSync(assetsDir).sort()
-    } catch {
-      continue
-    }
-    const limited = entries.slice(0, MAX_MASCOT_SCAN_ENTRIES)
-    for (const name of limited) {
-      if (parseMascotFileName(name) !== mascotId) continue
-      const filePath = path.join(assetsDir, name)
+    const matches = collectMascotFilesSync(assetsDir).filter((file) => file.id === mascotId)
+    for (const file of matches) {
+      const filePath = path.join(assetsDir, file.name)
       const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir)
       if (!bytes || !hasWebpMagic(bytes)) continue
       return {
@@ -752,24 +780,17 @@ export function listAvailableMascots(options: MascotListOptions = {}): Available
   const byId = new Map<string, AvailableMascot>()
   for (const assetsDir of candidates) {
     if (byId.size >= MAX_AVAILABLE_MASCOTS) break
-    let entries: string[]
-    try {
-      entries = readdirSync(assetsDir).sort()
-    } catch {
-      continue
-    }
-    const limited = entries.slice(0, MAX_MASCOT_SCAN_ENTRIES)
-    for (const name of limited) {
+    const files = collectMascotFilesSync(assetsDir)
+    for (const file of files) {
       if (byId.size >= MAX_AVAILABLE_MASCOTS) break
-      const id = parseMascotFileName(name)
-      if (!id || byId.has(id)) continue
-      const filePath = path.join(assetsDir, name)
+      if (byId.has(file.id)) continue
+      const filePath = path.join(assetsDir, file.name)
       const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir)
       if (!bytes || !hasWebpMagic(bytes)) continue
-      const key = `mascot:${id}`
+      const key = `mascot:${file.id}`
       if (!isAvatarKey(key)) continue
-      byId.set(id, {
-        id,
+      byId.set(file.id, {
+        id: file.id,
         key,
         dataUri: `data:image/webp;base64,${bytes.toString('base64')}`
       })

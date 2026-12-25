@@ -2153,14 +2153,22 @@ html.light .brand-mark {
   function isSafePanelAvatarUri(value) {
     return isAvatarDataUri(value);
   }
+  function lookupPanelAvatarUri(key, state, mascots) {
+    if (!isAvatarKey(key)) return void 0;
+    const rawAvatars = state.avatars;
+    const avatars = rawAvatars !== null && typeof rawAvatars === "object" && !Array.isArray(rawAvatars) ? rawAvatars : {};
+    const avatarUri = Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : void 0;
+    if (isSafePanelAvatarUri(avatarUri)) return avatarUri;
+    const list = mascots ?? sanitizePanelMascots(state);
+    const mascotUri = list.find((mascot) => mascot.key === key)?.dataUri;
+    return isSafePanelAvatarUri(mascotUri) ? mascotUri : void 0;
+  }
   function renderBotFallbackGlyph(className) {
     return `<span class="${className}" aria-hidden="true"><svg class="item-avatar-bot-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS.bot}</svg></span>`;
   }
   function renderPanelAvatar(item, state) {
-    const rawAvatars = state.avatars;
-    const avatars = rawAvatars !== null && typeof rawAvatars === "object" && !Array.isArray(rawAvatars) ? rawAvatars : {};
     const key = isAvatarKey(item.avatarKey) ? item.avatarKey : "";
-    const uri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : void 0;
+    const uri = lookupPanelAvatarUri(key, state);
     const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : "";
     const bgStyle = bg ? ` style="background-color:${bg}"` : "";
     const isBrandKey = key.startsWith("brand:");
@@ -2652,13 +2660,9 @@ html.light .brand-mark {
     return out;
   }
   function renderRemoteBotPreview(bot, state, mascots) {
-    const rawAvatars = state.avatars;
-    const avatars = rawAvatars !== null && typeof rawAvatars === "object" && !Array.isArray(rawAvatars) ? rawAvatars : {};
     const key = isAvatarKey(bot.effectiveAvatarKey) ? bot.effectiveAvatarKey : "";
-    const avatarUri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : void 0;
-    const mascotUri = key ? mascots.find((mascot) => mascot.key === key)?.dataUri : void 0;
-    const uri = isSafePanelAvatarUri(avatarUri) ? avatarUri : isSafePanelAvatarUri(mascotUri) ? mascotUri : void 0;
-    if (key && isSafePanelAvatarUri(uri)) {
+    const uri = lookupPanelAvatarUri(key, state, mascots);
+    if (isSafePanelAvatarUri(uri)) {
       const bg = isAvatarBg(bot.effectiveAvatarBg) ? bot.effectiveAvatarBg : "";
       const bgStyle = bg ? ` style="background-color:${bg}"` : "";
       return `<span class="remote-bot-avatar-preview" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
@@ -3013,6 +3017,134 @@ html.light .brand-mark {
     return out;
   }
 
+  // src/panel/state-cache.ts
+  var PANEL_CACHED_AVATARS_LIMIT = 128;
+  var DANGEROUS_AVATAR_KEYS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
+  var MAX_ATTEMPTED_MISSING_SIGNATURES = 64;
+  function createPanelStateCache() {
+    return { availableMascots: [], mascotsInitialized: false, avatars: /* @__PURE__ */ new Map() };
+  }
+  function createMissingAvatarFetchGate() {
+    return { inFlight: false, lastSignature: null, attempted: /* @__PURE__ */ new Set() };
+  }
+  function isPlainRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+  function isCacheableAvatarKey(key) {
+    return isAvatarKey(key) && !DANGEROUS_AVATAR_KEYS.has(key);
+  }
+  function cloneMascot(mascot) {
+    return { id: mascot.id, key: mascot.key, dataUri: mascot.dataUri };
+  }
+  function cacheAvatarUri(cache, key, uri) {
+    if (!isCacheableAvatarKey(key) || !isSafePanelAvatarUri(uri)) return false;
+    cache.avatars.delete(key);
+    cache.avatars.set(key, uri);
+    while (cache.avatars.size > PANEL_CACHED_AVATARS_LIMIT) {
+      const oldest = cache.avatars.keys().next().value;
+      if (oldest === void 0) break;
+      cache.avatars.delete(oldest);
+    }
+    return true;
+  }
+  function touchCachedAvatar(cache, key) {
+    const uri = cache.avatars.get(key);
+    if (!isSafePanelAvatarUri(uri)) {
+      if (cache.avatars.has(key)) cache.avatars.delete(key);
+      return void 0;
+    }
+    cache.avatars.delete(key);
+    cache.avatars.set(key, uri);
+    return uri;
+  }
+  function referencedPanelAvatarKeys(state) {
+    const keys = /* @__PURE__ */ new Set();
+    if (Array.isArray(state.items)) {
+      for (const item of state.items) {
+        if (item && isCacheableAvatarKey(item.avatarKey)) keys.add(item.avatarKey);
+      }
+    }
+    if (Array.isArray(state.remoteBots)) {
+      for (const bot of state.remoteBots) {
+        if (bot && isCacheableAvatarKey(bot.effectiveAvatarKey)) keys.add(bot.effectiveAvatarKey);
+      }
+    }
+    return [...keys].sort();
+  }
+  function mergePanelState(cache, incoming) {
+    let availableMascots;
+    if (Array.isArray(incoming.availableMascots)) {
+      const sanitized = sanitizePanelMascots({
+        availableMascots: incoming.availableMascots
+      });
+      cache.availableMascots = sanitized.map(cloneMascot);
+      cache.mascotsInitialized = true;
+      availableMascots = sanitized.map(cloneMascot);
+    } else if (cache.mascotsInitialized === true || cache.availableMascots.length > 0) {
+      availableMascots = cache.availableMascots.map(cloneMascot);
+    }
+    const rawAvatars = incoming.avatars;
+    const referenced = referencedPanelAvatarKeys(incoming);
+    const newAvatars = {};
+    if (isPlainRecord(rawAvatars)) {
+      for (const key of Object.keys(rawAvatars)) {
+        const uri = rawAvatars[key];
+        if (isCacheableAvatarKey(key) && isSafePanelAvatarUri(uri)) newAvatars[key] = uri;
+      }
+    }
+    const backfilled = {};
+    for (const key of referenced) {
+      if (Object.prototype.hasOwnProperty.call(newAvatars, key)) continue;
+      const cached = touchCachedAvatar(cache, key);
+      if (cached) backfilled[key] = cached;
+    }
+    for (const key of Object.keys(newAvatars)) {
+      cacheAvatarUri(cache, key, newAvatars[key]);
+    }
+    const mergedAvatars = { ...newAvatars };
+    for (const key of referenced) {
+      if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue;
+      if (Object.prototype.hasOwnProperty.call(backfilled, key)) mergedAvatars[key] = backfilled[key];
+    }
+    const missingAvatarKeys = [];
+    if (rawAvatars === void 0) {
+      const mascotKeys = new Set((availableMascots ?? []).map((mascot) => mascot.key));
+      for (const key of referenced) {
+        if (key.startsWith("mascot:")) continue;
+        if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue;
+        if (mascotKeys.has(key)) continue;
+        if (isSafePanelAvatarUri(cache.avatars.get(key))) continue;
+        missingAvatarKeys.push(key);
+      }
+    }
+    const next = { ...incoming, avatars: mergedAvatars };
+    if (availableMascots !== void 0) next.availableMascots = availableMascots;
+    return { state: next, missingAvatarKeys };
+  }
+  function missingAvatarSignature(keys) {
+    return [...new Set(keys.filter((key) => typeof key === "string" && key.length > 0))].sort().join("\n");
+  }
+  function beginMissingAvatarFetch(gate, keys) {
+    if (gate.inFlight) return null;
+    const signature = missingAvatarSignature(keys);
+    if (!signature || gate.attempted.has(signature)) return null;
+    gate.attempted.add(signature);
+    if (gate.attempted.size > MAX_ATTEMPTED_MISSING_SIGNATURES) {
+      const oldest = gate.attempted.values().next().value;
+      if (oldest !== void 0) gate.attempted.delete(oldest);
+    }
+    gate.lastSignature = signature;
+    gate.inFlight = true;
+    return signature;
+  }
+  function completeMissingAvatarFetch(gate) {
+    gate.inFlight = false;
+  }
+  function clearMissingAvatarFetchAttempts(gate) {
+    gate.attempted.clear();
+    gate.lastSignature = null;
+  }
+
   // src/panel/main.ts
   var frame = globalThis.orca;
   var root = document.getElementById("app");
@@ -3036,6 +3168,8 @@ html.light .brand-mark {
   var sectionSignatures = {};
   var keyedItemSnapshots = [];
   var remoteBotControl = createRemoteBotControlState();
+  var panelStateCache = createPanelStateCache();
+  var missingAvatarFetchGate = createMissingAvatarFetchGate();
   function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
@@ -3054,15 +3188,37 @@ html.light .brand-mark {
     current = next;
     pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? []);
   }
+  function requestMissingPanelAvatars(keys) {
+    if (!frame) return;
+    if (beginMissingAvatarFetch(missingAvatarFetchGate, keys) === null) return;
+    void (async () => {
+      try {
+        const state = await frame.plugin.request("island.getState");
+        if (adoptState(state)) render();
+      } catch (error) {
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+          console.warn(`[agent-island] 补拉面板状态失败：${describeError(error)}`);
+        }
+        render();
+      } finally {
+        completeMissingAvatarFetch(missingAvatarFetchGate);
+      }
+    })();
+  }
   function adoptState(value) {
     if (!isRecord(value)) return false;
     if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
       return false;
     }
     if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
-    setCurrentState(value);
+    const merged = mergePanelState(panelStateCache, value);
+    setCurrentState(merged.state);
     loading = false;
     connectError = null;
+    if (merged.missingAvatarKeys.length === 0) {
+      clearMissingAvatarFetchAttempts(missingAvatarFetchGate);
+    }
+    requestMissingPanelAvatars(merged.missingAvatarKeys);
     return true;
   }
   function adoptActionResult(value) {

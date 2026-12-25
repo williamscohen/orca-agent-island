@@ -186,6 +186,29 @@ export function isSafePanelAvatarUri(value: unknown): value is string {
   return isAvatarDataUri(value)
 }
 
+/** Resolves one avatar key for the panel: `state.avatars` (own properties,
+ *  validated) wins, then the sanitized local mascot catalog. Returns undefined
+ *  unless the final URI passes the strict base64 PNG/WebP data-URI check. */
+export function lookupPanelAvatarUri(
+  key: unknown,
+  state: IslandStateView,
+  mascots?: readonly AvailableMascot[]
+): string | undefined {
+  if (!isAvatarKey(key)) return undefined
+  const rawAvatars = state.avatars
+  const avatars =
+    rawAvatars !== null && typeof rawAvatars === 'object' && !Array.isArray(rawAvatars)
+      ? rawAvatars
+      : {}
+  const avatarUri = Object.prototype.hasOwnProperty.call(avatars, key)
+    ? avatars[key]
+    : undefined
+  if (isSafePanelAvatarUri(avatarUri)) return avatarUri
+  const list = mascots ?? sanitizePanelMascots(state)
+  const mascotUri = list.find((mascot) => mascot.key === key)?.dataUri
+  return isSafePanelAvatarUri(mascotUri) ? mascotUri : undefined
+}
+
 /** Static inline Bot glyph for dedicated Bot fallbacks (no xmlns, URLs or
  *  handlers; reuses the existing neutral `bot` icon path). */
 function renderBotFallbackGlyph(className: string): string {
@@ -193,13 +216,8 @@ function renderBotFallbackGlyph(className: string): string {
 }
 
 function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string {
-  const rawAvatars = state.avatars
-  const avatars =
-    rawAvatars !== null && typeof rawAvatars === 'object' && !Array.isArray(rawAvatars)
-      ? rawAvatars
-      : {}
   const key = isAvatarKey(item.avatarKey) ? item.avatarKey : ''
-  const uri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : undefined
+  const uri = lookupPanelAvatarUri(key, state)
   const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : ''
   const bgStyle = bg ? ` style="background-color:${bg}"` : ''
   const isBrandKey = key.startsWith('brand:')
@@ -840,24 +858,12 @@ function renderRemoteBotPreview(
   state: IslandStateView,
   mascots: readonly AvailableMascot[]
 ): string {
-  const rawAvatars = state.avatars
-  const avatars =
-    rawAvatars !== null && typeof rawAvatars === 'object' && !Array.isArray(rawAvatars)
-      ? rawAvatars
-      : {}
   const key = isAvatarKey(bot.effectiveAvatarKey) ? bot.effectiveAvatarKey : ''
-  const avatarUri =
-    key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : undefined
   // Idle remote Bots have no row in `state.items`, so `state.avatars` (which
-  // intentionally only carries referenced keys) may omit their key. Fall back
-  // to the already-sanitized available mascot list for the preview thumbnail.
-  const mascotUri = key ? mascots.find((mascot) => mascot.key === key)?.dataUri : undefined
-  const uri = isSafePanelAvatarUri(avatarUri)
-    ? avatarUri
-    : isSafePanelAvatarUri(mascotUri)
-      ? mascotUri
-      : undefined
-  if (key && isSafePanelAvatarUri(uri)) {
+  // intentionally only carries referenced keys) may omit their key. The shared
+  // lookup falls back to the already-sanitized available mascot list.
+  const uri = lookupPanelAvatarUri(key, state, mascots)
+  if (isSafePanelAvatarUri(uri)) {
     const bg = isAvatarBg(bot.effectiveAvatarBg) ? bot.effectiveAvatarBg : ''
     const bgStyle = bg ? ` style="background-color:${bg}"` : ''
     return `<span class="remote-bot-avatar-preview" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`

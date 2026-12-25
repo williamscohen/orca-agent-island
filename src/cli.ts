@@ -105,6 +105,8 @@ export interface OrcaRemoteAgent {
   mainAgentStateStartedAt?: number | null
   /** `mainAgent.outcome` (e.g. `failure`); used to map failed completions. */
   outcome?: string | null
+  /** `activity.title` from `worktree ps` (e.g. task/conversation activity title). */
+  activityTitle?: string | null
 }
 
 export interface OrcaRemoteWorktree {
@@ -121,6 +123,36 @@ export interface OrcaRemoteWorktree {
   liveTerminalCount: number
   environment: { id: string; name: string }
   agents: OrcaRemoteAgent[]
+  /** Host workspace kind (e.g. `bot-home`). */
+  workspaceKind?: string
+  /** Bot name when this workspace belongs to a remote Orca Bot home folder. */
+  bot?: string | null
+  /** True only when `worktree ps` explicitly marks the workspace as a Bot home. */
+  botHome?: boolean
+  /** Bot ownership metadata, when supplied by the host. */
+  botOwner?: { botId?: string } | null
+}
+
+export interface OrcaWindowClaim {
+  kind: string
+  hostId: string
+  botId?: string
+  homeWorkspaceKey?: string
+}
+
+export interface OrcaWindowWorkspace {
+  hostId: string
+  workspaceKey: string
+}
+
+export interface OrcaWindowInfo {
+  windowKey: string
+  kind: string
+  title: string
+  focused: boolean
+  live: boolean
+  claims: OrcaWindowClaim[]
+  view: { activeWorkspace: OrcaWindowWorkspace | null }
 }
 
 export type CliErrorCode =
@@ -133,6 +165,37 @@ export type CliErrorCode =
   | 'invalid_chat'
   | 'invalid_item'
   | 'invalid_environment'
+  | 'invalid_window'
+
+export const MAX_BOT_NAME_LENGTH = 256
+export const MAX_WINDOW_KEY_LENGTH = 128
+
+const CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+
+/**
+ * Strict allowlist for `window focus <windowKey>`:
+ *   * 1..128 characters from `A-Za-z0-9._:-`;
+ *   * the first character must not be `-`.
+ */
+export function isValidWindowKey(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (value.length === 0 || value.length > MAX_WINDOW_KEY_LENGTH) return false
+  if (value.startsWith('-')) return false
+  return /^[A-Za-z0-9._:-]+$/.test(value)
+}
+
+/**
+ * Validates a Bot name passed to `orca open --new-window --bot <bot>`:
+ * trimmed value must be non-empty, at most 256 characters, must not start
+ * with `-`, and the value must not contain control characters.
+ */
+export function isValidBotName(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_BOT_NAME_LENGTH) return false
+  if (trimmed.startsWith('-')) return false
+  return !CONTROL_CHARS_PATTERN.test(value)
+}
 
 export const MAX_ENVIRONMENT_SELECTOR_LENGTH = 128
 
@@ -484,6 +547,7 @@ function toRemoteAgent(raw: unknown): OrcaRemoteAgent | null {
   const stateStartedAt = asNullableNumber(raw.stateStartedAt)
   const mainAgentState = mainAgent ? optionalText(mainAgent.state, 64) : null
   const mainAgentStateStartedAt = mainAgent ? asNullableNumber(mainAgent.stateStartedAt) : null
+  const activityTitle = isRecord(raw.activity) ? optionalText(raw.activity.title, 300) : null
   return {
     paneKey,
     address,
@@ -497,8 +561,15 @@ function toRemoteAgent(raw: unknown): OrcaRemoteAgent | null {
     ...(stateStartedAt !== null ? { stateStartedAt } : {}),
     ...(mainAgentState ? { mainAgentState } : {}),
     ...(mainAgentStateStartedAt !== null ? { mainAgentStateStartedAt } : {}),
-    ...(outcome ? { outcome } : {})
+    ...(outcome ? { outcome } : {}),
+    ...(activityTitle ? { activityTitle } : {})
   }
+}
+
+function toRemoteBotOwner(raw: unknown): { botId: string } | null {
+  if (!isRecord(raw)) return null
+  const botId = optionalText(raw.botId, 200)
+  return botId ? { botId } : null
 }
 
 function toRemoteWorktree(raw: unknown): OrcaRemoteWorktree | null {
@@ -534,7 +605,53 @@ function toRemoteWorktree(raw: unknown): OrcaRemoteWorktree | null {
           const agent = toRemoteAgent(entry)
           return agent ? [agent] : []
         })
-      : []
+      : [],
+    workspaceKind: typeof raw.workspaceKind === 'string' ? textField(raw.workspaceKind, 64) : '',
+    bot: optionalText(raw.bot, 300),
+    botHome: raw.botHome === true,
+    botOwner: toRemoteBotOwner(raw.botOwner)
+  }
+}
+
+function toWindowClaim(raw: unknown): OrcaWindowClaim | null {
+  if (!isRecord(raw)) return null
+  const botId = optionalText(raw.botId, 200)
+  const homeWorkspaceKey = optionalText(raw.homeWorkspaceKey, 500)
+  return {
+    kind: textField(raw.kind, 64),
+    hostId: textField(raw.hostId, 200),
+    ...(botId ? { botId } : {}),
+    ...(homeWorkspaceKey ? { homeWorkspaceKey } : {})
+  }
+}
+
+function toWindowActiveWorkspace(raw: unknown): OrcaWindowWorkspace | null {
+  if (!isRecord(raw)) return null
+  const hostId = textField(raw.hostId, 200)
+  const workspaceKey = textField(raw.workspaceKey, 500)
+  if (!hostId || !workspaceKey) return null
+  return { hostId, workspaceKey }
+}
+
+function toWindow(raw: unknown): OrcaWindowInfo | null {
+  if (!isRecord(raw)) return null
+  const windowKey = typeof raw.windowKey === 'string' ? raw.windowKey : ''
+  if (!isValidWindowKey(windowKey)) return null
+  const view = isRecord(raw.view) ? raw.view : null
+  const claims = Array.isArray(raw.claims)
+    ? raw.claims.flatMap((entry) => {
+        const claim = toWindowClaim(entry)
+        return claim ? [claim] : []
+      })
+    : []
+  return {
+    windowKey,
+    kind: textField(raw.kind, 64),
+    title: textField(raw.title, 300),
+    focused: raw.focused === true,
+    live: raw.live !== false,
+    claims,
+    view: { activeWorkspace: view ? toWindowActiveWorkspace(view.activeWorkspace) : null }
   }
 }
 
@@ -784,7 +901,54 @@ export class OrcaCli {
 
   /** Restores or raises Orca's main window. */
   async focusMainWindow(): Promise<void> {
-    await this.call(['window', 'focus', 'main', '--json'])
+    return this.focusWindow('main')
+  }
+
+  /** Lists live desktop windows, their claims and active workspaces. */
+  async listWindows(): Promise<OrcaWindowInfo[]> {
+    const result = await this.call(['window', 'list', '--json'])
+    if (!isRecord(result) || !Array.isArray(result.windows)) {
+      throw new OrcaCliError('cli_bad_output', 'orca window list 返回的窗口列表格式异常。')
+    }
+    return result.windows.flatMap((raw) => {
+      const window = toWindow(raw)
+      return window ? [window] : []
+    })
+  }
+
+  /** Focuses one desktop window after strict allowlist validation. */
+  async focusWindow(windowKey: string): Promise<void> {
+    if (!isValidWindowKey(windowKey)) {
+      throw new OrcaCliError(
+        'invalid_window',
+        '窗口 key 无效：只能包含字母、数字和 . _ : -，且不能以 - 开头。'
+      )
+    }
+    await this.call(['window', 'focus', windowKey, '--json'])
+  }
+
+  /** Opens a local desktop window for a Bot (`orca open --new-window --bot`). */
+  async openBotWindow(bot: string, host?: string): Promise<void> {
+    if (!isValidBotName(bot)) {
+      throw new OrcaCliError(
+        'invalid_bot',
+        'Bot 名称无效：不能为空、不能以 - 开头、不能包含控制字符，且长度不能超过 256。'
+      )
+    }
+    let hostArg: string | undefined
+    if (host !== undefined && host !== '') {
+      if (!isValidEnvironmentSelector(host)) {
+        throw new OrcaCliError(
+          'invalid_environment',
+          '远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。'
+        )
+      }
+      hostArg = host
+    }
+    const args = ['open', '--new-window', '--bot', bot.trim()]
+    if (hostArg) args.push('--host', hostArg)
+    args.push('--json')
+    await this.call(args)
   }
 
   /** Opens a bot chat tab and focuses it (local or paired remote server). */

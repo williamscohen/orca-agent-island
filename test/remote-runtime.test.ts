@@ -436,3 +436,252 @@ describe('remote server runtime integration', () => {
     expect(runtime.getState().remoteMonitor).toMatchObject({ enabled: true, servers: 1 })
   })
 })
+
+describe('remote Bot home rows in runtime state and jumps (Issue #21)', () => {
+  function botHomeWorktree(
+    worktreeId: string,
+    botName: string,
+    agents: OrcaRemoteWorktree['agents'],
+    partial: Partial<OrcaRemoteWorktree> = {}
+  ): OrcaRemoteWorktree {
+    return remoteWorktree({
+      worktreeId,
+      displayName: botName,
+      repo: `${botName.toLowerCase()}-home`,
+      workspaceKind: 'bot-home',
+      bot: botName,
+      botHome: true,
+      botOwner: { botId: `bot-${worktreeId}` },
+      status: 'working',
+      agents,
+      ...partial
+    })
+  }
+
+  it('shows remote Bot home rows as kind bot with clear titles and dedupes per conversation', async () => {
+    const mock = createMockOrca()
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    backend.state.environments = [
+      { id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }
+    ]
+    backend.state.bots = [
+      {
+        id: 'bot-shared',
+        name: 'RemoteAlpha',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      }
+    ]
+    backend.state.items = {
+      RemoteAlpha: [
+        item(5, {
+          owner: { botId: 'bot-shared', name: 'RemoteAlpha' },
+          title: '远程 Bot 任务',
+          question: '继续吗？',
+          chat: { id: 'chat-shared', title: '共享会话' }
+        })
+      ]
+    }
+    backend.state.chats = { RemoteAlpha: [] }
+    backend.state.worktrees = {
+      'remote-a': [
+        botHomeWorktree('wt-shared', 'RemoteAlpha', [
+          {
+            paneKey: 'pane-shared',
+            address: 'term_shared',
+            state: 'working',
+            agentType: 'claude',
+            displayName: null,
+            conversationName: '会话标题',
+            taskTitle: null,
+            activityTitle: 'Home',
+            orcaSessionId: 'chat-shared'
+          }
+        ]),
+        botHomeWorktree('wt-solo', 'RemoteBeta', [
+          {
+            paneKey: 'pane-solo',
+            address: 'term_solo',
+            state: 'working',
+            agentType: 'claude',
+            displayName: null,
+            conversationName: null,
+            taskTitle: null,
+            activityTitle: null,
+            orcaSessionId: 'chat-solo'
+          }
+        ]),
+        botHomeWorktree('wt-bare', 'RemoteGamma', [], {
+          status: 'inactive',
+          sidebarStatus: 'inactive',
+          unread: true
+        })
+      ]
+    }
+
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() => runtime.getState().remoteMonitor?.servers === 1)
+    await waitFor(() =>
+      runtime
+        .getState()
+        .items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-solo')
+    )
+
+    const state = runtime.getState()
+    // The richer remote Bot item wins over the RemoteTracker home row for the
+    // same (environment, botName, chatId).
+    const sharedItem = state.items.find((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')!
+    expect(sharedItem).toMatchObject({
+      kind: 'bot',
+      source: 'bot_item',
+      botName: 'RemoteAlpha',
+      title: '远程 Bot 任务',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-shared',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-shared'
+      }
+    })
+    expect(state.items.some((row) => row.id === 'remote:agent:remote-a:pane-shared')).toBe(false)
+
+    // A standalone remote Bot home row is kind bot and uses its Bot name as the
+    // title when no clearer task title exists — never `claude`.
+    const solo = state.items.find((row) => row.id === 'remote:agent:remote-a:pane-solo')!
+    expect(solo).toMatchObject({
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'RemoteBeta',
+      title: 'RemoteBeta',
+      agent: 'claude',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteBeta',
+        chatId: 'chat-solo',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-solo',
+        botId: 'bot-wt-solo'
+      }
+    })
+
+    // Agentless botHome fallback row is also a Bot row without chatId.
+    const bare = state.items.find((row) => row.id === 'remote:workspace:remote-a:wt-bare')!
+    expect(bare).toMatchObject({
+      kind: 'bot',
+      botName: 'RemoteGamma',
+      title: 'RemoteGamma',
+      state: 'done',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteGamma',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-bare',
+        botId: 'bot-wt-bare'
+      }
+    })
+    expect(bare.target && 'chatId' in bare.target).toBe(false)
+  })
+
+  it('jumps a remote Bot home row through local window claims and falls back to openBotWindow', async () => {
+    const mock = createMockOrca()
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    const extraCalls = {
+      listWindows: 0,
+      focusWindow: [] as string[],
+      openBotWindow: [] as (string | undefined)[][]
+    }
+    let windows: Record<string, unknown>[] = [
+      {
+        windowKey: 'bot-win',
+        kind: 'bot',
+        title: 'RemoteAlpha (remote-a)',
+        focused: true,
+        live: true,
+        claims: [{ kind: 'bot', hostId: 'runtime:env-a', botId: 'bot-1' }],
+        view: { activeWorkspace: null }
+      }
+    ]
+    Object.assign(backend.cli as object, {
+      async listWindows() {
+        extraCalls.listWindows += 1
+        return windows
+      },
+      async focusWindow(windowKey: string) {
+        extraCalls.focusWindow.push(windowKey)
+      },
+      async openBotWindow(bot: string, host?: string) {
+        extraCalls.openBotWindow.push([bot, host])
+      }
+    })
+    backend.state.environments = [
+      { id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }
+    ]
+    backend.state.worktrees = {
+      'remote-a': [
+        botHomeWorktree(
+          'wt-jump',
+          'RemoteAlpha',
+          [
+            {
+              paneKey: 'pane-jump',
+              address: 'term_jump',
+              state: 'working',
+              agentType: 'claude',
+              displayName: null,
+              conversationName: null,
+              taskTitle: '跳转任务',
+              orcaSessionId: 'chat-jump'
+            }
+          ],
+          { botOwner: { botId: 'bot-1' } }
+        )
+      ]
+    }
+
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-jump')
+    )
+    const row = runtime.getState().items.find(
+      (item) => item.id === 'remote:agent:remote-a:pane-jump'
+    )!
+    expect(row.kind).toBe('bot')
+
+    const firstJump = (await mock.request('island.jump', { id: row.id })) as JumpResponse
+    expect(firstJump.ok).toBe(true)
+    expect(firstJump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'focus-bot-window', ok: true }
+    ])
+    expect(backend.calls.openBotChat).toEqual([
+      { chatId: 'chat-jump', bot: 'RemoteAlpha', environment: 'remote-a' }
+    ])
+    expect(extraCalls.focusWindow).toEqual(['bot-win'])
+    expect(extraCalls.openBotWindow).toEqual([])
+    // Remote Bot jumps never raise/focus the local main window first.
+    expect(backend.calls.focusMainWindow).toBe(0)
+
+    windows = []
+    const secondJump = (await mock.request('island.jump', { id: row.id })) as JumpResponse
+    expect(secondJump.ok).toBe(true)
+    expect(secondJump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'open-bot-window', ok: true }
+    ])
+    expect(extraCalls.openBotWindow).toEqual([['bot-1', 'runtime:env-a']])
+    expect(backend.calls.focusMainWindow).toBe(0)
+  })
+})

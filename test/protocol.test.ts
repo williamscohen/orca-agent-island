@@ -829,3 +829,43 @@ describe('remote environment and hostLabel protocol support', () => {
     })
   })
 })
+
+describe('remote Bot home target protocol support (Issue #21)', () => {
+  it('accepts and preserves remote bot_chat targets without chatId and with optional ids', () => {
+    const item: IslandItemView = {
+      ...makeItem(1),
+      id: 'remote:agent:remote-a:pane-bot',
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'RemoteAlpha',
+      hostLabel: 'remote-a',
+      title: 'RemoteAlpha',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        environment: 'remote-a',
+        botId: 'bot-1',
+        environmentId: 'env-a',
+        workspaceId: 'wt-bot'
+      }
+    }
+    const snapshot: SnapshotMessage = { ...SNAPSHOT, seq: 13, items: [item] }
+    const decoded = decodeWorkerLine(JSON.stringify(snapshot))
+    expect(decoded.ok).toBe(true)
+    if (decoded.ok && decoded.message.type === 'snapshot') {
+      expect(decoded.message.items[0].kind).toBe('bot')
+      expect(decoded.message.items[0].target).toEqual(item.target)
+    }
+    const fitted = fitSnapshotMessage(snapshot)
+    expect(fitted.items[0].target).toEqual(item.target)
+  })
+
+  it('still rejects local bot_chat targets without a chatId', () => {
+    const item: IslandItemView = {
+      ...makeItem(1),
+      target: { type: 'bot_chat', bot: 'LocalBot' }
+    }
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, seq: 14, items: [item] })
+    expect(fitted.items[0].target).toBeUndefined()
+  })
+})

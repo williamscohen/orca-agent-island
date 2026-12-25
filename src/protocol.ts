@@ -289,7 +289,14 @@ function isJumpTarget(value: unknown): value is JumpTarget {
     return isText(value.workspaceId, 1, 512)
   }
   if (value.type === 'bot_chat') {
-    return isText(value.bot, 1, 256) && isText(value.chatId, 1, 512)
+    if (!isText(value.bot, 1, 256)) return false
+    const remote = value.environment !== undefined
+    if (value.chatId !== undefined && !isText(value.chatId, 1, 512)) return false
+    if (!remote && value.chatId === undefined) return false
+    if (value.botId !== undefined && !isText(value.botId, 1, 256)) return false
+    if (value.environmentId !== undefined && !isText(value.environmentId, 1, 256)) return false
+    if (value.workspaceId !== undefined && !isText(value.workspaceId, 1, 512)) return false
+    return true
   }
   return false
 }
@@ -822,10 +829,21 @@ function sanitizeSnapshotTarget(target: JumpTarget | undefined): JumpTarget | un
   }
   if (target.type === 'bot_chat') {
     const bot = clipRawText(target.bot ?? '', 256)
-    const chatId = clipRawText(target.chatId ?? '', 512)
-    return bot.trim() && chatId.trim()
-      ? withEnvironment({ type: 'bot_chat', bot, chatId })
-      : undefined
+    if (!bot.trim()) return undefined
+    const chatId = target.chatId === undefined ? '' : clipRawText(target.chatId, 512)
+    if (!environment && !chatId.trim()) return undefined
+    const botId = target.botId === undefined ? '' : clipRawText(target.botId, 256)
+    const environmentId =
+      target.environmentId === undefined ? '' : clipRawText(target.environmentId, 256)
+    const workspaceId = target.workspaceId === undefined ? '' : clipRawText(target.workspaceId, 512)
+    return withEnvironment({
+      type: 'bot_chat',
+      bot,
+      ...(chatId.trim() ? { chatId } : {}),
+      ...(botId.trim() ? { botId } : {}),
+      ...(environmentId.trim() ? { environmentId } : {}),
+      ...(workspaceId.trim() ? { workspaceId } : {})
+    })
   }
   return undefined
 }

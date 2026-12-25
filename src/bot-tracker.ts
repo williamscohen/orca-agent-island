@@ -133,18 +133,21 @@ function botItemState(item: OrcaCliItem): AgentState | null {
 }
 
 function itemTarget(
-  botName: string,
+  bot: BotInfo,
   item: OrcaCliItem,
   homeChatId: string | null,
-  environment?: string
+  environment?: string,
+  environmentId?: string
 ): JumpTarget | undefined {
   const chatId = item.chat?.id || homeChatId
   if (!chatId) return undefined
   return {
     type: 'bot_chat',
-    bot: botName,
+    bot: bot.name,
     chatId,
-    ...(environment ? { environment } : {})
+    ...(environment ? { environment } : {}),
+    ...(bot.id ? { botId: bot.id } : {}),
+    ...(environmentId ? { environmentId } : {})
   }
 }
 
@@ -244,6 +247,8 @@ export interface BotTrackerOptions {
   /** Test seam for timers; defaults to global setTimeout/clearTimeout. */
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
+  /** Resolves a remote server selector to its environment id, when known. */
+  resolveEnvironmentId?: (selector: string) => string | undefined
 }
 
 export class BotTracker {
@@ -265,6 +270,9 @@ export class BotTracker {
   private readonly itemLimit: number
   private readonly setTimerFn: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimerFn: (timer: ReturnType<typeof setTimeout>) => void
+  private readonly resolveEnvironmentId:
+    | ((selector: string) => string | undefined)
+    | undefined
 
   private enabled: boolean
   private remoteEnabled: boolean
@@ -325,6 +333,7 @@ export class BotTracker {
     this.itemLimit = options.itemLimit ?? DEFAULT_BOT_ITEM_LIMIT
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms))
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer))
+    this.resolveEnvironmentId = options.resolveEnvironmentId
     this.adaptive = options.adaptive ?? {
       islandVisible: true,
       orcaVisible: true,
@@ -440,6 +449,39 @@ export class BotTracker {
   /** Remote server descriptors discovered from the latest `bot list` poll. */
   getRemoteServers(): BotServerInfo[] {
     return this.knownRemoteServers.map((server) => ({ ...server }))
+  }
+
+  /** Resolves the Bot id for a paired remote Bot from its selector and name. */
+  getRemoteBotId(selector: string, botName: string): string | undefined {
+    const wantedSelector = (selector || '').trim()
+    const wantedName = (botName || '').trim()
+    if (!wantedSelector || !wantedName) return undefined
+    for (const bot of this.latestBots) {
+      if (!bot.remote || !bot.server) continue
+      if (bot.name.trim() !== wantedName) continue
+      const on = (bot.server.on || '').trim()
+      const selectors = new Set(
+        [remoteSelectorFor(bot.server), (bot.server.name || '').trim(), on].filter(Boolean)
+      )
+      if (
+        selectors.has(wantedSelector) ||
+        (on.startsWith('runtime:') && on.slice('runtime:'.length) === wantedSelector)
+      ) {
+        return bot.id || undefined
+      }
+    }
+    return undefined
+  }
+
+  private environmentIdFor(environment: string | undefined): string | undefined {
+    if (!environment || !this.resolveEnvironmentId) return undefined
+    try {
+      const value = this.resolveEnvironmentId(environment)
+      const trimmed = typeof value === 'string' ? value.trim() : ''
+      return trimmed ? clipText(trimmed, 200) : undefined
+    } catch {
+      return undefined
+    }
   }
 
   /** Updates adaptive inputs and reschedules the timer when necessary. */
@@ -946,7 +988,13 @@ export class BotTracker {
       item.title || item.question || `${bot.name} 事项 #${item.number}`,
       200
     )
-    const target = itemTarget(bot.name, item, homeChat?.id ?? null, environment)
+    const target = itemTarget(
+      bot,
+      item,
+      homeChat?.id ?? null,
+      environment,
+      this.environmentIdFor(environment)
+    )
     const question = clipText(item.question ?? item.description ?? '', 400)
     const serverName = bot.server?.name || bot.server?.on || environment || ''
     const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : ''
@@ -995,6 +1043,7 @@ export class BotTracker {
       ? `bot:chat:${environment}:${bot.name}:${chat.id}`
       : `bot:chat:${bot.name}:${chat.id}`
     const id = clipText(rawId, 512)
+    const environmentId = this.environmentIdFor(environment)
     const baseView: IslandItemView = {
       id,
       kind: 'bot',
@@ -1011,7 +1060,9 @@ export class BotTracker {
         type: 'bot_chat',
         bot: bot.name,
         chatId: chat.id,
-        ...(environment ? { environment } : {})
+        ...(environment ? { environment } : {}),
+        ...(bot.id ? { botId: bot.id } : {}),
+        ...(environmentId ? { environmentId } : {})
       },
       botName: bot.name,
       ...(environment ? { hostLabel: clipText(serverName, 120) } : {})
@@ -1107,10 +1158,14 @@ export class BotTracker {
 
 function entriesSignature(entries: readonly BotEntryInternal[]): string {
   return entries
-    .map(
-      ({ item }) =>
-        `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${item.target?.type ?? ''}|${item.target && 'chatId' in item.target ? item.target.chatId : ''}|${item.target && 'environment' in item.target ? item.target.environment ?? '' : ''}|${item.hostLabel ?? ''}|${item.avatarKey ?? ''}|${item.avatarBg ?? ''}|${item.avatarEmoji ?? ''}`
-    )
+    .map(({ item }) => {
+      const target = item.target
+      const targetDetail =
+        target?.type === 'bot_chat'
+          ? [target.chatId ?? '', target.environment ?? '', target.botId ?? '', target.environmentId ?? '', target.workspaceId ?? ''].join('|')
+          : ''
+      return `${item.id}|${item.state}|${item.title}|${item.question ?? ''}|${item.updatedAt}|${target?.type ?? ''}|${targetDetail}|${item.hostLabel ?? ''}|${item.avatarKey ?? ''}|${item.avatarBg ?? ''}|${item.avatarEmoji ?? ''}`
+    })
     .join('\n')
 }
 

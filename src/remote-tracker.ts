@@ -188,6 +188,12 @@ export interface RemoteServerDescriptor {
 export interface RemoteProjectedItem {
   id: string
   state: AgentState
+  /** `'bot'` for remote Bot home workspaces, otherwise `'agent'`. */
+  kind: 'agent' | 'bot'
+  /** Island item source; always the valid `'terminal'` enum value. */
+  source: 'terminal'
+  /** Bot name for remote Bot home rows. */
+  botName?: string
   /** Worktree-level unread flag supplied by `worktree ps`. */
   unreadFromSource: boolean
   /** Worktree activity fell inside the recent window. */
@@ -331,6 +337,72 @@ function agentTitle(agent: OrcaRemoteAgent, worktree: OrcaRemoteWorktree): strin
   return clipText(title || '远程 Agent', 200)
 }
 
+function remoteBotName(worktree: OrcaRemoteWorktree): string {
+  const name =
+    (worktree.bot ?? '').trim() ||
+    (worktree.displayName ?? '').trim() ||
+    worktreeLabel(worktree).trim()
+  return clipText(name || 'Bot', 250)
+}
+
+/**
+ * Picks a clear task title for a remote Bot home row. The raw `agentType`
+ * (e.g. `claude`) is never allowed to become the title.
+ */
+function remoteBotTitle(agent: OrcaRemoteAgent | null, botName: string): string {
+  const sameAsBot = (value: string): boolean =>
+    value.trim().toLowerCase() === botName.trim().toLowerCase()
+  const activity = (agent?.activityTitle ?? '').trim()
+  const genericActivity = activity.toLowerCase() === 'home'
+  if (agent) {
+    const taskTitle = (agent.taskTitle ?? '').trim()
+    if (taskTitle) return clipText(taskTitle, 200)
+    if (activity && !genericActivity && !sameAsBot(activity)) return clipText(activity, 200)
+    const conversation = (agent.conversationName ?? '').trim()
+    if (conversation && !sameAsBot(conversation)) return clipText(conversation, 200)
+    if (activity) return clipText(activity, 200)
+  }
+  return clipText(botName, 200)
+}
+
+function resolveRemoteBotId(
+  worktree: OrcaRemoteWorktree,
+  selector: string,
+  botName: string,
+  resolveBotId?: (selector: string, botName: string) => string | undefined
+): string | undefined {
+  const fromOwner = (worktree.botOwner?.botId ?? '').trim()
+  if (fromOwner) return clipText(fromOwner, 200)
+  if (!resolveBotId) return undefined
+  try {
+    const value = resolveBotId(selector, botName)
+    const trimmed = typeof value === 'string' ? value.trim() : ''
+    return trimmed ? clipText(trimmed, 200) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function remoteBotTarget(
+  worktree: OrcaRemoteWorktree,
+  botName: string,
+  agent: OrcaRemoteAgent | null,
+  selector: string,
+  botId?: string
+): JumpTarget {
+  const environmentId = (worktree.environment?.id ?? '').trim()
+  const workspaceId = clipText(worktree.worktreeId, 500)
+  return {
+    type: 'bot_chat',
+    bot: botName,
+    ...(agent?.orcaSessionId ? { chatId: clipText(agent.orcaSessionId, 500) } : {}),
+    environment: selector,
+    ...(environmentId ? { environmentId: clipText(environmentId, 200) } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(botId ? { botId } : {})
+  }
+}
+
 /**
  * Projects one remote worktree and its agents into island rows.
  *
@@ -351,10 +423,14 @@ export function projectRemoteWorktree(
   serverName: string,
   selector: string,
   now: number,
-  recentWindowMs: number = DEFAULT_REMOTE_RECENT_WINDOW_MS
+  recentWindowMs: number = DEFAULT_REMOTE_RECENT_WINDOW_MS,
+  resolveBotId?: (selector: string, botName: string) => string | undefined
 ): RemoteProjectedItem[] {
   const label = serverName || selector
   const worktreeName = worktreeLabel(worktree)
+  const botHome = worktree.botHome === true
+  const botName = botHome ? remoteBotName(worktree) : ''
+  const botId = botHome ? resolveRemoteBotId(worktree, selector, botName, resolveBotId) : undefined
   const alert = workspaceAlertState(worktree)
   const active = isWorkspaceActive(worktree)
   const working = isWorkspaceWorking(worktree)
@@ -409,9 +485,11 @@ export function projectRemoteWorktree(
     items.push({
       id: clipText(`remote:agent:${selector}:${key}`, 512),
       state,
+      ...(botHome ? { kind: 'bot' as const, botName } : { kind: 'agent' as const }),
+      source: 'terminal',
       unreadFromSource: unread,
       recent,
-      title: agentTitle(agent, worktree),
+      title: botHome ? remoteBotTitle(agent, botName) : agentTitle(agent, worktree),
       subtitle: `远程 ${clipText(label, 120)} · ${clipText(worktreeName, 160)}`,
       ...(agent.agentType ? { agent: clipText(agent.agentType, 128) } : {}),
       workspaceId,
@@ -426,12 +504,14 @@ export function projectRemoteWorktree(
       agentTimestamp,
       completionTimestamp,
       agentStartedAt,
-      target: {
-        type: 'terminal',
-        terminalId,
-        workspaceId,
-        environment: selector
-      }
+      target: botHome
+        ? remoteBotTarget(worktree, botName, agent, selector, botId)
+        : {
+            type: 'terminal',
+            terminalId,
+            workspaceId,
+            environment: selector
+          }
     })
   })
 
@@ -445,9 +525,11 @@ export function projectRemoteWorktree(
     items.push({
       id: clipText(`remote:workspace:${selector}:${workspaceId}`, 512),
       state,
+      ...(botHome ? { kind: 'bot' as const, botName } : { kind: 'agent' as const }),
+      source: 'terminal',
       unreadFromSource: unread,
       recent,
-      title: clipText(worktreeName, 200),
+      title: botHome ? clipText(botName, 200) : clipText(worktreeName, 200),
       subtitle: `远程 ${clipText(label, 120)} · 工作区`,
       workspaceId,
       workspaceName: clipText(worktreeName, 500),
@@ -457,11 +539,13 @@ export function projectRemoteWorktree(
       agentTimestamp: null,
       completionTimestamp: null,
       agentStartedAt: null,
-      target: {
-        type: 'workspace',
-        workspaceId,
-        environment: selector
-      }
+      target: botHome
+        ? remoteBotTarget(worktree, botName, null, selector, botId)
+        : {
+            type: 'workspace',
+            workspaceId,
+            environment: selector
+          }
     })
   }
 
@@ -547,6 +631,9 @@ export interface RemoteTrackerOptions {
   discoverBotServers?: () => Promise<Array<{ name: string; on: string }>>
   /** Remote bot count shown in the panel status block. */
   getRemoteBotCount?: () => number
+  /** Resolves a remote Bot's id from `(server selector, bot name)` when the
+   *  worktree payload has no `botOwner.botId`. */
+  resolveBotId?: (selector: string, botName: string) => string | undefined
   /** Test seam for timers; defaults to global setTimeout/clearTimeout. */
   setTimer?: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
@@ -566,6 +653,9 @@ export class RemoteTracker {
   private readonly maxConcurrency: number
   private readonly discoverBotServers: (() => Promise<Array<{ name: string; on: string }>>) | undefined
   private readonly getRemoteBotCount: (() => number) | undefined
+  private readonly resolveBotId:
+    | ((selector: string, botName: string) => string | undefined)
+    | undefined
   private readonly setTimerFn: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>
   private readonly clearTimerFn: (timer: ReturnType<typeof setTimeout>) => void
   private readonly backoff: RemoteBackoffTracker
@@ -611,6 +701,7 @@ export class RemoteTracker {
     this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY))
     this.discoverBotServers = options.discoverBotServers
     this.getRemoteBotCount = options.getRemoteBotCount
+    this.resolveBotId = options.resolveBotId
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms))
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer))
     this.backoff = new RemoteBackoffTracker(
@@ -924,7 +1015,8 @@ export class RemoteTracker {
         server.name,
         server.selector,
         completedAt,
-        this.recentWindowMs
+        this.recentWindowMs,
+        this.resolveBotId
       )
       for (const row of projected) {
         candidates.push(
@@ -940,8 +1032,8 @@ export class RemoteTracker {
       const { row, terminal, unread, freshUnread } = candidate
       const item: IslandItemView = {
         id: row.id,
-        kind: 'agent',
-        source: 'terminal',
+        kind: row.kind,
+        source: row.source,
         state: row.state,
         unread,
         title: row.title,
@@ -951,6 +1043,7 @@ export class RemoteTracker {
         ...(row.workspaceName ? { workspaceName: row.workspaceName } : {}),
         ...(row.terminalId ? { terminalId: row.terminalId } : {}),
         ...(row.sessionId ? { sessionId: row.sessionId } : {}),
+        ...(row.botName ? { botName: row.botName } : {}),
         hostLabel: row.hostLabel,
         startedAt: candidate.startedAt ?? row.startedAt,
         updatedAt: row.updatedAt,
@@ -972,7 +1065,7 @@ export class RemoteTracker {
       nextEntries.push({
         item,
         serverKey: server.selector,
-        fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
+        fingerprint: `${item.kind}|${item.state}|${item.updatedAt}|${item.title}|${item.botName ?? ''}`
       })
       if (terminal && freshUnread) fresh.push(item)
     }
@@ -1294,10 +1387,16 @@ function serverStatusSignature(
 
 function entriesSignature(entries: readonly RemoteEntryInternal[]): string {
   return entries
-    .map(
-      ({ item }) =>
-        `${item.id}|${item.state}|${item.unread}|${item.title}|${item.subtitle ?? ''}|${item.updatedAt}|${item.hostLabel ?? ''}|${item.target?.type ?? ''}|${item.target && 'environment' in item.target ? item.target.environment ?? '' : ''}`
-    )
+    .map(({ item }) => {
+      const target = item.target
+      const targetDetail =
+        target?.type === 'bot_chat'
+          ? [target.environment ?? '', target.chatId ?? '', target.botId ?? '', target.environmentId ?? '', target.workspaceId ?? ''].join('|')
+          : target && 'environment' in target
+            ? target.environment ?? ''
+            : ''
+      return `${item.id}|${item.kind}|${item.botName ?? ''}|${item.state}|${item.unread}|${item.title}|${item.subtitle ?? ''}|${item.updatedAt}|${item.hostLabel ?? ''}|${target?.type ?? ''}|${targetDetail}`
+    })
     .join('\n')
 }
 

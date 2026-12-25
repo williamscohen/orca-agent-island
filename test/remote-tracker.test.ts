@@ -1889,3 +1889,315 @@ describe('Round 4 P1-A, P2-1/2/3 and R3 regressions', () => {
     expect(tracker.getEntries()).toHaveLength(5)
   })
 })
+
+describe('remote Bot home projection (Issue #21)', () => {
+  function botWorktree(partial: Partial<OrcaRemoteWorktree> = {}): OrcaRemoteWorktree {
+    return worktree({
+      worktreeId: 'wt-bot',
+      displayName: 'RemoteAlpha',
+      repo: 'bot-home',
+      workspaceKind: 'bot-home',
+      bot: 'RemoteAlpha',
+      botHome: true,
+      botOwner: { botId: 'bot-owner' },
+      status: 'working',
+      environment: { id: 'env-a', name: 'remote-a' },
+      agents: [
+        agent({
+          paneKey: 'pane-bot',
+          address: 'term_bot',
+          agentType: 'claude',
+          taskTitle: '实现远程 Bot 功能',
+          conversationName: '会话',
+          activityTitle: '整理发布说明',
+          orcaSessionId: 'sess-bot'
+        })
+      ],
+      ...partial
+    })
+  }
+
+  it('projects botHome agents as Bot rows with a remote bot_chat target', () => {
+    const items = projectRemoteWorktree(botWorktree(), 'remote-a', 'remote-a', T0)
+    expect(items).toHaveLength(1)
+    expect(items[0]).toMatchObject({
+      id: 'remote:agent:remote-a:pane-bot',
+      kind: 'bot',
+      botName: 'RemoteAlpha',
+      state: 'working',
+      title: '实现远程 Bot 功能',
+      agent: 'claude',
+      workspaceId: 'wt-bot',
+      terminalId: 'term_bot',
+      sessionId: 'sess-bot',
+      hostLabel: 'remote-a',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'sess-bot',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-bot',
+        botId: 'bot-owner'
+      }
+    })
+  })
+
+  it('picks the Bot task title with the required priority and never uses agentType', () => {
+    const titleFor = (agentOverrides: Partial<OrcaRemoteAgent>, botName = 'RemoteAlpha'): string => {
+      const items = projectRemoteWorktree(
+        worktree({
+          worktreeId: 'wt-bot',
+          displayName: botName,
+          bot: botName,
+          botHome: true,
+          status: 'working',
+          agents: [
+            agent({
+              paneKey: 'pane-bot',
+              agentType: 'claude',
+              taskTitle: null,
+              conversationName: null,
+              activityTitle: null,
+              orcaSessionId: 'sess-bot',
+              ...agentOverrides
+            })
+          ]
+        }),
+        'remote-a',
+        'remote-a',
+        T0
+      )
+      return items[0].title
+    }
+
+    expect(
+      titleFor({ taskTitle: 'Task title', activityTitle: 'Activity title', conversationName: 'Conv title' })
+    ).toBe('Task title')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: 'Activity title', conversationName: 'Conv title' })
+    ).toBe('Activity title')
+    expect(
+      titleFor({ taskTitle: '   ', activityTitle: 'Activity title', conversationName: 'Conv title' })
+    ).toBe('Activity title')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: 'Home', conversationName: 'Conv title' })
+    ).toBe('Conv title')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: '  hOmE ', conversationName: 'Conv title' })
+    ).toBe('Conv title')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: 'RemoteAlpha', conversationName: 'Conv title' })
+    ).toBe('Conv title')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: 'remotealpha', conversationName: 'Conv title' })
+    ).toBe('Conv title')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: 'Home', conversationName: 'RemoteAlpha' })
+    ).toBe('Home')
+    expect(
+      titleFor({ taskTitle: null, activityTitle: null, conversationName: 'RemoteAlpha' })
+    ).toBe('RemoteAlpha')
+    expect(titleFor({ taskTitle: null, activityTitle: null, conversationName: null })).toBe(
+      'RemoteAlpha'
+    )
+    expect(titleFor({ taskTitle: null, activityTitle: '  ', conversationName: 'Conv title' })).toBe(
+      'Conv title'
+    )
+    expect(titleFor({ taskTitle: null, activityTitle: null, conversationName: null }, 'OtherBot')).toBe(
+      'OtherBot'
+    )
+  })
+
+  it('omits chatId/environmentId when unavailable and resolves botId via callback', () => {
+    const seen: [string, string][] = []
+    const items = projectRemoteWorktree(
+      worktree({
+        worktreeId: 'wt-bot',
+        displayName: 'RemoteAlpha',
+        bot: 'RemoteAlpha',
+        botHome: true,
+        botOwner: null,
+        status: 'working',
+        environment: { id: '', name: 'remote-a' },
+        agents: [
+          agent({ paneKey: 'pane-bot', orcaSessionId: null, taskTitle: 'Task', state: 'working' })
+        ]
+      }),
+      'remote-a',
+      'remote-a',
+      T0,
+      300_000,
+      (selector, botName) => {
+        seen.push([selector, botName])
+        return 'bot-from-callback'
+      }
+    )
+    expect(seen).toEqual([['remote-a', 'RemoteAlpha']])
+    const target = items[0].target
+    expect(target).toMatchObject({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      environment: 'remote-a',
+      workspaceId: 'wt-bot',
+      botId: 'bot-from-callback'
+    })
+    expect(target && 'chatId' in target).toBe(false)
+    expect(target && 'environmentId' in target).toBe(false)
+  })
+
+  it('prefers botOwner.botId over the resolveBotId callback', () => {
+    let called = false
+    const items = projectRemoteWorktree(botWorktree({ botOwner: { botId: 'owner-bot' } }), 'remote-a', 'remote-a', T0, 300_000, () => {
+      called = true
+      return 'callback-bot'
+    })
+    expect(items[0].target).toMatchObject({ botId: 'owner-bot' })
+    expect(called).toBe(false)
+  })
+
+  it('projects an agentless botHome fallback row as a Bot row without chatId', () => {
+    const unread = projectRemoteWorktree(
+      worktree({
+        worktreeId: 'wt-home',
+        displayName: 'RemoteAlpha',
+        bot: 'RemoteAlpha',
+        botHome: true,
+        botOwner: { botId: 'bot-owner' },
+        status: 'inactive',
+        sidebarStatus: 'inactive',
+        unread: true,
+        environment: { id: 'env-a', name: 'remote-a' },
+        agents: []
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(unread).toHaveLength(1)
+    expect(unread[0]).toMatchObject({
+      id: 'remote:workspace:remote-a:wt-home',
+      kind: 'bot',
+      botName: 'RemoteAlpha',
+      state: 'done',
+      title: 'RemoteAlpha',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-home',
+        botId: 'bot-owner'
+      }
+    })
+    expect(unread[0].target && 'chatId' in unread[0].target).toBe(false)
+
+    const working = projectRemoteWorktree(
+      worktree({
+        worktreeId: 'wt-home-2',
+        displayName: 'FallbackName',
+        bot: '   ',
+        botHome: true,
+        status: 'working',
+        sidebarStatus: 'active',
+        agents: []
+      }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(working).toHaveLength(1)
+    expect(working[0]).toMatchObject({
+      kind: 'bot',
+      botName: 'FallbackName',
+      state: 'working',
+      title: 'FallbackName',
+      target: { type: 'bot_chat', bot: 'FallbackName', environment: 'remote-a' }
+    })
+  })
+
+  it('keeps non-botHome worktrees as ordinary remote agent rows', () => {
+    const items = projectRemoteWorktree(
+      worktree({ agents: [agent({ paneKey: 'pane-plain', state: 'working' })] }),
+      'remote-a',
+      'remote-a',
+      T0
+    )
+    expect(items[0]).toMatchObject({ kind: 'agent', state: 'working' })
+    expect(items[0].botName).toBeUndefined()
+    expect(items[0].target).toMatchObject({
+      type: 'terminal',
+      workspaceId: 'wt-1',
+      environment: 'remote-a'
+    })
+  })
+
+  it('RemoteTracker resolves botId through resolveBotId and emits Bot rows', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = {
+      'remote-a': [
+        botWorktree({
+          worktreeId: 'wt-cb',
+          botOwner: null,
+          agents: [agent({ paneKey: 'pane-cb', address: 'term_cb', state: 'working', taskTitle: '实现远程 Bot 功能' })]
+        })
+      ]
+    }
+    const seen: [string, string][] = []
+    const { tracker } = makeTracker(cli, {
+      resolveBotId: (selector, botName) => {
+        seen.push([selector, botName])
+        return 'bot-from-callback'
+      }
+    })
+    await tracker.pollNow()
+    expect(seen).toContainEqual(['remote-a', 'RemoteAlpha'])
+    const row = tracker.getEntries()[0]
+    expect(row).toMatchObject({
+      id: 'remote:agent:remote-a:pane-cb',
+      kind: 'bot',
+      botName: 'RemoteAlpha',
+      title: '实现远程 Bot 功能',
+      agent: 'claude',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'sess-1',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-cb',
+        botId: 'bot-from-callback'
+      }
+    })
+  })
+
+  it('detects remote Bot title changes through the state signature', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    let taskTitle = 'First remote bot task'
+    cli.worktrees = {
+      'remote-a': () => [
+        botWorktree({
+          agents: [
+            agent({
+              paneKey: 'pane-sig',
+              address: 'term_sig',
+              state: 'working',
+              taskTitle,
+              updatedAt: T0
+            })
+          ]
+        })
+      ]
+    }
+    const { tracker, changes, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    const initialChanges = changes.length
+    taskTitle = 'Second remote bot task'
+    nowRef.value = T0 + 1_000
+    await tracker.pollNow()
+    expect(changes.length).toBeGreaterThan(initialChanges)
+    expect(tracker.getEntries()[0].title).toBe('Second remote bot task')
+  })
+})

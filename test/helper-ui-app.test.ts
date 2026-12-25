@@ -1885,5 +1885,51 @@ describe('helper app.js brand token resolution guard', () => {
       '<svg class="brand-icon"'
     )
     expect(rowFor('valid-hyphenated').querySelector('.avatar-brand')).not.toBeNull()
+describe('helper app.js remote Bot title display (Issue #21)', () => {
+  it('shows botName for kind bot rows even without a cached avatar and falls back cleanly', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('remote-bot-alpha', {
+        kind: 'bot',
+        source: 'terminal',
+        botName: 'RemoteAlpha',
+        title: '整理发布说明',
+        agent: 'claude',
+        workspaceName: 'ws'
+      }),
+      makeItem('remote-bot-empty-name', {
+        kind: 'bot',
+        source: 'terminal',
+        botName: '',
+        title: '空 Bot 名称',
+        agent: 'claude',
+        workspaceName: 'ws'
+      }),
+      makeItem('remote-bot-missing-name', {
+        kind: 'bot',
+        source: 'terminal',
+        title: '缺少 Bot 名称',
+        workspaceName: 'ws'
+      }),
+      makeItem('remote-bot-nothing', {
+        kind: 'bot',
+        source: 'terminal'
+      })
+    ]
+    app.applyState(
+      makePayload(app, {
+        expanded: true,
+        snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
+      })
+    )
+    const rows = app.card.querySelectorAll('.row')
+    const byId = new Map(rows.map((row) => [row.getAttribute('data-id'), row]))
+    expect(byId.get('remote-bot-alpha')?.querySelector('.row-name')?.textContent).toBe('RemoteAlpha')
+    expect(byId.get('remote-bot-empty-name')?.querySelector('.row-name')?.textContent).toBe('claude')
+    expect(byId.get('remote-bot-missing-name')?.querySelector('.row-name')?.textContent).toBe('ws')
+    expect(byId.get('remote-bot-nothing')?.querySelector('.row-name')?.textContent).toBe('Bot')
+    const alphaRow = byId.get('remote-bot-alpha')!
+    expect(alphaRow.textContent).not.toContain('undefined')
+    expect(alphaRow.textContent).not.toContain('null')
   })
 })

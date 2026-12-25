@@ -7,18 +7,26 @@
 //                     `workspace.open { workspaceId }` when the terminal cannot
 //                     be focused or the host lacks the method;
 //        workspace -> host `workspace.open { workspaceId }`;
-//        bot_chat  -> `orca bot chats open <chat-id> --bot <name>
+//        bot_chat  -> local Bot side windows are focused directly when one
+//                     claims the Bot; otherwise `window focus main` plus
+//                     `orca bot chats open <chat-id> --bot <name>
 //                     [--environment <selector>] --focus --json`.
 //
-// Remote targets (`target.environment` set) cannot be focused through the
-// local host APIs (`terminal.focus` / `workspace.open`), so they degrade to a
-// clear, readable hint telling the person to switch to the remote server in
-// Orca instead of failing silently.
+// Remote Bot chats (`target.environment` set) never focus the local main
+// window first. They best-effort open the remote chat, then look for a live
+// local desktop window claiming that remote Bot (or already showing its exact
+// workspace), and finally open a new local window for the Bot via
+// `orca open --new-window --bot <bot> [--host runtime:<environmentId>] --json`.
+//
+// Remote terminal/workspace targets (`target.environment` set) cannot be
+// focused through the local host APIs (`terminal.focus` / `workspace.open`),
+// so they degrade to a clear, readable hint telling the person to switch to
+// the remote server in Orca instead of failing silently.
 //
 // Errors are classified into stable codes so the panel can show why a jump
 // did not land. Pure dependency injection keeps this unit-testable.
 
-import { isValidEnvironmentSelector } from './cli'
+import { isValidEnvironmentSelector, type OrcaWindowClaim, type OrcaWindowInfo } from './cli'
 import type { JumpFailure, JumpResponse, JumpTarget } from './types'
 
 export interface JumpHostMethod {
@@ -33,6 +41,12 @@ export interface JumpDeps {
   callHost: JumpHostMethod
   /** `orca bot chats open <chat-id> --bot <name> [--environment <selector>] --focus --json` */
   openBotChat(chatId: string, bot: string, environment?: string): Promise<void>
+  /** `orca window list --json` (optional for backward compatibility). */
+  listWindows?(): Promise<OrcaWindowInfo[]>
+  /** `orca window focus <windowKey> --json` */
+  focusWindowByKey?(windowKey: string): Promise<void>
+  /** `orca open --new-window --bot <bot> [--host <host>] --json` */
+  openBotWindow?(bot: string, host?: string): Promise<void>
   log?: (message: string) => void
 }
 
@@ -40,6 +54,20 @@ interface Step {
   step: string
   ok: boolean
   detail?: string
+}
+
+type BotChatTarget = Extract<JumpTarget, { type: 'bot_chat' }>
+
+const CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+
+function isBoundedTargetText(value: unknown, max: number): value is string {
+  if (typeof value !== 'string') return false
+  if (!value.trim() || value.length > max) return false
+  return !CONTROL_CHARS_PATTERN.test(value)
+}
+
+function isOptionalBoundedTargetText(value: unknown, max: number): boolean {
+  return value === undefined || isBoundedTargetText(value, max)
 }
 
 function hasValidEnvironment(value: unknown): boolean {
@@ -57,8 +85,14 @@ export function isJumpTarget(value: unknown): value is JumpTarget {
     return typeof record.workspaceId === 'string' && record.workspaceId.trim() !== ''
   }
   if (record.type === 'bot_chat') {
-    return typeof record.bot === 'string' && record.bot.trim() !== '' &&
-      typeof record.chatId === 'string' && record.chatId.trim() !== ''
+    if (!isBoundedTargetText(record.bot, 256)) return false
+    const remote = record.environment !== undefined
+    if (!remote && !isBoundedTargetText(record.chatId, 512)) return false
+    if (record.chatId !== undefined && !isBoundedTargetText(record.chatId, 512)) return false
+    if (!isOptionalBoundedTargetText(record.botId, 256)) return false
+    if (!isOptionalBoundedTargetText(record.environmentId, 256)) return false
+    if (!isOptionalBoundedTargetText(record.workspaceId, 512)) return false
+    return true
   }
   return false
 }
@@ -126,6 +160,269 @@ function describeHostFailure(code: string): string {
   }
 }
 
+function normalizeTitle(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/** Matches a Bot window title against the Bot name, allowing Orca's
+ *  `"<botName> (<hostLabel>)"` form (see `withHostLabel` in Orca). */
+function titleMatchesBot(title: string, bot: string): boolean {
+  const normalizedTitle = normalizeTitle(title)
+  const normalizedBot = normalizeTitle(bot)
+  if (!normalizedTitle || !normalizedBot) return false
+  if (normalizedTitle === normalizedBot) return true
+  return (
+    normalizedTitle.startsWith(`${normalizedBot} (`) &&
+    normalizedTitle.endsWith(')') &&
+    normalizedTitle.length > normalizedBot.length + 3
+  )
+}
+
+function pickDeterministicWindow(windows: readonly OrcaWindowInfo[]): OrcaWindowInfo | undefined {
+  return [...windows].sort((a, b) => {
+    if (a.focused !== b.focused) return a.focused ? -1 : 1
+    return a.windowKey < b.windowKey ? -1 : a.windowKey > b.windowKey ? 1 : 0
+  })[0]
+}
+
+function claimMatchesRemoteBot(claim: OrcaWindowClaim, target: BotChatTarget): boolean {
+  if (claim.kind !== 'bot') return false
+  if (target.environmentId && claim.hostId !== `runtime:${target.environmentId}`) return false
+  if (target.botId && claim.botId === target.botId) return true
+  if (target.workspaceId && claim.homeWorkspaceKey === target.workspaceId) return true
+  return false
+}
+
+function windowMatchesRemoteBotTitle(win: OrcaWindowInfo, target: BotChatTarget): boolean {
+  if (win.kind !== 'bot') return false
+  if (!titleMatchesBot(win.title, target.bot)) return false
+  return win.claims.some((claim) => {
+    if (target.environmentId) return claim.hostId === `runtime:${target.environmentId}`
+    return claim.kind === 'bot' && claim.hostId.startsWith('runtime:')
+  })
+}
+
+function windowMatchesLocalBot(win: OrcaWindowInfo, target: BotChatTarget): boolean {
+  if (win.windowKey === 'main' || win.kind === 'main') return false
+  const localBotClaims = win.claims.filter(
+    (claim) => claim.kind === 'bot' && claim.hostId === 'local'
+  )
+  if (localBotClaims.length === 0) return false
+  if (target.botId && localBotClaims.some((claim) => claim.botId === target.botId)) return true
+  if (
+    target.workspaceId &&
+    localBotClaims.some((claim) => claim.homeWorkspaceKey === target.workspaceId)
+  ) {
+    return true
+  }
+  return titleMatchesBot(win.title, target.bot)
+}
+
+async function openLocalBotChat(
+  deps: JumpDeps,
+  target: BotChatTarget,
+  steps: Step[],
+  fail: (failure: JumpFailure) => JumpResponse
+): Promise<JumpResponse> {
+  try {
+    await deps.openBotChat(target.chatId!, target.bot)
+    steps.push({ step: 'open-bot-chat', ok: true })
+    return { ok: true, target, steps }
+  } catch (error) {
+    const code = asErrorCode(error, 'bot_chat_failed')
+    const message = asErrorMessage(error, '打开 Bot 对话失败。')
+    steps.push({ step: 'open-bot-chat', ok: false, detail: message })
+    return fail({
+      code: `bot_chat_failed:${code}`,
+      message: `无法打开 Bot 对话：${message}`
+    })
+  }
+}
+
+async function jumpLocalBotChat(
+  deps: JumpDeps,
+  target: BotChatTarget,
+  steps: Step[],
+  fail: (failure: JumpFailure) => JumpResponse
+): Promise<JumpResponse> {
+  const canList =
+    typeof deps.listWindows === 'function' && typeof deps.focusWindowByKey === 'function'
+  if (canList) {
+    let windows: OrcaWindowInfo[] = []
+    try {
+      windows = await deps.listWindows!()
+    } catch (error) {
+      const code = asErrorCode(error, 'window_list_failed')
+      const message = asErrorMessage(error, '无法列出 Orca 窗口。')
+      safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`)
+    }
+    const matched = pickDeterministicWindow(
+      windows.filter(
+        (win) => win.live !== false && windowMatchesLocalBot(win, target)
+      )
+    )
+    if (matched) {
+      let focused = false
+      try {
+        await deps.focusWindowByKey!(matched.windowKey)
+        steps.push({ step: 'focus-bot-window', ok: true })
+        focused = true
+      } catch (error) {
+        const code = asErrorCode(error, 'window_focus_failed')
+        const message = asErrorMessage(error, '无法聚焦 Bot 窗口。')
+        steps.push({ step: 'focus-bot-window', ok: false, detail: message })
+        safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`)
+      }
+      if (focused) {
+        return openLocalBotChat(deps, target, steps, fail)
+      }
+    }
+  }
+
+  // Legacy path: restore the main window first, then open the chat.
+  try {
+    await deps.focusWindow()
+    steps.push({ step: 'window-focus', ok: true })
+  } catch (error) {
+    const code = asErrorCode(error, 'window_focus_failed')
+    const message = asErrorMessage(error, '无法还原 Orca 窗口。')
+    steps.push({ step: 'window-focus', ok: false, detail: message })
+    safeLog(deps, `window focus 失败：${code} ${message}`)
+  }
+  return openLocalBotChat(deps, target, steps, fail)
+}
+
+async function jumpRemoteBotChat(
+  deps: JumpDeps,
+  target: BotChatTarget,
+  steps: Step[],
+  fail: (failure: JumpFailure) => JumpResponse
+): Promise<JumpResponse> {
+  const hasNewDeps =
+    typeof deps.listWindows === 'function' ||
+    typeof deps.focusWindowByKey === 'function' ||
+    typeof deps.openBotWindow === 'function'
+
+  let chatFailure: { code: string; message: string } | null = null
+  if (target.chatId) {
+    try {
+      await deps.openBotChat(target.chatId, target.bot, target.environment)
+      steps.push({ step: 'open-bot-chat', ok: true })
+    } catch (error) {
+      const code = asErrorCode(error, 'bot_chat_failed')
+      const message = asErrorMessage(error, '打开 Bot 对话失败。')
+      steps.push({ step: 'open-bot-chat', ok: false, detail: message })
+      safeLog(deps, `openBotChat 失败：${code} ${message}`)
+      chatFailure = { code, message }
+    }
+  }
+
+  // Backward compatibility: only the legacy dependencies were supplied.
+  if (!hasNewDeps) {
+    if (chatFailure) {
+      return fail({
+        code: `bot_chat_failed:${chatFailure.code}`,
+        message: `无法打开远程 Bot 对话：${chatFailure.message}`
+      })
+    }
+    return { ok: true, target, steps }
+  }
+
+  const canList =
+    typeof deps.listWindows === 'function' && typeof deps.focusWindowByKey === 'function'
+  let windows: OrcaWindowInfo[] = []
+  if (canList) {
+    try {
+      windows = await deps.listWindows!()
+    } catch (error) {
+      const code = asErrorCode(error, 'window_list_failed')
+      const message = asErrorMessage(error, '无法列出 Orca 窗口。')
+      safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`)
+    }
+    const liveWindows = windows.filter((win) => win.live !== false)
+    let matched = pickDeterministicWindow(
+      liveWindows.filter((win) =>
+        win.claims.some((claim) => claimMatchesRemoteBot(claim, target))
+      )
+    )
+    if (!matched) {
+      matched = pickDeterministicWindow(
+        liveWindows.filter((win) => windowMatchesRemoteBotTitle(win, target))
+      )
+    }
+    if (matched) {
+      try {
+        await deps.focusWindowByKey!(matched.windowKey)
+        steps.push({ step: 'focus-bot-window', ok: true })
+        return { ok: true, target, steps }
+      } catch (error) {
+        const code = asErrorCode(error, 'window_focus_failed')
+        const message = asErrorMessage(error, '无法聚焦 Bot 窗口。')
+        steps.push({ step: 'focus-bot-window', ok: false, detail: message })
+        safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`)
+      }
+    }
+
+    // No separate Bot window: when the main window already shows the exact
+    // remote workspace for this Bot, focus it instead of opening a duplicate.
+    const mainWindow = windows.find((win) => win.windowKey === 'main' || win.kind === 'main')
+    const activeWorkspace = mainWindow?.view.activeWorkspace ?? null
+    if (
+      mainWindow &&
+      target.environmentId &&
+      target.workspaceId &&
+      activeWorkspace &&
+      activeWorkspace.hostId === `runtime:${target.environmentId}` &&
+      activeWorkspace.workspaceKey === target.workspaceId
+    ) {
+      try {
+        await deps.focusWindowByKey!('main')
+        steps.push({ step: 'focus-bot-window', ok: true, detail: '主窗口已显示该远程 Bot 工作区' })
+        return { ok: true, target, steps }
+      } catch (error) {
+        const code = asErrorCode(error, 'window_focus_failed')
+        const message = asErrorMessage(error, '无法聚焦主窗口。')
+        steps.push({ step: 'focus-bot-window', ok: false, detail: message })
+        safeLog(deps, `聚焦主窗口失败：${code} ${message}`)
+      }
+    }
+  }
+
+  if (typeof deps.openBotWindow === 'function') {
+    const botArg = target.botId || target.bot
+    const hostArg = target.environmentId ? `runtime:${target.environmentId}` : target.environment
+    try {
+      await deps.openBotWindow(botArg, hostArg)
+      steps.push({ step: 'open-bot-window', ok: true })
+      return { ok: true, target, steps }
+    } catch (error) {
+      const code = asErrorCode(error, 'window_open_failed')
+      const message = asErrorMessage(error, '打开 Bot 窗口失败。')
+      steps.push({ step: 'open-bot-window', ok: false, detail: message })
+      safeLog(deps, `打开远程 Bot 窗口失败：${code} ${message}`)
+      return fail({
+        code: `remote_bot_window_failed:${code}`,
+        message: `无法打开远程 Bot 窗口：${message}`
+      })
+    }
+  }
+
+  if (chatFailure) {
+    return fail({
+      code: `bot_chat_failed:${chatFailure.code}`,
+      message: `无法打开远程 Bot 对话：${chatFailure.message}`
+    })
+  }
+  if (canList) {
+    steps.push({ step: 'open-bot-window', ok: false, detail: '未找到该远程 Bot 的桌面窗口' })
+    return fail({
+      code: 'remote_bot_window_failed:window_not_found',
+      message: '无法打开远程 Bot 窗口：未找到该远程 Bot 的桌面窗口。'
+    })
+  }
+  return { ok: true, target, steps }
+}
+
 /**
  * Executes a jump for a target. Never throws: every failure is returned in
  * `error` with the steps that were attempted.
@@ -141,6 +438,18 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
   }
 
   const steps: Step[] = []
+  const fail = (failure: JumpFailure): JumpResponse => ({
+    ok: false,
+    target,
+    steps,
+    error: failure
+  })
+
+  if (target.type === 'bot_chat') {
+    return target.environment
+      ? jumpRemoteBotChat(deps, target, steps, fail)
+      : jumpLocalBotChat(deps, target, steps, fail)
+  }
 
   // 1. Restore / raise Orca's main window first. A failure here is recorded but
   //    does not stop host API calls, which may still bring the workspace up.
@@ -152,35 +461,6 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
     const message = asErrorMessage(error, '无法还原 Orca 窗口。')
     steps.push({ step: 'window-focus', ok: false, detail: message })
     safeLog(deps, `window focus 失败：${code} ${message}`)
-  }
-
-  const fail = (failure: JumpFailure): JumpResponse => ({
-    ok: false,
-    target,
-    steps,
-    error: failure
-  })
-
-  if (target.type === 'bot_chat') {
-    try {
-      if (target.environment) {
-        await deps.openBotChat(target.chatId, target.bot, target.environment)
-      } else {
-        await deps.openBotChat(target.chatId, target.bot)
-      }
-      steps.push({ step: 'open-bot-chat', ok: true })
-      return { ok: true, target, steps }
-    } catch (error) {
-      const code = asErrorCode(error, 'bot_chat_failed')
-      const message = asErrorMessage(error, '打开 Bot 对话失败。')
-      steps.push({ step: 'open-bot-chat', ok: false, detail: message })
-      return fail({
-        code: `bot_chat_failed:${code}`,
-        message: target.environment
-          ? `无法打开远程 Bot 对话：${message}`
-          : `无法打开 Bot 对话：${message}`
-      })
-    }
   }
 
   // Remote terminal/workspace targets: the local host APIs cannot address a

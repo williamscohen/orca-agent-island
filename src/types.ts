@@ -31,7 +31,15 @@ export type ItemSource = 'terminal' | 'bot_item' | 'bot_chat'
 export type JumpTarget =
   | { type: 'terminal'; workspaceId?: string; terminalId: string; environment?: string }
   | { type: 'workspace'; workspaceId: string; environment?: string }
-  | { type: 'bot_chat'; bot: string; chatId: string; environment?: string }
+  | {
+      type: 'bot_chat'
+      bot: string
+      chatId?: string
+      environment?: string
+      botId?: string
+      environmentId?: string
+      workspaceId?: string
+    }
 
 /** One tracked agent or bot row shown in the panel and sent to the helper. */
 export interface IslandItemView {

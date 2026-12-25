@@ -1,6 +1,6 @@
 # orca-agent-island-helper
 
-Agent Island 的原生桌面悬浮岛 Helper（Rust 2021，crate 版本 `0.1.0`，最低 Rust 1.92）。它由插件 Worker 以子进程方式启动，通过 `stdin/stdout` 的 NDJSON 协议（见 [`../docs/protocol.md`](../docs/protocol.md)）接收快照、配置与主题，用系统 WebView 渲染无边框、透明、始终置顶、不抢焦点的悬浮胶囊与悬停卡片。
+Agent Island 的原生桌面悬浮岛 Helper（Rust 2021，crate 版本 `0.1.1`，最低 Rust 1.92）。它由插件 Worker 以子进程方式启动，通过 `stdin/stdout` 的 NDJSON 协议（见 [`../docs/protocol.md`](../docs/protocol.md)）接收快照、配置与主题，用系统 WebView 渲染无边框、透明、始终置顶、不抢焦点的悬浮胶囊与悬停卡片。
 
 - **不打包 Chromium**：Windows 使用系统 WebView2，macOS 使用 WKWebView。
 - **零网络**：不监听端口、不发起请求；UI 资源在编译期经 `include_str!` 内嵌，页面本身也无外链。
@@ -34,12 +34,12 @@ src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测
 ```bash
 cd helper
 
-cargo test --locked                # 103 个平台无关单测（当前 Windows 本地）
+cargo test --locked                # 104 个平台无关单测（当前 Windows 本地）
 cargo fmt --all -- --check
 cargo build --release --locked     # 当前平台 Release 构建
 ```
 
-Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.0 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **624,128 字节（0.595 MiB）**（较上一轮 +3,584 字节，来自固定 16 逻辑像素阴影安全边距、无 `backdrop-filter` 的实色表面、扩展内联品牌 SVG（Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen，Bot 也回退）及溢出盒对齐）。
+Release profile：`opt-level = "z"`、`lto = true`、`codegen-units = 1`、`panic = "abort"`、`strip = true`。Windows x64 本地 v0.1.1 构建产物 `target/release/orca-agent-island-helper.exe` 实测 **640,000 字节（0.610 MiB）**（较 v0.1.0 的 622,080 字节 +17,920 字节，来自 10 个原版 SVG 品牌图形与别名表、清爽中性圆底样式、`brand:<key>` PNG 头像容器与 `MAX_AVATARS = 128` 等；35 个 PNG 品牌标由 Worker 通过既有 `avatar` 消息下发，不打包进 Helper 二进制）。
 
 跨目标类型检查（本地无 Apple 工具链时）：
 
@@ -94,7 +94,7 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 ## 安全边界
 
 - 协议输入全部按不可信数据校验：未知字段忽略，非法 JSON / 未知 `type` / 字段不合法 / 超长行丢弃且不退出；不执行任何外部命令或网络请求。
-- 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`，不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns` 外链（`ui.rs` 单测会扫描）；品牌图标是 `app.js` 内的静态内联 SVG 常量。
+- 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`（品牌 SVG 常量除外，为静态编译内容），不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns`/外链（`ui.rs` 单测会扫描）；10 个原版 SVG 品牌图形是 `app.js` 内的静态常量（与 `src/agent-brand-data.json` 路径/颜色一致，清爽中性圆底 + `currentColor`/原版品牌色），其余 35 个原版 PNG 品牌标由 Worker 以 `brand:<key>` 键通过既有 `avatar` 消息下发，WebView 仅接受严格校验的 PNG/WebP data URI 并按 68% `object-fit: contain` 渲染；Bot 真实头像仍保持满铺 `object-fit: cover`。
 - WebView IPC 命令白名单：`ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息。
 - `stdin` 读到 EOF 立即退出并清理全局钩子；`shutdown` 消息使进程正常退出；WebView 心跳 2 s，8 s 无心跳或 10 s 页面未就绪触发重建（300 ms → 1000 ms 退避，最多连续 4 次后上报 `error { fatal: true }` 并退出）。
 

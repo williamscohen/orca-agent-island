@@ -19,7 +19,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { deflateSync } from 'node:zlib';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,6 +33,8 @@ const helperDir = join(root, 'helper', 'src', 'ui');
 const helperIndexPath = join(helperDir, 'index.html');
 const helperCssPath = join(helperDir, 'styles.css');
 const helperJsPath = join(helperDir, 'app.js');
+const brandDataPath = join(root, 'src', 'agent-brand-data.json');
+const brandPngPath = join(root, 'src', 'agent-brand-icons.generated.json');
 
 const DEMO_NOW = 1_700_000_100_000;
 const MANIFEST_DIGEST = 'e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019';
@@ -245,6 +247,7 @@ function panelItems() {
       title: '整理公开文档大纲',
       subtitle: '示例项目 Alpha',
       agent: 'DeepSeek',
+      avatarKey: 'brand:dsh',
       workspaceId: 'demo-ws-1',
       workspaceName: '示例项目 Alpha',
       terminalId: 'demo-term-3',
@@ -257,6 +260,28 @@ function panelItems() {
       target: { type: 'terminal', workspaceId: 'demo-ws-1', terminalId: 'demo-term-3' }
     },
     {
+      id: 'agent:demo-ws-2:demo-term-5',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '复核示例迁移脚本',
+      subtitle: '示例项目 Beta',
+      agent: 'Hermes',
+      avatarKey: 'brand:hermes',
+      avatarBg: '#f8fafc',
+      workspaceId: 'demo-ws-2',
+      workspaceName: '示例项目 Beta',
+      terminalId: 'demo-term-5',
+      sessionId: 'demo-session-5',
+      tokens: 5240,
+      messageCount: 2,
+      startedAt: now - 48000,
+      updatedAt: now - 5000,
+      elapsedMs: 48000,
+      target: { type: 'terminal', workspaceId: 'demo-ws-2', terminalId: 'demo-term-5' }
+    },
+    {
       id: 'agent:demo-ws-3:demo-term-4',
       kind: 'agent',
       source: 'terminal',
@@ -265,6 +290,7 @@ function panelItems() {
       title: '生成示例发布说明',
       subtitle: '示例工作室 Gamma',
       agent: 'Antigravity',
+      avatarKey: 'brand:antigravity',
       workspaceId: 'demo-ws-3',
       workspaceName: '示例工作室 Gamma',
       terminalId: 'demo-term-4',
@@ -296,37 +322,17 @@ function panelItems() {
       finishedAt: now - 30000,
       elapsedMs: 1200,
       target: { type: 'bot_chat', bot: '示例 Bot', chatId: 'demo-chat-1' }
-    },
-    {
-      id: 'bot:item:demo-3',
-      kind: 'bot',
-      source: 'bot_item',
-      state: 'done',
-      unread: false,
-      title: '整理示例灵感速记',
-      subtitle: '示例 Bot 事项',
-      botName: '播报 Bot',
-      avatarEmoji: '🛰️',
-      avatarBg: '#dbeafe',
-      itemNumber: 3,
-      tokens: 0,
-      messageCount: 1,
-      startedAt: now - 75000,
-      updatedAt: now - 45000,
-      finishedAt: now - 45000,
-      elapsedMs: 900,
-      target: { type: 'bot_chat', bot: '播报 Bot', chatId: 'demo-chat-2' }
     }
   ];
 }
 
-function panelState(theme, cartoonAvatar) {
+function panelState(theme, avatars) {
   const items = panelItems();
   const counts = {
-    working: 1,
+    working: 2,
     blocked: 1,
     waiting: 1,
-    done: 3,
+    done: 2,
     failed: 0,
     unreadDone: 2,
     needsYou: 2,
@@ -345,12 +351,12 @@ function panelState(theme, cartoonAvatar) {
     islandVisible: true,
     counts,
     items,
-    avatars: { [BOT_AVATAR_KEY]: cartoonAvatar },
+    avatars,
     helper: {
       phase: 'running',
       platform: 'win32-x64',
       supported: true,
-      version: '0.1.0',
+      version: '0.1.1',
       binaryPath: null,
       source: 'cache',
       cached: true,
@@ -379,7 +385,7 @@ function panelState(theme, cartoonAvatar) {
     degradedReason: null,
     protocolVersion: 1,
     platform: 'win32-x64',
-    helperVersion: '0.1.0'
+    helperVersion: '0.1.1'
   };
 }
 
@@ -428,6 +434,7 @@ function helperItems() {
       unread: false,
       title: '整理公开文档大纲',
       agent: 'DeepSeek',
+      avatarKey: 'brand:dsh',
       workspaceId: 'demo-ws-2',
       workspaceName: '示例项目 Beta',
       terminalId: 'demo-term-3',
@@ -445,6 +452,7 @@ function helperItems() {
       unread: true,
       title: '生成示例发布说明',
       agent: 'Antigravity',
+      avatarKey: 'brand:antigravity',
       workspaceId: 'demo-ws-3',
       workspaceName: '示例工作室 Gamma',
       terminalId: 'demo-term-4',
@@ -630,7 +638,7 @@ function buildPanelHtml(theme, state) {
   return `${html.slice(0, index)}${mock}${html.slice(index)}`;
 }
 
-function buildHelperHtml({ payload, avatarKey, avatarDataUri }) {
+function buildHelperHtml({ payload, avatars }) {
   const index = readFileSync(helperIndexPath, 'utf8');
   const css = readFileSync(helperCssPath, 'utf8').replace(/<\/style/gi, '<\\/style');
   const app = readFileSync(helperJsPath, 'utf8').replace(/<\/script/gi, '<\\/script');
@@ -645,8 +653,11 @@ function buildHelperHtml({ payload, avatarKey, avatarDataUri }) {
 (function () {
   var payload = ${safeInlineJson(payload)};
   payload.receivedAtLocal = ${DEMO_NOW};
+  var avatars = ${safeInlineJson(avatars)};
   if (window.__agentIsland) {
-    window.__agentIsland.setAvatar(${safeInlineJson(avatarKey)}, ${safeInlineJson(avatarDataUri)});
+    Object.keys(avatars).forEach(function (key) {
+      window.__agentIsland.setAvatar(key, avatars[key]);
+    });
     window.__agentIsland.applyState(payload);
   }
 })();
@@ -660,29 +671,45 @@ function buildHelperHtml({ payload, avatarKey, avatarDataUri }) {
   return html;
 }
 
-function brandIconsFromHelper() {
-  const app = readFileSync(helperJsPath, 'utf8');
-  const marker = 'var BRAND_ICONS = ';
-  const start = app.indexOf(marker);
-  const end = app.indexOf(';\n\n  var DEFAULT_AVATAR_BG', start);
-  if (start < 0 || end < 0) throw new Error('could not locate BRAND_ICONS in helper app.js');
-  const literal = app.slice(start + marker.length, end);
-  return new Function(`return (${literal})`)();
+function loadBrandAssets() {
+  if (!existsSync(brandDataPath) || !existsSync(brandPngPath)) {
+    throw new Error('missing generated brand data; run "node build.mjs" first');
+  }
+  const brandData = JSON.parse(readFileSync(brandDataPath, 'utf8'));
+  const generated = JSON.parse(readFileSync(brandPngPath, 'utf8'));
+  if (!brandData || typeof brandData.svg !== 'object' || !generated || typeof generated.png !== 'object') {
+    throw new Error('invalid static brand data JSON');
+  }
+  return { svg: brandData.svg, png: generated.png };
 }
 
 const BRAND_LABELS = {
   claude: 'Claude',
   codex: 'Codex',
-  deepseek: 'DeepSeek',
-  antigravity: 'Antigravity',
-  gemini: 'Gemini',
-  cursor: 'Cursor',
   opencode: 'OpenCode',
-  hermes: 'Hermes',
   copilot: 'Copilot',
-  kimi: 'Kimi',
-  qwen: 'Qwen'
+  aider: 'Aider',
+  pi: 'Pi',
+  antigravity: 'Antigravity',
+  dsh: 'DeepSeek',
+  hermes: 'Hermes',
+  gemini: 'Gemini',
+  cursor: 'Cursor'
 };
+
+function brandBadgeHtml(key, brandAssets) {
+  const label = BRAND_LABELS[key];
+  const svg = brandAssets.svg[key];
+  if (svg) {
+    const classes = 'brand-icon';
+    const markup = `<svg class="${classes}" viewBox="${svg.viewBox}" aria-hidden="true">${svg.markup}</svg>`;
+    return `<div class="brand-item"><span class="brand-badge">${markup}</span><span class="brand-name">${label}</span></div>`;
+  }
+  const png = brandAssets.png[key];
+  if (!png || typeof png.dataUri !== 'string') throw new Error(`missing brand asset for ${key}`);
+  const bg = png.lightBackdrop ? '#f8fafc' : '#222733';
+  return `<div class="brand-item"><span class="brand-badge brand-png" style="background:${bg}"><img src="${png.dataUri}" alt=""></span><span class="brand-name">${label}</span></div>`;
+}
 
 function iconPageHtml() {
   return `<!doctype html>
@@ -1002,14 +1029,9 @@ function sceneLightHtml(helperSrc) {
 </html>`;
 }
 
-function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLightSrc, cartoonAvatar, brandIcons }) {
-  const brandOrder = ['claude', 'codex', 'deepseek', 'antigravity', 'gemini', 'cursor', 'opencode', 'hermes', 'copilot', 'kimi', 'qwen'];
-  const brandStrip = brandOrder
-    .map((key) => {
-      const icon = brandIcons[key];
-      return `<div class="brand-item"><span class="brand-badge" style="background:${icon.bg}">${icon.svg}</span><span class="brand-name">${BRAND_LABELS[key]}</span></div>`;
-    })
-    .join('');
+function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLightSrc, cartoonAvatar, brandAssets }) {
+  const brandOrder = ['claude', 'codex', 'opencode', 'copilot', 'aider', 'pi', 'antigravity', 'dsh', 'hermes', 'gemini', 'cursor'];
+  const brandStrip = brandOrder.map((key) => brandBadgeHtml(key, brandAssets)).join('');
   const darkW = 502;
   const darkH = 418;
   const lightW = 418;
@@ -1123,11 +1145,13 @@ function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLight
   .brand-item { width: 54px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
   .brand-badge {
     width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-    color: #ffffff; box-shadow: 0 4px 12px rgba(2,6,23,0.35), inset 0 0 0 1px rgba(255,255,255,0.2);
+    background: #222733; color: #f4f4f5;
+    box-shadow: 0 4px 12px rgba(2,6,23,0.35), inset 0 0 0 1px rgba(255,255,255,0.14);
   }
   .brand-badge .brand-icon { display: block; width: 68%; height: 68%; }
+  .brand-badge.brand-png img { display: block; width: 68%; height: 68%; object-fit: contain; }
   .brand-name { font-size: 8.6px; color: #b7c9e4; white-space: nowrap; letter-spacing: 0.01em; }
-  .bot-badge { overflow: hidden; background: #fef3c7; }
+  .bot-badge { overflow: hidden; background: #fef3c7; color: #ffffff; }
   .bot-badge img { width: 100%; height: 100%; display: block; object-fit: cover; }
   .bot-badge.emoji { background: #dbeafe; font-size: 21px; }
   .brand-divider { width: 1px; height: 54px; background: rgba(148, 163, 184, 0.24); margin: 0 4px; }
@@ -1139,11 +1163,11 @@ function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLight
     <div class="header">
       <img class="logo" src="${iconDataUri}" alt="">
       <div class="title-block">
-        <div class="title-line"><h1>Agent Island</h1><span class="version">v0.1.0</span></div>
+        <div class="title-line"><h1>Agent Island</h1><span class="version">v0.1.1</span></div>
         <div class="subtitle">Floating Agent &amp; Bot island for Orca · Windows + macOS</div>
       </div>
       <div class="feature-grid">
-        <span class="feature"><i></i>11 Coding Agent brand icons</span>
+        <span class="feature"><i></i>10 SVG + 35 PNG original brand icons</span>
         <span class="feature"><i></i>4 dock edges · bottom included</span>
         <span class="feature"><i></i>16 px shadow safe margin</span>
         <span class="feature"><i></i>Helper running · SHA-256 verified</span>
@@ -1174,8 +1198,8 @@ function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLight
       </div>
       <div class="brands-card">
         <div class="brands-head">
-          <span class="brands-title">Built-in brand icons · Bot avatars · scale slider &amp; real SHA-256 ready</span>
-          <span class="brands-sub">全部为虚构示例数据</span>
+          <span class="brands-title">10 SVG + 35 PNG original brand icons · neutral circles · Bot avatars</span>
+          <span class="brands-sub">11 个代表性图标 · 全部为虚构示例数据</span>
         </div>
         <div class="brand-row">
           ${brandStrip}
@@ -1205,47 +1229,70 @@ function pngDimensions(path) {
 function capture(browser, { name, width, height, theme, html, outPath, tempDir }) {
   const htmlPath = join(tempDir, `${name}.html`);
   const profileDir = join(tempDir, `profile-${name}`);
+  // Stage next to the final file so the post-validation rename is atomic on
+  // the same volume and a failed capture never leaves a half-written image.
+  const stagedPath = join(dirname(outPath), `.${name}.staged-${process.pid}.png`);
+  rmSync(stagedPath, { force: true });
   writeFileSync(htmlPath, html, 'utf8');
-  const result = spawnSync(
-    browser,
-    [
-      '--headless=new',
-      '--disable-gpu',
-      '--hide-scrollbars',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--disable-extensions',
-      '--allow-file-access-from-files',
-      '--default-background-color=00000000',
-      '--force-prefers-reduced-motion',
-      '--force-device-scale-factor=1',
-      `--user-data-dir=${profileDir}`,
-      `--window-size=${width},${height}`,
-      '--virtual-time-budget=4000',
-      `--screenshot=${outPath}`,
-      pathToFileURL(htmlPath).href
-    ],
-    { encoding: 'utf8', timeout: 90000, windowsHide: true }
-  );
-  if (result.error) throw result.error;
-  if (!existsSync(outPath)) {
-    throw new Error(`screenshot not written for ${name}: ${result.stderr || result.stdout}`);
-  }
-  const dimensions = pngDimensions(outPath);
-  if (dimensions.width !== width || dimensions.height !== height) {
-    throw new Error(
-      `${name}: expected ${width}x${height}, got ${dimensions.width}x${dimensions.height}`
+  let moved = false;
+  try {
+    const result = spawnSync(
+      browser,
+      [
+        '--headless=new',
+        '--disable-gpu',
+        '--hide-scrollbars',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-extensions',
+        '--allow-file-access-from-files',
+        '--default-background-color=00000000',
+        '--force-prefers-reduced-motion',
+        '--force-device-scale-factor=1',
+        `--user-data-dir=${profileDir}`,
+        `--window-size=${width},${height}`,
+        '--virtual-time-budget=4000',
+        `--screenshot=${stagedPath}`,
+        pathToFileURL(htmlPath).href
+      ],
+      { encoding: 'utf8', timeout: 90000, windowsHide: true }
     );
+    if (result.error) throw result.error;
+    const detail = `${(result.stderr || '').trim()} ${(result.stdout || '').trim()}`.trim();
+    if (result.signal) {
+      throw new Error(
+        `${name}: headless browser was terminated by signal ${result.signal}${detail ? `: ${detail}` : ''}`
+      );
+    }
+    if (result.status !== 0) {
+      throw new Error(
+        `${name}: headless browser exited with code ${result.status}${detail ? `: ${detail}` : ''}`
+      );
+    }
+    if (!existsSync(stagedPath)) {
+      throw new Error(`${name}: screenshot was not written${detail ? `: ${detail}` : ''}`);
+    }
+    const dimensions = pngDimensions(stagedPath);
+    if (dimensions.width !== width || dimensions.height !== height) {
+      throw new Error(
+        `${name}: expected ${width}x${height}, got ${dimensions.width}x${dimensions.height}`
+      );
+    }
+    const bytes = statSync(stagedPath).size;
+    if (bytes <= 0) throw new Error(`${name}: screenshot file is empty`);
+    const limitKey = name === 'icon' ? 'assets/icon.png' : `docs/screenshots/${name}.png`;
+    const limit = IMAGE_LIMITS[limitKey];
+    if (!limit) throw new Error(`${name}: no image limit configured for ${limitKey}`);
+    if (bytes > limit.bytes) {
+      throw new Error(`${name}: ${bytes} bytes exceeds limit ${limit.bytes}`);
+    }
+    renameSync(stagedPath, outPath);
+    moved = true;
+    console.log(`[assets] ${name}: ${dimensions.width}x${dimensions.height} theme=${theme} ${bytes} bytes`);
+    return bytes;
+  } finally {
+    if (!moved) rmSync(stagedPath, { force: true });
   }
-  const bytes = statSync(outPath).size;
-  const key = outPath.replace(/\\/g, '/').split('/').slice(-2).join('/');
-  const limitKey = key.endsWith('icon.png') ? 'assets/icon.png' : `docs/screenshots/${name}.png`;
-  const limit = IMAGE_LIMITS[limitKey];
-  if (limit && bytes > limit.bytes) {
-    throw new Error(`${name}: ${bytes} bytes exceeds limit ${limit.bytes}`);
-  }
-  console.log(`[assets] ${name}: ${dimensions.width}x${dimensions.height} theme=${theme} ${bytes} bytes`);
-  return bytes;
 }
 
 if (!existsSync(panelPath)) {
@@ -1266,6 +1313,16 @@ const tempDir = mkdtempSync(join(tmpdir(), 'agent-island-shots-'));
 
 try {
   const cartoonAvatar = makeCartoonAvatarDataUri();
+  const brandAssets = loadBrandAssets();
+  const helperAvatars = {
+    [BOT_AVATAR_KEY]: cartoonAvatar,
+    'brand:dsh': brandAssets.png.dsh.dataUri,
+    'brand:antigravity': brandAssets.png.antigravity.dataUri
+  };
+  const panelAvatars = {
+    ...helperAvatars,
+    'brand:hermes': brandAssets.png.hermes.dataUri
+  };
   const metrics = scaledMetrics(HELPER_SCALE);
   const items = helperItems();
   const counts = helperCounts(items);
@@ -1290,12 +1347,12 @@ try {
   const helperLightPath = join(tempDir, 'helper-light.html');
   writeFileSync(
     helperDarkPath,
-    buildHelperHtml({ payload: helperDarkPayload, avatarKey: BOT_AVATAR_KEY, avatarDataUri: cartoonAvatar }),
+    buildHelperHtml({ payload: helperDarkPayload, avatars: helperAvatars }),
     'utf8'
   );
   writeFileSync(
     helperLightPath,
-    buildHelperHtml({ payload: helperLightPayload, avatarKey: BOT_AVATAR_KEY, avatarDataUri: cartoonAvatar }),
+    buildHelperHtml({ payload: helperLightPayload, avatars: helperAvatars }),
     'utf8'
   );
   const helperDarkSrc = pathToFileURL(helperDarkPath).href;
@@ -1304,7 +1361,7 @@ try {
   // 1. Real control panel, dark and light themes.
   const consoleBytes = {};
   for (const theme of ['dark', 'light']) {
-    const state = panelState(theme, cartoonAvatar);
+    const state = panelState(theme, panelAvatars);
     const html = buildPanelHtml(theme, state);
     consoleBytes[theme] = capture(browser, {
       name: `console-${theme}`,
@@ -1351,7 +1408,6 @@ try {
   // 4. Store cover combining the real desktop island scenes and console.
   const iconDataUri = `data:image/png;base64,${readFileSync(iconPath).toString('base64')}`;
   const consoleDarkDataUri = `data:image/png;base64,${readFileSync(join(outDir, 'console-dark.png')).toString('base64')}`;
-  const brandIcons = brandIconsFromHelper();
   capture(browser, {
     name: 'cover',
     width: 1600,
@@ -1363,7 +1419,7 @@ try {
       helperDarkSrc,
       helperLightSrc,
       cartoonAvatar,
-      brandIcons
+      brandAssets
     }),
     outPath: join(outDir, 'cover.png'),
     tempDir

@@ -21,7 +21,7 @@ import {
 
 describe('helper release manifest', () => {
   it('uses the agreed version, repo and asset names', () => {
-    expect(HELPER_VERSION).toBe('0.1.0')
+    expect(HELPER_VERSION).toBe('0.1.1')
     expect(HELPER_REPO).toBe('williamscohen/orca-agent-island')
     expect(HELPER_CHECKSUM_ASSET).toBe('SHA256SUMS.txt')
     expect(HELPER_ASSET_NAMES).toEqual({
@@ -66,6 +66,25 @@ describe('helper release manifest', () => {
       expect(digestFor('0.1.0', platform)).toBe(expected)
       expect(isDigestReady('0.1.0', platform)).toBe(true)
     }
+  })
+
+  it('keeps v0.1.0 history and ships v0.1.1 as empty placeholders (not ready by default)', () => {
+    expect(HELPER_SHA256['0.1.1']).toEqual({
+      'win32-x64': '',
+      'darwin-arm64': '',
+      'darwin-x64': ''
+    })
+    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
+      expect(digestFor('0.1.1', platform)).toBeNull()
+      expect(isDigestReady('0.1.1', platform)).toBe(false)
+      expect(isDigestReady('0.1.0', platform)).toBe(true)
+    }
+    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-darwin-arm64'
+    )
+    expect(helperCachePath('darwin-arm64', undefined, { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
+      '/Users/me/Library/Application Support/orca-agent-island/bin/0.1.1/orca-agent-island-helper-darwin-arm64'
+    )
   })
 
   it('refuses empty or malformed placeholder digests from an injected manifest', () => {

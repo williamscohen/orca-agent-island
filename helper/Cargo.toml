@@ -1,6 +1,6 @@
 [package]
 name = "orca-agent-island-helper"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Native floating-island helper for the Agent Island Orca plugin. Talks NDJSON over stdin/stdout; no ports, no telemetry."

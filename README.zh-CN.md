@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="Agent Island v0.1.0 概览：深色右侧悬浮岛、浅色底部悬浮岛、控制台与 11 个 Coding Agent 品牌图标">
+  <img src="docs/screenshots/cover.png" alt="Agent Island v0.1.1 概览：深色右侧悬浮岛、浅色底部悬浮岛、控制台，以及 10 个原版 SVG 与 35 个原版 PNG Coding Agent 品牌图标（清爽中性圆底）">
 </p>
 
 Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以无边框胶囊悬浮岛实时展示 **Orca 终端 Agent** 与 **Orca Bot** 的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应终端、工作区或 Bot 对话。
@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.1.0。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。`v0.1.0` tag 已推送，Release workflow 已构建并验证三平台 Helper 资产与 `SHA256SUMS.txt`，三个 SHA-256 摘要已回填到 `src/helper-manifest.ts`。点击「下载并启用桌面悬浮岛」会从 GitHub Release `v0.1.0` 获取对应平台资产、校验 SHA-256、缓存并启动 Helper。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
+> **当前状态：v0.1.1（开发中）。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。v0.1.1 新增 10 个原版 Orca SVG + 35 个原版 PNG Coding Agent 品牌图标（覆盖 40+ Agent、100% 离线构建期嵌入、清爽中性圆底），收口 v0.1.0 评审遗留 P2 项，并将全部版本号统一升级为 `0.1.1`（`orca-plugin.json`、`package.json`、`helper/Cargo.toml`、`HELPER_VERSION = '0.1.1'`）。**`v0.1.0` 已正式发布且保持不动**，其三项 SHA-256 摘要保留在 `HELPER_SHA256['0.1.0']`；`HELPER_SHA256['0.1.1']` 为三项空占位，等待 `helper-v0.1.1` Release 构建后在 Stage 1 回填，因此回填前默认点击「下载并启用桌面悬浮岛」会以 `manifest_placeholder` 明确拒绝（不联网、不执行）。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
 
 ## 截图
 
@@ -30,12 +30,12 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 | 深色桌面 · 右侧停靠 | 浅色桌面 · 底部停靠 |
 | --- | --- |
 | ![深色桌面上右侧竖向胶囊与悬停详情卡](docs/screenshots/island-dark.png) | ![浅色桌面上底部横向胶囊与悬停详情卡](docs/screenshots/island-light.png) |
-| 右侧竖向胶囊 + 向左展开的悬停详情卡，展示 Claude、Codex、DeepSeek、Antigravity 品牌图标、卡通 Bot 头像以及待确认 / 运行中 / 完工状态。 | 底部横向胶囊 + 向上展开的详情卡，完整呈现 16px 无裁切柔和阴影与横向布局。 |
+| 右侧竖向胶囊 + 向左展开的悬停详情卡，展示清爽中性圆底上的原版 Claude、Codex、DeepSeek、Antigravity 品牌图标、卡通 Bot 头像以及待确认 / 运行中 / 完工状态。 | 底部横向胶囊 + 向上展开的详情卡，展示白色中性圆底上的原版品牌图标，完整呈现 16px 无裁切柔和阴影与横向布局。 |
 
 | 深色控制台 | 浅色控制台 |
 | --- | --- |
 | ![深色控制台面板：品牌图标、Bot 头像、大小滑块与运行中 Helper](docs/screenshots/console-dark.png) | ![浅色控制台面板：品牌图标、Bot 头像、大小滑块与运行中 Helper](docs/screenshots/console-light.png) |
-| 真实控制面板：多个 Agent 品牌图标、卡通与 emoji Bot 头像、悬浮岛大小滑块、Helper 运行中状态，以及已就绪的真实内置 SHA-256 摘要。 | 同一真实控制面板的浅色主题，展示相同的 v0.1.0 特性。 |
+| 真实控制面板：中性圆底上的原版 Agent 品牌图标（含浅底 Hermes）、卡通 Bot 头像、悬浮岛大小滑块、Helper 运行中状态，以及真实内置 SHA-256 清单摘要（运行中的历史 v0.1.0 Helper）。 | 同一真实控制面板的浅色主题，展示相同的 v0.1.1 特性与白色中性品牌圆底。 |
 
 截图、封面与图标可通过 `node scripts/capture-panel-demo.mjs` 使用本地无头 Chromium 可复现生成（见[开发与构建](#开发与构建)）。
 
@@ -45,7 +45,8 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
   - 初始快照（`workspace.list({ includeStatus: true })`、`agents.list({ workspaceId })`、`agent.listSessions({ limit: 50 })`）
   - 4 个实时事件：`agent.status.changed`、`workspace.created`、`workspace.removed`、`workspace.changed`
   - 完工/失败的**未读标记**：在面板点击跳转、显式清除（单条/全部）、或切回目标工作区（`workspace.changed`）时清除；Orca 回到前台不会清空未读
-- **Bot 监控与真实头像**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid`、`lastActivityAt` 有效且距今不超过 5 分钟（默认活跃窗口，容忍 60 秒时钟偏移）的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。Bot 头像完全本地只读解析（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json` 及 Orca 安装资源里的透明吉祥物 WebP（`mascot:<ID>`）或 Bot 目录 `avatar.png`（`upload:<version>:<digest>`），也支持旧式 emoji；只接受经过 magic/大小/符号链接/路径包含校验的 PNG/WebP 与严格 `#rrggbb` 背景，零网络、零 SVG。桌面悬浮岛与面板列表优先显示圆形真实头像，加载失败或缺失时回退到 emoji、内置 Agent 品牌图标或首字母；品牌图标覆盖 Claude、Codex/OpenAI、DeepSeek（`dsh`/`reasonix`）、Antigravity（`agy`）、Gemini、Cursor、OpenCode、Hermes、Copilot、Kimi、Qwen 等，双端均为高辨识度静态内联 SVG + 严格 `#rrggbb` 品牌底色、白色前景，零网络/零 `xmlns`，Bot 条目同样适用。Bot 显示名优先取 `botName` 而非 `agent`。展示前 `getState()` 会合并同一 canonical Bot chatId 的 Agent 与 Bot 条目：有 `bot_item` 时抑制非失败 Agent 与重复 Bot 会话；有 `bot_chat` 时优先保留活跃/未读/最新 Agent 并补齐真实标题与 Bot 名称；同一 Bot 的历史已读 `done` 条目折叠为最新一条（该 Bot 存在活跃/未读/失败条目时隐藏）；失败 Agent 始终保留。`jumpToItem` 按同一 chatId 富化，合并后的条目 ID 仍可正常跳转与清除未读。`AgentTracker` 条目同样在主进程内与 `BotAvatarStore` 只读索引匹配：工作区路径须严格位于 `<botsRoot>/<record.folder>` 目录边界内（拒绝前缀子串误匹配），否则按 `workspaceName`（或 `agent:pane:` 条目标题）精确匹配，命中后补齐 Bot 头像字段、`botName` 与 `bot_chat` 跳转目标（从 `structured-agent-session-<uuid>:` 提取 chatId），并在后续事件带入 `terminalId` 时把缺失或仅有 `workspace` 的回退目标升级为终端/Bot 会话目标；Agent 名称优先取事件或会话元数据，缺失时按标题/`paneKey`/`terminalId` 做安全词边界推断（跳过路径样式文本，避免以项目目录名误判），新建非 Bot 条目仍缺 agent 时按工作区去抖、非阻塞、只读调用 `agents.list({ workspaceId })` 回填，错误仅静默记录。完整工作区路径仅保留为内部字段，绝不进入 UI、快照或日志；面板状态与点击跳转（`island.jump`）共用同一富化逻辑，确保面板显示「打开 Bot 会话」的条目点击后确实调用 `openBotChat`。插件激活时先刷新一次头像索引，首帧即可显示本地 Bot 头像；`island.state.avatars` 只下发当前条目实际引用的头像键。
+- **原版 Coding Agent 品牌图标**：10 个原版 SVG 图形提取自 Orca（MIT 许可）图标组件（Claude、Codex、Copilot、OpenCode、Grok、Droid、Aider、Pi、OMP、Kilo），35 个原版 PNG favicon 来自 Orca 的 `src/shared/agent-icons`（Antigravity、Hermes、DeepSeek `dsh`、Cursor、Gemini、Kimi、Qwen Code、Trae、Cline、Devin、Kiro、Goose、Amp、Crush、Aug、CodeBuddy、Qoder、Qoder CN、OpenClaw、OpenClaude 素材、MiMo Code、MiniMax Code、Continue、Mistral Vibe、Rovo、Muse、ZCode、JCode、Ante、Autohand、Codebuff、Freebuff、Command Code、Prime Agent、Reasonix），覆盖全部 47 个 Orca `TuiAgent` 标识 + `dsb` 与常见别名（`claude-agent-teams`/`claudecode`/`openclaude`→Claude、`openai`→Codex、`opencode2`→OpenCode、`dsb`/`deepseek`→DeepSeek `dsh`、`qwen`→Qwen Code 等）。100% 离线：`build.mjs` 校验每个 PNG 的魔数与 ≤16 KiB 上限，并把 base64 data URI 编码进提交入库的静态模块 `src/agent-brand-icons.generated.{ts,json}`；运行时不扫盘、不访问任何 URL。SVG 品牌标以内联方式渲染在清爽中性圆底上（浅色主题白色 + 细描边；深色主题柔和深中性 `#222733` + 细描边），保留原版颜色语义（Claude `#D97757`、墨色图形使用 `currentColor`、OMP 使用纯品牌紫避免 gradient id 冲突、Kilo/Droid 保留黑底品牌标）。PNG 品牌标沿用既有头像通道以 `brand:<key>` 键下发（`state.avatars` 仅包含当前条目实际引用的键；Hermes 等深色线稿/浅底标附加 `avatarBg: #f8fafc`），在圆内以 68% 尺寸 `object-fit: contain` 呈现，绝不裁切图形；Bot 头像（`mascot:`/`upload:`/`cartoon:`）保持满铺 `object-fit: cover`。归属与商标声明见 `assets/agent-icons/NOTICE.md`。
+- **Bot 监控与真实头像**：只读调用本机 `orca` CLI（`bot list`、`bot item list`、`bot chats`），展示 `Needs you`（映射为待确认）、进行中事项与活跃 Bot 会话（未关闭、`lastAsked` 非空且尚未回复 `lastSaid`、`lastActivityAt` 有效且距今不超过 5 分钟（默认活跃窗口，容忍 60 秒时钟偏移）的会话，含运行中的 Home 会话）；远端配对 Bot（`server` 字段）不参与本地轮询；悬浮岛隐藏且 Orca 在前台时自适应降低轮询频率。Bot 头像完全本地只读解析（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json` 及 Orca 安装资源里的透明吉祥物 WebP（`mascot:<ID>`）或 Bot 目录 `avatar.png`（`upload:<version>:<digest>`），也支持旧式 emoji；只接受经过 magic/大小/符号链接/路径包含校验的 PNG/WebP 与严格 `#rrggbb` 背景，零网络、零 SVG。桌面悬浮岛与面板列表优先显示圆形真实头像，加载失败或缺失时回退到 emoji、原版 Agent 品牌图标（10 个原版 SVG + 35 个内嵌 PNG，覆盖 40+ Coding Agent，见上）或首字母，Bot 条目同样适用。Bot 显示名优先取 `botName` 而非 `agent`。展示前 `getState()` 会合并同一 canonical Bot chatId 的 Agent 与 Bot 条目：有 `bot_item` 时抑制非失败 Agent 与重复 Bot 会话；有 `bot_chat` 时优先保留活跃/未读/最新 Agent 并补齐真实标题与 Bot 名称；同一 Bot 的历史已读 `done` 条目折叠为最新一条（该 Bot 存在活跃/未读/失败条目时隐藏）；失败 Agent 始终保留。`jumpToItem` 按同一 chatId 富化，合并后的条目 ID 仍可正常跳转与清除未读。`AgentTracker` 条目同样在主进程内与 `BotAvatarStore` 只读索引匹配：工作区路径须严格位于 `<botsRoot>/<record.folder>` 目录边界内（拒绝前缀子串误匹配），否则按 `workspaceName`（或 `agent:pane:` 条目标题）精确匹配，命中后补齐 Bot 头像字段、`botName` 与 `bot_chat` 跳转目标（从 `structured-agent-session-<uuid>:` 提取 chatId），并在后续事件带入 `terminalId` 时把缺失或仅有 `workspace` 的回退目标升级为终端/Bot 会话目标，或在已上报的 `terminalId` 发生变化时同步刷新 `terminal` 目标（保留 `bot_chat` 等其他目标语义）；Agent 名称优先取事件或会话元数据，缺失时按标题/`paneKey`/`terminalId` 做安全词边界推断（跳过路径样式文本，避免以项目目录名误判），新建非 Bot 条目仍缺 agent 时按工作区去抖、非阻塞、只读调用 `agents.list({ workspaceId })` 回填；若请求在途期间又有新的回填需求，则以 `dirty` 标记在当前请求完成后合并再跑一轮（同一工作区同时最多一个请求，不丢新条目），错误仅静默记录。完整工作区路径仅保留为内部字段，绝不进入 UI、快照或日志；面板状态与点击跳转（`island.jump`）共用同一富化逻辑，确保面板显示「打开 Bot 会话」的条目点击后确实调用 `openBotChat`。插件激活时先刷新一次头像索引，首帧即可显示本地 Bot 头像；`island.state.avatars` 只下发当前条目实际引用的头像键。
 - **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。
 - **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与悬停卡片 UI：
@@ -55,7 +56,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
   - 严格逐字段实现 `docs/protocol.md`（256 KiB 行上限、CRLF 剥离、空行忽略、未知字段忽略、非法消息丢弃不退出），首条 stdout 消息为 `ready`。
   - WebView 心跳（2 s）、页面就绪超时（10 s）与进程失败看门狗：自动重建并退避，多次失败后上报 `error { fatal: true }`。
   - 不监听端口、无外链、无遥测；不打包 Chromium。
-- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（24×24 圆形真实头像、内置 Agent/Bot 品牌静态 SVG 图标——白色图形居中于 15×15 品牌色圆底，覆盖 Claude / Codex / DeepSeek / Antigravity / Gemini / Cursor / OpenCode / Hermes / Copilot / Kimi / Qwen——或 emoji/首字母、耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置（含“悬浮岛大小”滑块 + 重置、自由位置提示 + “重置居中”）、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；采用固定分区骨架 `#slot-*`（真实 flex/块级布局盒，不使用 `display: contents`）与去抖增量更新：按稳定签名仅重绘变化分区，面板状态签名忽略 Bot 轮询时间戳 `lastPolledAt`，`slot-settings` 的 `data-relative-ts` 属性与文本统一归一化；`#slot-items` 按 `data-item-id` keyed 协调 DOM（复用/移动/增量更新 `.item`，内容更新时保留已加载头像节点、分组/排序变化时复用节点，并使用递增游标顺序协调函数避免固定 anchor 造成错排），头部计数与分组可见性原位同步，已聚焦元素跳过重复 `focus()`；耗时/相对时间由 `tick()` 原位更新属性和文本，滑块拖动时保护设置分区，避免周期性轮询导致闪烁与滚动跳动；头像内联 data URI 使用同步解码且不再懒加载；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义，只有严格校验通过的 PNG/WebP base64 data URI 可进入 `<img src>`。
+- **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（24×24 圆形真实头像、原版 Agent/Bot 品牌图标——10 个原版内联 SVG 置于 24 px 中性圆底内，图形 16 px（约 67%）；35 个内嵌 PNG 品牌标通过 `brand:<key>` data URI 以 68% 尺寸 contain 呈现、永不裁切——或 emoji/首字母、耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置（含“悬浮岛大小”滑块 + 重置、自由位置提示 + “重置居中”）、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；采用固定分区骨架 `#slot-*`（真实 flex/块级布局盒，不使用 `display: contents`）与去抖增量更新：按稳定签名仅重绘变化分区，面板状态签名忽略 Bot 轮询时间戳 `lastPolledAt`，`slot-settings` 的 `data-relative-ts` 属性与文本统一归一化；`#slot-items` 按 `data-item-id` keyed 协调 DOM（复用/移动/增量更新 `.item`，内容更新时保留已加载头像节点、分组/排序变化时复用节点，并使用递增游标顺序协调函数避免固定 anchor 造成错排），头部计数与分组可见性原位同步，已聚焦元素跳过重复 `focus()`；耗时/相对时间由 `tick()` 原位更新属性和文本，滑块拖动时保护设置分区，避免周期性轮询导致闪烁与滚动跳动；头像内联 data URI 使用同步解码且不再懒加载；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义，只有严格校验通过的 PNG/WebP base64 data URI 可进入 `<img src>`。
 - **命令**：`Agent Island: 切换悬浮岛显示`、`打开控制台`、`重新检测并重启 Helper`、`刷新状态`。
 - **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（`left` / `right` / `top` / `bottom`，默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableNotifications`（默认 `true`）、`helperBinaryPath`（默认空）、`islandScale`（number，0.6–1.3，0.01 精度，默认 0.8）。此外在 `storage:own` 中持久化 `islandVisible`、`helperEnabled`、`islandTheme` 与 `islandPosition`（自由位置 `{x,y} | null`）。
 
@@ -99,22 +100,26 @@ orca-plugin.json          Orca 插件清单（manifest v2，trusted-worker，7 �
 build.mjs                 esbuild 构建：Worker + 单文件内联控制面板
 assets/
   icon.png                512x512 插件/商店图标（由 capture-panel-demo.mjs 生成）
+  agent-icons/            35 个原版 Orca PNG 品牌图标（原始文件未修改）+ NOTICE.md 归属说明
 src/
   main.ts                 Worker 入口 activate/deactivate、状态汇总、事件/命令/面板请求
   agent-tracker.ts        终端 Agent 快照、五态状态机、未读标记、安全 Agent 推断/回填
+  agent-brand.ts          静态品牌数据访问、无原型别名解析器、内联 SVG 构建
+  agent-brand-data.json   数据源：10 个原版 SVG 图形、35 个 PNG 键与归一化别名表
+  agent-brand-icons.generated.ts/.json  build.mjs 生成：离线 PNG data URI 与 agentBrandIconFor
   bot-tracker.ts          Orca Bot 只读轮询与自适应节流
   bot-avatar.ts           Bot 本地头像只读解析（bot.json / mascot WebP / avatar.png / emoji）
   cli.ts                  安全的本地 orca CLI 封装（args 数组、无 shell、超时、输出上限）
   jump.ts                 点击跳转命令编排与错误分类
   protocol.ts             Worker ⇄ Helper NDJSON 协议（校验、编解码、流式容错解码器、快照字节预算裁剪）
   helper-manager.ts       Helper 检测、下载、SHA-256 校验、缓存、进程生命周期、降级
-  helper-manifest.ts      资产名、下载 URL、缓存路径、内嵌 v0.1.0 SHA-256 摘要
+  helper-manifest.ts      资产名、下载 URL、缓存路径、历史 v0.1.0 与占位 v0.1.1 SHA-256 摘要
   helper-errors.ts        启动失败分类与未签名三步放行指引
   settings.ts             设置默认值、校验、补丁合并
   panel-contract.ts       面板请求名、事件名与类型
   types.ts                共享类型
   panel/                  控制台面板（index.html / styles.css / main.ts / format.ts / render.ts / reconcile.ts）
-helper/                   Rust Helper crate（orca-agent-island-helper 0.1.0，不提交二进制）
+helper/                   Rust Helper crate（orca-agent-island-helper 0.1.1，不提交二进制）
   Cargo.toml / Cargo.lock
   src/main.rs             入口（platform::run）
   src/protocol.rs         协议字段校验、编解码、有界行读取（与 src/protocol.ts 镜像）
@@ -133,7 +138,7 @@ scripts/
   validate-plugin.mjs     CI 离线校验：官方插件 JSON Schema 副本 + 打包/LF/能力/UI 网络扫描
   orca-plugin.v2.schema.json  官方 orca-plugin v2 schema 离线副本
   helper-smoke.mjs        Helper 可执行文件 NDJSON 冒烟测试（不扰动画窗）
-  capture-panel-demo.mjs  可复现虚构演示资产：icon、cover、1440x900 面板/悬浮岛截图
+  capture-panel-demo.mjs  可复现虚构演示资产（静态品牌 JSON、临时文件原子替换）：icon、cover、1440x900 截图
 test/                     Vitest 单元与集成测试（不依赖真实 Orca 或网络）
 docs/
   protocol.md             协议字段级契约（Worker 与 Rust Helper 对齐）
@@ -169,7 +174,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（347 个用例，14 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（359 个用例，15 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -187,7 +192,7 @@ npm run verify
 ```bash
 cd helper
 
-# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 103 个用例）
+# 平台无关单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描等；Windows 本地 104 个用例）
 cargo test --locked
 
 # 格式检查
@@ -205,8 +210,8 @@ cargo check --target x86_64-unknown-linux-gnu
 
 - **预览悬浮岛**：设置环境变量 `AGENT_ISLAND_PREVIEW=1` 启动 Helper，会以空闲态显示悬浮岛（无 Orca 窗口也可查看外观）；正常启动则默认隐藏，等待 Orca 窗口状态与 `config`。
 - **协议冒烟**：在仓库根目录运行 `node scripts/helper-smoke.mjs`（默认使用 `helper/target/release/orca-agent-island-helper.exe` / 无扩展名 macOS 路径）。脚本启动真实 Helper，断言首行 `ready`、发送 `config/theme/snapshot` 与畸形行、验证 JSON 输出与退出码，并检查无残留进程。可传位置参数指定其他构建路径（例如 `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`）。
-- **接入真实 Orca**：本地端到端测试可通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)`（见下文手动验收清单）。v0.1.0 清单已回填摘要，正常按钮会从 GitHub Release 下载、校验并缓存 Helper。
-- **重新生成截图与商店资产**：在仓库根目录运行 `node scripts/capture-panel-demo.mjs [outDir]`（默认 `outDir` 为 `docs/screenshots`，同时生成 `assets/icon.png`）。脚本使用本地无头 Chromium（可用 `CHROME_PATH` / `EDGE_PATH` 指定，自动探测 Chrome/Edge），用 mock 数据渲染真实 `dist/panel.html` 与真实 `helper/src/ui/` 页面，并输出每张图的尺寸/字节数；不会启动 Helper 或修改 Orca 设置/存储；历史文件 `console-narrow-520.png` 保持不动。
+- **接入真实 Orca**：本地端到端测试可通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)`（见下文手动验收清单）。当前 `HELPER_VERSION = '0.1.1'` 仍为空占位，默认下载按钮会以 `manifest_placeholder` 拒绝；待 `helper-v0.1.1` 构建并在 Stage 1 回填 `HELPER_SHA256['0.1.1']` 后，正常按钮会从 GitHub Release 下载、校验并缓存 Helper（v0.1.0 历史摘要继续保留）。
+- **重新生成截图与商店资产**：在仓库根目录运行 `node scripts/capture-panel-demo.mjs [outDir]`（默认 `outDir` 为 `docs/screenshots`，同时生成 `assets/icon.png`）。脚本使用本地无头 Chromium（可用 `CHROME_PATH` / `EDGE_PATH` 指定，自动探测 Chrome/Edge），从 `src/agent-brand-data.json` 与 `src/agent-brand-icons.generated.json` 静态读取品牌数据（不使用动态代码求值），用 mock 数据渲染真实 `dist/panel.html` 与真实 `helper/src/ui/` 页面，检查浏览器退出码/信号与图片尺寸/字节上限，先写入同目录临时文件再原子 `renameSync` 替换最终文件，并输出每张图的尺寸/字节数；不会启动 Helper 或修改 Orca 设置/存储；历史文件 `console-narrow-520.png` 保持不动。
 
 ### 在真实 Orca 中加载调试
 
@@ -227,7 +232,7 @@ orca plugin dev unload .
 
 说明：
 
-- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；v0.1.0 已回填摘要，该操作会从 GitHub Release 下载对应平台资产并在磁盘 SHA-256 校验通过后才启动。若需测试占位拒绝路径，可注入空/非法摘要清单（与单元测试一致）。
+- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；当前 `HELPER_VERSION = '0.1.1'` 且摘要为空占位，该操作会在任何网络请求前以 `manifest_placeholder` 拒绝；本地调试请使用 `helperBinaryPath` 指向本地构建。待 `helper-v0.1.1` 构建并在 Stage 1 回填 `HELPER_SHA256['0.1.1']` 后，会从 GitHub Release 下载对应平台资产并在磁盘 SHA-256 校验通过后才启动（已发布的 v0.1.0 三项摘要保留为历史记录）。
 - 开发验证期间不会触发真实系统通知：通知只在 Agent 状态真正发生 `→ blocked/waiting/done/failed` 转变或 Bot 首次出现新的 `Needs you` 时发送，初始快照与首次轮询保持安静。
 - `dist/` 已构建并提交；`.orca/`、`node_modules/`、`helper/target/` 已被 `.gitignore` 忽略，不会提交。
 - `docs/screenshots/` 中 manifest 引用的全部图片（`cover.png`、`island-dark.png`、`island-light.png`、`console-dark.png`、`console-light.png`）均由 `scripts/capture-panel-demo.mjs` 使用**虚构演示数据**（`示例项目 Alpha`、`示例项目 Beta`、`示例工作室 Gamma`、`示例 Bot` 等）无头渲染生成，不含任何真实工作区名、路径、PID 或账号信息。历史 `console-narrow-520.png` 保持原样且不列入商店 manifest。
@@ -248,6 +253,12 @@ orca plugin dev unload .
 - 正式 GitHub Release `Agent Island v0.1.0`（tag `v0.1.0`）发布三平台 Helper 资产与 `SHA256SUMS.txt`。发布 tag `v0.1.0` 打在包含回填摘要与商店资源的发布提交 `M2`（PR #2 合入 `main` 的提交）上。
 - `.github/workflows/release.yml` 仅由 `helper-v*` tag 触发，因此在 `M2` 上放置 `v0.1.0` 不会重建或覆盖 run `51713068677` 已验证的资产。已公开/已发布的 tag 绝不再移动、删除或重推，否则重新构建时间戳会改变二进制哈希并破坏已回填摘要。
 
+### v0.1.1 状态（开发中）
+
+- 全部版本标记均为 `0.1.1`：`orca-plugin.json`、`package.json`（及 `package-lock.json` 根条目）、`helper/Cargo.toml`（及 `helper/Cargo.lock` 中 `orca-agent-island-helper` 的版本行）、`HELPER_VERSION` 与控制台顶栏；未新增任何第三方依赖。
+- `HELPER_SHA256['0.1.0']` 保持已发布 v0.1.0 的三项摘要不变；`HELPER_SHA256['0.1.1']` 为三项空占位。因此默认清单对 0.1.1 **尚未就绪**，`downloadAndEnable()` 会以 `manifest_placeholder` 拒绝，不联网、不执行。
+- v0.1.1 分阶段发版流程：推送 `helper-v0.1.1` → Release workflow 构建三平台资产、生成 `SHA256SUMS.txt` 并创建 draft Release `v0.1.1` → 开 PR 回填 `HELPER_SHA256['0.1.1']` 并合入 `main`（得到提交 `M`）→ 在 `M` 上打 annotated tag `v0.1.1`（触发条件仍为 `helper-v*`，不会重建或覆盖资产）→ 手动 Publish Release `v0.1.1`。已公开/已发布的 `v0.1.0` tag 与 Release 绝不移动、删除或重推。
+
 `.github/workflows/release.yml` 仅在推送 `helper-v*` tag 时触发（普通 PR/CI 与普通插件发布 tag 不会触发）：
 
 权限采用最小化配置：顶层 `permissions: contents: read`，仅 `release` 任务单独提升为 `contents: write`，构建与上传 artifact 任务保持只读。
@@ -259,7 +270,7 @@ orca plugin dev unload .
 3. 将 annotated tag `vX.Y.Z` 打在 `M2` 上（workflow 仅由 `helper-v*` 触发，因此不会触发重建或覆盖资产）并发布 Release `vX.Y.Z`；
 4. 社区目录从 `M2` 收录插件；`releases.lock.json` 锁定包含真实摘要与商店图片的完整发布提交。
 
-`release` 步骤包含 tag 安全防护：剥离 `helper-` 前缀得到 `RELEASE_TAG`，用 `^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$` 严格校验并在非法时失败退出；使用 `gh release view "$RELEASE_TAG" --json isDraft -q .isDraft` 查询已有 Release，仅当 `isDraft` 为 `true` 时执行 `gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber`，已公开 Release 拒绝覆盖并退出非零；新 Release 使用 `gh release create "$RELEASE_TAG" ... --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes` 创建。
+`release` 步骤包含 tag 安全防护：要求存在 `helper-` 前缀并剥离得到 `RELEASE_TAG`，严格按 SemVer 2.0.0 校验（`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*))?([+]([0-9a-zA-Z-]+(\.[0-9a-zA-Z-]+)*))?$`），拒绝 `v1.2.3.4`、`v01.2.3`、`v1.2.3-`、`v1.2.3-.`、`v1.2.3+`、`v1.2.3-01` 等非法形式，接受 `v1.2.3-rc.1`、`v1.2.3+build.5` 等合法形式；使用 `gh release view "$RELEASE_TAG" --json isDraft -q .isDraft` 查询已有 Release 并捕获 stderr 与退出码：成功时仅当 `isDraft` 为 `true` 才执行 `gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber`，已公开 Release 拒绝覆盖并退出非零；失败时仅当 stderr 匹配 `release not found` 或 `HTTP 404` 才用 `gh release create "$RELEASE_TAG" ... --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes` 新建 draft Release，其它错误（鉴权、网络、API 报错、空错误）一律输出错误并 `exit 1`，不创建也不覆盖任何 Release。
 
 生成的 `SHA256SUMS.txt` 按以下固定顺序包含：
 
@@ -269,9 +280,9 @@ orca plugin dev unload .
    orca-agent-island-helper-darwin-x64
    ```
 
-## 下载与 SHA-256 校验（v0.1.0）
+## 下载与 SHA-256 校验（v0.1.0 已发布；v0.1.1 待回填）
 
-支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。Release 资产下载地址为：
+支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。历史 v0.1.0 Release 资产仍然可从以下地址下载：
 
 ```text
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/<asset>
@@ -307,7 +318,7 @@ shasum -a 256 -c SHA256SUMS.txt
 Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 ```
 
-插件通过 `digestFor('0.1.0', platform)` / `isDigestReady(...)` 使用同一组摘要；任何空值或非法摘要（包括注入三项空字符串的占位清单）都会在任何网络请求或进程执行之前以 `manifest_placeholder` 拒绝。
+插件保留 `digestFor('0.1.0', platform)` / `isDigestReady(...)` 的历史摘要；对 v0.1.1，在 Stage 1 回填前 `digestFor('0.1.1', platform)` 返回 null、`isDigestReady('0.1.1', platform)` 为 false；任何空值或非法摘要（包括默认 v0.1.1 空占位或注入的占位清单）都会在任何网络请求或进程执行之前以 `manifest_placeholder` 拒绝。
 
 校验通过后的缓存位置：
 
@@ -318,7 +329,7 @@ Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 
 ## 未签名二进制放行指引
 
-v0.1.0 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple 公证**（macOS CI 仅做 ad-hoc 签名）。首次启动可能被 Gatekeeper 或 SmartScreen/Defender 拦截；控制台会识别这些失败并展示三步放行指引（摘要如下）：
+v0.1.0 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple 公证**（macOS CI 仅做 ad-hoc 签名）；v0.1.1 构建沿用同样的未签名方案。首次启动可能被 Gatekeeper 或 SmartScreen/Defender 拦截；控制台会识别这些失败并展示三步放行指引（摘要如下）：
 
 **macOS Gatekeeper**（`macos_gatekeeper_killed`）：进程被 `SIGKILL`（stderr 常见 `zsh: killed ...` / `killed: 9`，或退出码 137 / signal 9）：
 
@@ -340,10 +351,10 @@ v0.1.0 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple �
 2. `node scripts/helper-smoke.mjs` 通过且无残留 `orca-agent-island-helper.exe` 进程。
 3. `AGENT_ISLAND_PREVIEW=1 helper/target/release/orca-agent-island-helper.exe`：确认悬浮岛以空闲胶囊出现在屏幕右缘、透明无边框、不抢焦点，可拖拽到任意位置（松手不回弹居中）、可拖拽换边（含 `bottom` 底部停靠）。
 4. 在真实 Orca 中加载开发版插件，在设置 `helperBinaryPath` 指向本地 Helper；分别验证 `when-minimized`（最小化 Orca 出现、还原消失）、`when-unfocused`（切到其他应用出现、Orca 获得焦点消失）、`always`，以及自由拖拽到任意位置/边缘后重启仍记住、面板“重置居中”与更改停靠边缘清除自由位置。
-5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；Bot 真实头像（mascot/upload/emoji/Agent/Bot 品牌图标）与 Bot 名称显示；同一 Bot 会话不重复出现（Agent 与 Bot 条目合并、历史已读 done 折叠）；Claude/Codex/DeepSeek/Antigravity/Gemini/Cursor/OpenCode/Hermes/Copilot/Kimi/Qwen 品牌图标可辨识且无裁切；控制台“悬浮岛大小”滑块实时缩放并重置回 80%；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片保持胶囊不动、移出收起；`visible` 总开关关闭后立即隐藏；Helper 卡片显示运行状态与真实内置 SHA-256 摘要。
+5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；Bot 真实头像（mascot/upload/emoji/Agent/Bot 品牌图标）与 Bot 名称显示；同一 Bot 会话不重复出现（Agent 与 Bot 条目合并、历史已读 done 折叠）；原版 Claude、Codex、DeepSeek、Antigravity、Hermes、Gemini、Cursor、OpenCode、Copilot、Kilo、Pi 等品牌图标显示在清爽中性圆底上、可辨识且无裁切；控制台“悬浮岛大小”滑块实时缩放并重置回 80%；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片保持胶囊不动、移出收起；`visible` 总开关关闭后立即隐藏；Helper 卡片显示运行状态与真实内置 SHA-256 摘要。
 6. 检查系统通知仅在状态真正变化时出现（初始加载保持安静），悬浮岛内不显示任何真实数据到日志/仓库。
 7. 只读检查 `orca plugin logs local.agent-island` 无错误后执行 `orca plugin dev unload .`，确认 Helper 进程随 Worker 退出。
-8. 核对三个公开下载 URL 与 `SHA256SUMS.txt` 哈希，在干净缓存下点击「下载并启用桌面悬浮岛」，确认下载、校验、缓存与启动端到端可用。
+8. v0.1.1 默认下载应以 `manifest_placeholder` 拒绝且不联网（0.1.1 空占位，保留 0.1.0 历史）；待 `helper-v0.1.1` 构建并在 Stage 1 回填摘要后，核对三个公开下载 URL 与 `SHA256SUMS.txt` 哈希，在干净缓存下点击「下载并启用桌面悬浮岛」，确认下载、校验、缓存与启动端到端可用。
 9. macOS 实机（Owner 有设备时）：下载 `darwin-arm64` / `darwin-x64` 资产，按 Gatekeeper 三步指引放行，验证悬浮岛显示/隐藏/点击跳转/拖拽与 Orca 窗口层级。
 
 ## 权限说明（capabilities）
@@ -366,27 +377,28 @@ v0.1.0 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple �
 
 - **零遥测**：不收集、不上报任何使用数据、崩溃数据、机器标识或统计信息；没有第三方 SDK。Helper 同样不发起任何网络请求。
 - **零端口**：不监听任何 TCP/UDP 端口，不运行本地 HTTP 服务；Worker 与 Helper 仅通过子进程管道交换 NDJSON。Helper 的 WebView 通过 `wry` 的 `with_html` 直接加载内联 HTML 字符串，并使用自定义 IPC（`window.ipc.postMessage`），不加载任何远程 URL。
-- **面板与 Helper UI 零外链**：`dist/panel.html` 与 `helper/src/ui/` 不包含任何外部资源引用、`fetch`/XHR/WebSocket 或跳转链接；图标为内联 SVG。Rust 单测与 `validate-plugin.mjs` 会扫描资源与 UI 脚本。
+- **面板与 Helper UI 零外链**：`dist/panel.html` 与 `helper/src/ui/` 不包含任何外部资源引用、`fetch`/XHR/WebSocket 或跳转链接；品牌图标为内联 SVG 与构建期从本地 `assets/agent-icons/*.png` 离线嵌入的 base64 PNG data URI。Rust 单测与 `validate-plugin.mjs` 会扫描资源与 UI 脚本。
 - **唯一网络访问**：仅当用户明确点击「下载并启用桌面悬浮岛」时，从 `github.com/williamscohen/orca-agent-island` 的 Release 下载 Helper 资产；校验 SHA-256 通过后才执行。Helper 可执行文件本身只在构建/发布时从源码产出，运行时不联网。
 - **CLI 安全**：`orca` CLI 调用使用参数数组、`shell: false`；Windows 的 `.cmd` 启动器经 `cmd.exe /d /s /c` 时会先按规则转义参数；每次调用有超时与输出上限。
 - **最小权限**：不申请 `terminal:send`、`secrets:own`；不读写其它插件的数据或配置。
-- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入，头像 data URI 经严格 PNG/WebP base64 校验后通过 `setAvatar` 独立注入并在 `<img>` 加载失败时回退到 emoji / 静态内联品牌 SVG / 首字母；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义；面板增量更新按转义后的稳定签名逐分区比较，`slot-items` 使用 keyed DOM 协调与递增游标顺序协调，`data-elapsed-id`/`data-relative-ts` 属性与文本仅通过属性和 `textContent` 原位更新；品牌图标仅为编译内联静态 SVG 常量，不引入外部资源或 `xmlns`。
+- **不可信输入**：Worker 与 Helper 双向校验协议字段、限制行长（256 KiB），丢弃非法消息而不崩溃；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入，头像 data URI 经严格 PNG/WebP base64 校验后通过 `setAvatar` 独立注入并在 `<img>` 加载失败时回退到 emoji / 静态内联品牌 SVG / 首字母；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义；面板增量更新按转义后的稳定签名逐分区比较，`slot-items` 使用 keyed DOM 协调与递增游标顺序协调，`data-elapsed-id`/`data-relative-ts` 属性与文本仅通过属性和 `textContent` 原位更新；品牌 SVG 图形为编译内联静态常量，PNG 品牌标在构建期由本地原始文件离线嵌入（无外部资源、无 `xmlns`），仅通过严格校验的 `brand:<key>` `setAvatar` / `state.avatars` data URI 下发；归属声明见 `assets/agent-icons/NOTICE.md`。
 - **本地头像只读**：`src/bot-avatar.ts` 只读取本机 Bot 配置、上传 PNG 与 Orca 安装资源的吉祥物 WebP，不读取 SVG、不访问网络、不写入 Bot 文件，也不在日志中输出 Bot 名称、ID 或本机路径；`AgentEntry` 的完整工作区路径仅作进程内严格目录边界匹配，快照/视图/日志均不输出，`island.state.avatars` 仅包含当前条目引用的键。
 
 ## 已知限制与风险
 
-- **v0.1.0 首发**：Helper 二进制未做 Windows 代码签名，也未做 Apple 公证（macOS 仅 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。
+- **v0.1.0 / v0.1.1 Helper 二进制**：未做 Windows 代码签名，也未做 Apple 公证（macOS 仅 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。
 - **macOS 运行时未经本机实测**：本机为 Windows。macOS 后端已实现并通过 `DOCS_RS=1 cargo check --target aarch64-apple-darwin` 与 CI 真实编译测试，但未在 macOS 实机上运行；非激活 `NSPanel` 层级、全局拖拽轮询、`NSWorkspace` 通知与窗口层级需在 Mac 实机验证。
 - **macOS 拖拽实现**：悬浮岛是自定义非激活 `NSPanel`，拖拽通过轮询 `NSEvent` 全局鼠标状态实现，而非 `performWindowDragWithEvent`；实机上极端多显示器切换场景可能有细微延迟。
 - **Windows 悬浮岛点击激活**：已通过 `WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`、子类化拦截 `WM_MOUSEACTIVATE` 与 `ShowWindow(SW_SHOWNOACTIVATE)` 尽量防止抢焦点；WebView2 子窗口在部分系统上仍可能短暂获得焦点，若出现可在实机反馈。
 - **Bot 监控依赖本机 `orca` CLI**：找不到 CLI、未登录或命令失败时，`botMonitor.lastError` 会展示原因，其余功能不受影响。
 - **历史会话字段**：`agent.listSessions` 需要 host API 1.9；旧版 Orca 上 Token / 消息数显示为 `—`。
 - **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响 Agent/Bot 条目展示；远程配对 Bot 的本地配置不在本机时不显示真实头像。
-- **品牌图标为静态近似**：内置品牌图形为高辨识度内联 SVG 近似（无外部资产、无网络、无 `xmlns`），并非官方商标素材逐像素复刻。
+- **原版品牌图标与商标**：10 个 SVG 图形与 35 个 PNG 文件均来自 MIT 许可的 `stablyai/orca` 图标集（见 [`assets/agent-icons/NOTICE.md`](assets/agent-icons/NOTICE.md)）；第三方名称、商标与图标归各原品牌所有，仅用于标识对应 Coding Agent。`openclaude` 按 Orca 行为归一化到 Claude SVG（其 PNG 素材仍随包保留）；OMP 使用纯品牌紫填充而非 gradient id，避免多实例 DOM 冲突；35 个 PNG 均在构建期离线嵌入（单个 ≤16 KiB，运行时不扫盘）。
+- **v0.1.1 Helper 摘要待回填**：`helper-v0.1.1` 尚未构建，`HELPER_SHA256['0.1.1']` 为三项空占位，Stage 1 回填前默认下载会以 `manifest_placeholder` 拒绝；`HELPER_SHA256['0.1.0']` 保留已发布历史记录。
 - **固定 16px 阴影边距**：窗口透明边距固定为 16 逻辑像素且不随 UI 缩放缩小；布局与 CSS 单测已验证阴影传播范围在其内，真实桌面观感仍建议手动确认。
 - **仅支持三个平台**：其他平台（Linux、Windows arm64 等）会报 `unsupported_platform`，但状态栏、控制台与通知仍可用；Linux 上 Rust crate 可编译为无窗口 stub 用于单测，不参与发布。
 - **CI 覆盖边界**：CI 不含官方 Orca CLI，因此不做 `orca plugin validate` 与依赖 `.orca/types` 的 `tsc` 类型检查；这两项在本地验证，离线 schema/打包校验由 `scripts/validate-plugin.mjs` 承担。
 
 ## 许可
 
-[MIT](LICENSE) © 2026 williamscohen
+[MIT](LICENSE) © 2026 williamscohen。内置品牌图标归属声明见 [`assets/agent-icons/NOTICE.md`](assets/agent-icons/NOTICE.md)。

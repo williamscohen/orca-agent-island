@@ -284,7 +284,9 @@ mod tests {
         assert!(APP_JS.contains("addEventListener('pointercancel', endDrag)"));
         assert!(APP_JS.contains("clearDragState();"));
         // The old 1200 ms auto-clear raced with the native drag; it is gone.
-        assert!(!APP_JS.contains("1200"));
+        // (The literal "1200" still appears inside the original Droid SVG path.)
+        assert!(!APP_JS.contains(", 1200)"));
+        assert!(!APP_JS.contains("setTimeout(clearDragState"));
         assert!(!APP_JS.contains("send({ type: 'drag_start' });\n    setTimeout"));
         // drag_start is emitted once, only after the pointer crosses 4px.
         assert_eq!(APP_JS.matches("send({ type: 'drag_start' })").count(), 1);
@@ -421,14 +423,29 @@ mod tests {
         assert!(APP_JS.contains("capsule.addEventListener('wheel'"));
         assert!(APP_JS.contains("suppressNextClick"));
         assert!(APP_JS.contains("payload.position"));
-        // Issue 1: DeepSeek terminal agent id `dsh` maps to the DeepSeek icon and
-        // agent rows enriched with a cached Bot avatar prefer botName.
-        assert!(APP_JS.contains("normalized === 'dsh'"));
-        // Round 3 #4: brand icons/colors cover aliases and Bot fallback; the
-        // glyph stays inside the circular avatar without clipping.
+        // Original Orca brand glyphs: `dsh`/`deepseek` alias to the same PNG
+        // brand avatar delivered through `brand:<key>` + setAvatar; SVG brands
+        // share the exact markup in src/agent-brand-data.json.
+        assert!(APP_JS.contains("BRAND_ALIASES"));
+        assert!(APP_JS.contains("dsh: \"dsh\""));
+        assert!(APP_JS.contains("deepseek: \"dsh\""));
+        assert!(APP_JS.contains("resolveBrandKey"));
+        assert!(APP_JS.contains("isBrandAvatarKey"));
+        assert!(APP_JS.contains("avatar-brand-pending"));
+        assert!(APP_JS.contains("avatar-brand-img"));
         assert!(APP_JS.contains("brandSvgFor(item.agent)"));
+        assert!(APP_JS.contains("#D97757"));
+        assert!(APP_JS.contains("#FAF74F"));
+        assert!(APP_JS.contains("currentColor"));
         assert!(STYLES_CSS.contains(".avatar-brand"));
-        assert!(STYLES_CSS.contains("width: 70%;") || STYLES_CSS.contains(".brand-icon"));
+        assert!(STYLES_CSS.contains("--brand-bg: #222733;"));
+        assert!(STYLES_CSS.contains("--brand-bg: #ffffff;"));
+        assert!(STYLES_CSS.contains("--brand-ink: #18181b;"));
+        assert!(STYLES_CSS.contains(".avatar-brand-img .avatar-img"));
+        assert!(STYLES_CSS.contains("object-fit: contain;"));
+        assert!(STYLES_CSS.contains("width: 68%;"));
+        assert!(STYLES_CSS.contains("object-fit: cover;"));
+        assert!(!STYLES_CSS.contains("#D97757"));
         assert!(APP_JS.contains("preferBotName"));
         assert!(APP_JS.contains("hasCachedAvatar(item)"));
         // Issue 2: overflow is a real button with click toggle, dynamic label

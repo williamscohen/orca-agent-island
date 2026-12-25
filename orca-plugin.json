@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agent-island",
   "name": "Agent Island",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "桌面边缘的垂直胶囊悬浮岛：实时查看 Orca 终端 Agent 与 Orca Bot 的干活进度、完工与 Needs you 提醒，点击一键跳回对应终端或 Bot 对话。零遥测、零端口、无外链；没有 Helper 时自动降级为状态栏计数 + 控制台 + 系统通知。",
   "license": "MIT",
   "repository": "https://github.com/williamscohen/orca-agent-island",
@@ -20,13 +20,33 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "docs/screenshots/cover.png",
-    "alt": "Agent Island v0.1.0 商店概览：深色右侧竖向悬浮岛、浅色底部横向悬浮岛、控制台面板与 11 个 Coding Agent 品牌图标"
+    "alt": "Agent Island v0.1.1 商店概览：深色右侧竖向悬浮岛、浅色底部横向悬浮岛、控制台面板，以及 10 个原版 SVG 与 35 个原版 PNG Coding Agent 品牌图标（清爽中性圆底）"
   },
   "screenshots": [
-    {"path": "docs/screenshots/island-dark.png", "alt": "深色桌面上右侧竖向悬浮岛与向左展开的悬停详情卡，展示 Claude、Codex、DeepSeek、Antigravity 品牌图标、示例 Bot 头像与待确认/运行中/完工状态", "caption": "深色桌面 · 右侧竖向胶囊与悬停详情卡", "theme": "dark"},
-    {"path": "docs/screenshots/island-light.png", "alt": "浅色桌面上底部居中的横向悬浮岛与向上展开的详情卡，完整呈现 16px 无裁切柔和阴影", "caption": "浅色桌面 · 底部横向胶囊与 16px 无裁切阴影", "theme": "light"},
-    {"path": "docs/screenshots/console-dark.png", "alt": "深色主题控制台面板，展示多品牌 Agent 与 Bot 头像、悬浮岛大小滑块、Helper 运行中状态与真实内置 SHA-256 摘要", "caption": "深色控制台 · 品牌图标、Bot 头像、大小滑块与 Helper 状态", "theme": "dark"},
-    {"path": "docs/screenshots/console-light.png", "alt": "浅色主题控制台面板，展示多品牌 Agent 与 Bot 头像、悬浮岛大小滑块、Helper 运行中状态与真实内置 SHA-256 摘要", "caption": "浅色控制台 · 品牌图标、Bot 头像、大小滑块与 Helper 状态", "theme": "light"}
+    {
+      "path": "docs/screenshots/island-dark.png",
+      "alt": "深色桌面上右侧竖向悬浮岛与向左展开的悬停详情卡，展示 Claude、Codex、DeepSeek、Antigravity 原版品牌图标（清爽中性圆底）、示例 Bot 头像与待确认/运行中/完工状态",
+      "caption": "深色桌面 · 右侧竖向胶囊与悬停详情卡",
+      "theme": "dark"
+    },
+    {
+      "path": "docs/screenshots/island-light.png",
+      "alt": "浅色桌面上底部居中的横向悬浮岛与向上展开的详情卡，展示原版品牌图标与白色中性圆底，完整呈现 16px 无裁切柔和阴影",
+      "caption": "浅色桌面 · 底部横向胶囊与 16px 无裁切阴影",
+      "theme": "light"
+    },
+    {
+      "path": "docs/screenshots/console-dark.png",
+      "alt": "深色主题控制台面板，展示原版品牌图标（中性圆底）、Bot 头像、悬浮岛大小滑块、Helper 运行中状态与真实内置 SHA-256 清单摘要",
+      "caption": "深色控制台 · 原版品牌图标、Bot 头像、大小滑块与 Helper 状态",
+      "theme": "dark"
+    },
+    {
+      "path": "docs/screenshots/console-light.png",
+      "alt": "浅色主题控制台面板，展示原版品牌图标（白色中性圆底）、Bot 头像、悬浮岛大小滑块、Helper 运行中状态与真实内置 SHA-256 清单摘要",
+      "caption": "浅色控制台 · 原版品牌图标、Bot 头像、大小滑块与 Helper 状态",
+      "theme": "light"
+    }
   ],
   "contributes": {
     "panels": [

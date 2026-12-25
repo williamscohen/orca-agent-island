@@ -188,7 +188,7 @@ export function renderTopbar(state: IslandStateView, pending: ReadonlySet<string
       <div class="brand-mark">${icon('island', 17)}</div>
       <div class="brand-text">
         <span class="brand-title">Agent Island</span>
-        <span class="brand-sub">v0.1.0 · 协议 v${escapeHtml(state.protocolVersion)} · ${escapeHtml(platformLabel(state.platform))}</span>
+        <span class="brand-sub">v0.1.1 · 协议 v${escapeHtml(state.protocolVersion)} · ${escapeHtml(platformLabel(state.platform))}</span>
       </div>
     </div>
     <div class="topbar-spacer"></div>

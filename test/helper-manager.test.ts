@@ -29,7 +29,7 @@ import {
 import type { IslandItemView } from '../src/types'
 import { FakeChild, createFakeFetch, createFakeSpawn, makeResponse, waitFor } from './helpers/fakes'
 
-const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.1.0-\u0000\u0001\u0002-payload')
+const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.1.1-\u0000\u0001\u0002-payload')
 const GOOD_DIGEST = sha256Hex(GOOD_BYTES)
 
 let tempRoot = ''
@@ -123,7 +123,7 @@ describe('HelperManager detect', () => {
       phase: 'idle',
       supported: true,
       platform: 'win32-x64',
-      version: '0.1.0',
+      version: HELPER_VERSION,
       binaryPath: null,
       source: 'none',
       cached: false,
@@ -264,6 +264,23 @@ describe('HelperManager download, verify and cache', () => {
     expect(changes).toContain('download-refused')
   })
 
+  it('refuses the default v0.1.1 placeholder manifest without fetching or spawning', async () => {
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const spawn = createFakeSpawn()
+    const { manager, changes } = makeManager({ fetch: fetch.fetch, spawn: spawn.spawn })
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('manifest_placeholder')
+    expect(status.running).toBe(false)
+    expect(status.manifestReady).toBe(false)
+    expect(status.version).toBe('0.1.1')
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toEqual([])
+    expect(changes).toContain('download-refused')
+  })
+
   it('downloads, verifies SHA-256 from disk, moves atomically to the cache and starts the helper', async () => {
     const dest = cachePath()
     const dir = path.dirname(dest)
@@ -271,7 +288,7 @@ describe('HelperManager download, verify and cache', () => {
     const stdinLines: string[] = []
     const spawn = createFakeSpawn((child) => {
       child.autoExitOnStdinEnd = true
-      child.sendReady('win32-x64', '0.1.0')
+      child.sendReady('win32-x64', '0.1.1')
     })
     const { manager, changes, messages } = makeManager({ manifest: readyManifest(), fetch: fetch.fetch, spawn: spawn.spawn })
     manager.setConfig({ visible: true, visibility: 'when-minimized', dockEdge: 'right', monitorBot: true })
@@ -291,7 +308,7 @@ describe('HelperManager download, verify and cache', () => {
     expect(status.binaryPath).toBe(dest)
     expect(status.source).toBe('cache')
     expect(status.cached).toBe(true)
-    expect(status.helperVersion).toBe('0.1.0')
+    expect(status.helperVersion).toBe('0.1.1')
     expect(status.readyAt).toBe(1_700_000_000_000)
     expect(status.lastError).toBeNull()
 
@@ -353,7 +370,7 @@ describe('HelperManager download, verify and cache', () => {
     const dest = cachePath()
     const dir = path.dirname(dest)
     const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ manifest: readyManifest(), fetch: fetch.fetch, spawn: spawn.spawn })
     const status = await manager.downloadAndEnable()
     expect(status.phase).toBe('running')
@@ -365,7 +382,7 @@ describe('HelperManager download, verify and cache', () => {
 
   it('replaces a stale cached copy after the download verifies', async () => {
     const dest = await preloadCache(Buffer.from('old copy'))
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
     const { manager } = makeManager({ manifest: readyManifest(), fetch: fetch.fetch, spawn: spawn.spawn })
     const status = await manager.downloadAndEnable()
@@ -428,7 +445,7 @@ describe('HelperManager download, verify and cache', () => {
     const fetch = createFakeFetch(() => {
       throw new Error('must not fetch')
     })
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, fetch: fetch.fetch, spawn: spawn.spawn })
     const status = await manager.downloadAndEnable()
     expect(status.phase).toBe('running')
@@ -440,10 +457,10 @@ describe('HelperManager download, verify and cache', () => {
   it('downloads the platform-specific asset for darwin-arm64', async () => {
     const dest = cachePath('darwin-arm64')
     const fetch = createFakeFetch((url) => {
-      expect(url).toBe('https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/orca-agent-island-helper-darwin-arm64')
+      expect(url).toBe('https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-darwin-arm64')
       return makeResponse(GOOD_BYTES)
     })
-    const spawn = createFakeSpawn((child) => child.sendReady('darwin-arm64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('darwin-arm64', '0.1.1'))
     const { manager } = makeManager({
       platform: 'darwin-arm64',
       nodePlatform: 'darwin',
@@ -465,7 +482,7 @@ describe('HelperManager process lifecycle', () => {
   it('start() waits for ready, spawns without a shell and flushes state', async () => {
     const custom = await createCustomBinary()
     const spawn = createFakeSpawn((child) => {
-      queueMicrotask(() => child.sendReady('win32-x64', '0.1.0'))
+      queueMicrotask(() => child.sendReady('win32-x64', '0.1.1'))
     })
     const { manager, messages } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.detect()
@@ -578,7 +595,7 @@ describe('HelperManager process lifecycle', () => {
     let readyChild: FakeChild | null = null
     const spawn = createFakeSpawn((child) => {
       readyChild = child
-      queueMicrotask(() => child.sendReady('win32-x64', '0.1.0'))
+      queueMicrotask(() => child.sendReady('win32-x64', '0.1.1'))
     })
     const { manager, messages } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     const status = await manager.start()
@@ -597,7 +614,7 @@ describe('HelperManager process lifecycle', () => {
     let readyChild: FakeChild | null = null
     const spawn = createFakeSpawn((child) => {
       readyChild = child
-      queueMicrotask(() => child.sendReady('win32-x64', '0.1.0'))
+      queueMicrotask(() => child.sendReady('win32-x64', '0.1.1'))
     })
     const { manager, changes } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     expect((await manager.start()).phase).toBe('running')
@@ -616,7 +633,7 @@ describe('HelperManager process lifecycle', () => {
     const custom = await createCustomBinary()
     const spawn = createFakeSpawn((child) => {
       child.autoExitOnStdinEnd = false
-      queueMicrotask(() => child.sendReady('win32-x64', '0.1.0'))
+      queueMicrotask(() => child.sendReady('win32-x64', '0.1.1'))
     })
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn, stopTimeoutMs: 10 })
     expect((await manager.start()).phase).toBe('running')
@@ -628,7 +645,7 @@ describe('HelperManager process lifecycle', () => {
 
   it('restart() stops the old process and starts a new one', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     expect((await manager.start()).phase).toBe('running')
     const status = await manager.restart()
@@ -641,7 +658,7 @@ describe('HelperManager process lifecycle', () => {
 
   it('serializes outbound config/theme/snapshot with monotonic revisions and ignores duplicates', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const child = spawn.records[0].child
@@ -669,7 +686,7 @@ describe('HelperManager process lifecycle', () => {
 
   it('returns running status immediately if downloadAndEnable is called while running', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const status = await manager.downloadAndEnable()
@@ -836,7 +853,7 @@ describe('HelperManager download hardening', () => {
       const stream = makeStreamBody(split)
       return makeResponse(new Uint8Array(0), { contentLength: null, body: stream.body })
     })
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager, logs } = makeManager({ manifest: readyManifest(), fetch: fetch.fetch, spawn: spawn.spawn })
     const status = await manager.downloadAndEnable()
     expect(status.phase).toBe('running')
@@ -855,7 +872,7 @@ describe('HelperManager download hardening', () => {
   it('rejects redirects to untrusted origins, non-HTTPS, forged suffixes and credentials', async () => {
     const badLocations = [
       'https://evil.example/helper',
-      'http://github.com/williamscohen/orca-agent-island/releases/download/v0.1.0/x',
+      'http://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/x',
       'https://github.com.evil.example/x',
       'https://evilgithubusercontent.com/x',
       'https://githubusercontent.com/x',
@@ -914,7 +931,7 @@ describe('HelperManager download hardening', () => {
 describe('HelperManager spawn hardening', () => {
   it('re-verifies the cache digest immediately before spawn and refuses a replaced file', async () => {
     const dest = await preloadCache()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager, changes } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
     expect((await manager.detect()).phase).toBe('ready')
     const tampered = Buffer.from(GOOD_BYTES)
@@ -937,7 +954,7 @@ describe('HelperManager spawn hardening', () => {
 
   it('still starts a cache binary whose digest matches at spawn time', async () => {
     const dest = await preloadCache()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
     expect((await manager.detect()).phase).toBe('ready')
     const status = await manager.start()
@@ -953,9 +970,9 @@ describe('HelperManager spawn hardening', () => {
       if (index === 0) {
         child.autoExitOnStdinEnd = false
         child.autoExitOnKill = false
-        child.sendReady('win32-x64', '0.1.0')
+        child.sendReady('win32-x64', '0.1.1')
       } else {
-        child.sendReady('win32-x64', '0.1.0')
+        child.sendReady('win32-x64', '0.1.1')
       }
     })
     const { manager, changes, messages } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
@@ -1007,7 +1024,7 @@ describe('HelperManager spawn hardening', () => {
           `${JSON.stringify({ type: 'error', code: 'webview_failed', message: '初始化失败', fatal: true })}\n`
         )
       } else {
-        child.sendReady('win32-x64', '0.1.0')
+        child.sendReady('win32-x64', '0.1.1')
       }
     })
     const { manager, changes } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
@@ -1027,7 +1044,7 @@ describe('HelperManager spawn hardening', () => {
 
   it('writes a fitted 200-item snapshot as one complete NDJSON line without drop logs', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager, logs } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const child = spawn.records[0].child
@@ -1074,7 +1091,7 @@ describe('HelperManager spawn hardening', () => {
 
   it('refuses an encoded line that is exactly at the limit before the trailing LF', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager, logs } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const child = spawn.records[0].child
@@ -1173,7 +1190,7 @@ describe('HelperManager avatar and free-position protocol state', () => {
 
   it('serializes config position and scale changes with monotonic revisions and deduplicates equal state', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const child = spawn.records[0].child
@@ -1204,7 +1221,7 @@ describe('HelperManager avatar and free-position protocol state', () => {
 
   it('sends each validated avatar once per process, ignores invalid entries and resends only changed URIs', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const child = spawn.records[0].child
@@ -1247,7 +1264,7 @@ describe('HelperManager avatar and free-position protocol state', () => {
 
   it('forgets per-process bookkeeping for dropped avatar keys so evicted keys resend when re-added', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     await manager.start()
     const child = spawn.records[0].child
@@ -1293,7 +1310,7 @@ describe('HelperManager avatar and free-position protocol state', () => {
 
   it('flushes saved config and avatars when the helper becomes ready, then replays all after restart', async () => {
     const custom = await createCustomBinary()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.0'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
     const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
     manager.setConfig({ visible: true, visibility: 'always', dockEdge: 'left', monitorBot: false, position: { x: -42, y: 99 }, scale: 1.1 })
     manager.setAvatars({ 'mascot:A1': WEBP_URI, 'upload:v1:0123abcdef456789': PNG_URI })

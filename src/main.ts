@@ -203,12 +203,35 @@ function isPlaceholderBotChatTitle(title: string | undefined, botName: string | 
 function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): IslandItemView {
   const botName = agent.botName ?? botChat.botName
   const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title
+  const agentHasAvatar = Boolean(agent.avatarKey || agent.avatarEmoji)
   return {
     ...agent,
     title,
     ...(botChat.subtitle ? { subtitle: botChat.subtitle } : {}),
     ...(agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {}),
-    ...(agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {})
+    ...(agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {}),
+    // The live Agent row keeps its own avatar fields; only an Agent without any
+    // avatar inherits the Bot chat's resolved avatar (local or PNG brand mark).
+    ...(agentHasAvatar
+      ? {}
+      : {
+          ...(botChat.avatarKey ? { avatarKey: botChat.avatarKey } : {}),
+          ...(botChat.avatarBg ? { avatarBg: botChat.avatarBg } : {}),
+          ...(botChat.avatarEmoji ? { avatarEmoji: botChat.avatarEmoji } : {})
+        })
+  }
+}
+
+/** Agents and Bots without a local avatar/emoji get their original PNG brand
+ *  mark (SVG brand marks are rendered inline by the panel/helper). */
+function withBrandAvatarFallback(item: IslandItemView): IslandItemView {
+  if (item.avatarKey || item.avatarEmoji) return item
+  const brand = agentBrandIconFor(item.agent)
+  if (!brand || brand.kind !== 'png') return item
+  return {
+    ...item,
+    avatarKey: brand.avatarKey,
+    ...(brand.lightBackdrop ? { avatarBg: BRAND_LIGHT_BACKDROP_BG } : {})
   }
 }
 
@@ -1111,17 +1134,7 @@ export class AgentIslandRuntime {
     }
     // Agents without a Bot avatar get their original PNG brand mark (SVG brand
     // marks are rendered inline by the panel/helper from the agent name).
-    if (!item.avatarKey && !item.avatarEmoji) {
-      const brand = agentBrandIconFor(item.agent)
-      if (brand && brand.kind === 'png') {
-        item = {
-          ...item,
-          avatarKey: brand.avatarKey,
-          ...(brand.lightBackdrop ? { avatarBg: BRAND_LIGHT_BACKDROP_BG } : {})
-        }
-      }
-    }
-    return item
+    return withBrandAvatarFallback(item)
   }
 
   /** Builds the state view shown in the panel. */
@@ -1130,7 +1143,7 @@ export class AgentIslandRuntime {
     const agentItems = this.tracker
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
-    const botItems = this.botTracker.getEntries()
+    const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback)
     const items = sortItems(dedupeBotItems(agentItems, botItems))
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(

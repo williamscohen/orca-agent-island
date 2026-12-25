@@ -1149,6 +1149,53 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(plan.rows[0].action).toBe('update')
   })
 
+  it('renders PNG brand avatars on Bot rows from state.avatars with neutral pending fallback', () => {
+    const items: IslandItemView[] = [
+      botRow({
+        id: 'bot:item:antigravity-bot:1',
+        botName: 'Antigravity Bot',
+        agent: 'antigravity',
+        avatarKey: 'brand:antigravity'
+      }),
+      botRow({
+        id: 'bot:item:hermes-bot:2',
+        botName: 'Hermes Bot',
+        agent: 'hermes',
+        avatarKey: 'brand:hermes',
+        avatarBg: '#f8fafc'
+      }),
+      botRow({
+        id: 'bot:item:dsh-bot:3',
+        botName: 'DeepSeek Bot',
+        agent: 'dsh',
+        avatarKey: 'brand:dsh'
+      })
+    ]
+    const state = stateWithItems(items, {
+      avatars: {
+        'brand:antigravity': SAFE_PNG_URI,
+        'brand:hermes': SAFE_PNG_URI
+      }
+    })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const brandImages = byClass(doc, 'item-avatar-brand-img')
+    expect(brandImages).toHaveLength(2)
+    expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
+    for (const avatar of brandImages) {
+      const img = allElements(avatar).find((el) => el.tag === 'img')!
+      expect(img.attrs.class).toBe('item-avatar-img')
+      expect(img.attrs.src).toBe(SAFE_PNG_URI)
+    }
+    // Missing data URI keeps the neutral pending placeholder (initial, no SVG).
+    const pending = byClass(doc, 'item-avatar-brand-pending')
+    expect(pending).toHaveLength(1)
+    expect(pending[0].attrs.style).toBeUndefined()
+    expect(textOf(pending[0])).toBe('D')
+    expect(allElements(pending[0]).some((el) => el.tag === 'svg')).toBe(false)
+  })
+
   it('shows the exact 114% slider value for islandScale 1.14 with step 1', () => {
     const state = stateWithItems([botRow({})], {
       settings: { ...evilState().settings, islandScale: 1.14 }

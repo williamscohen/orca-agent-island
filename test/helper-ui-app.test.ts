@@ -1054,7 +1054,22 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     const items = [
       makeItem('dsh-agent', { kind: 'agent', agent: 'dsh', avatarKey: 'brand:dsh' }),
       makeItem('deepseek-agent', { kind: 'agent', agent: 'deepseek', avatarKey: 'brand:dsh' }),
-      makeItem('hermes-agent', { kind: 'agent', agent: 'hermes', avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })
+      makeItem('hermes-agent', { kind: 'agent', agent: 'hermes', avatarKey: 'brand:hermes', avatarBg: '#f8fafc' }),
+      makeItem('antigravity-bot', {
+        kind: 'bot',
+        source: 'bot_item',
+        agent: 'antigravity',
+        avatarKey: 'brand:antigravity',
+        botName: '示例 Bot'
+      }),
+      makeItem('hermes-bot', {
+        kind: 'bot',
+        source: 'bot_chat',
+        agent: 'hermes',
+        avatarKey: 'brand:hermes',
+        avatarBg: '#f8fafc',
+        botName: '示例 Bot'
+      })
     ]
     app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
     const rowsFor = () => app.card.querySelectorAll('.row')
@@ -1067,6 +1082,13 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
       expect(avatar.querySelector('.avatar-glyph')?.innerHTML).toBe('')
       expect(avatar.querySelector('.avatar-img')).toBeNull()
       expect(avatar.querySelector('.avatar-glyph')?.textContent).toMatch(/^[A-Z]$/)
+    }
+    for (const id of ['antigravity-bot', 'hermes-bot']) {
+      const avatar = rowFor(id).querySelector('.row-avatar')!
+      expect(avatar.className).toContain('avatar-brand-pending')
+      expect(avatar.querySelector('.avatar-glyph')?.innerHTML).toBe('')
+      expect(avatar.querySelector('.avatar-img')).toBeNull()
+      expect(avatar.querySelector('.avatar-glyph')?.textContent?.length).toBeGreaterThan(0)
     }
     expect(rowFor('dsh-agent').querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('D')
     expect(rowFor('hermes-agent').querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('H')
@@ -1090,6 +1112,19 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     expect(hermesRowAvatar.className).toContain('avatar-brand-img')
     expect(hermesRowAvatar.style.backgroundColor).toBe('#f8fafc')
     expect(hermesRowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+
+    // Bot rows use the same brand:<key> path in both the card and the capsule.
+    expect(app.window.__agentIsland.setAvatar('brand:antigravity', SAFE_PNG_URI)).toBe(true)
+    const antigravityBotAvatar = rowFor('antigravity-bot').querySelector('.row-avatar')!
+    expect(antigravityBotAvatar.className).toContain('avatar-brand-img')
+    expect(antigravityBotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    const antigravitySlotAvatar = slotFor('antigravity-bot').querySelector('.avatar')!
+    expect(antigravitySlotAvatar.className).toContain('avatar-brand-img')
+    expect(antigravitySlotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    const hermesBotAvatar = rowFor('hermes-bot').querySelector('.row-avatar')!
+    expect(hermesBotAvatar.className).toContain('avatar-brand-img')
+    expect(hermesBotAvatar.style.backgroundColor).toBe('#f8fafc')
+    expect(hermesBotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
 
     const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
     expect(css).toContain('.avatar-brand-img .avatar-img')

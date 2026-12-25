@@ -1710,6 +1710,111 @@ describe('free drag position, island scale and Bot avatars', () => {
       expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
     }
   })
+
+  it('falls back BotTracker rows without local avatars or emoji to PNG brand marks', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const bots: BotInfo[] = [
+      { id: 'bot-antigravity', name: 'Antigravity Bot', agent: 'antigravity', paused: false, remote: false },
+      { id: 'bot-dsh', name: 'DeepSeek Bot', agent: 'dsh', paused: false, remote: false },
+      { id: 'bot-hermes', name: 'Hermes Bot', agent: 'hermes', paused: false, remote: false },
+      { id: 'bot-mascot', name: 'Mascot Bot', agent: 'hermes', paused: false, remote: false },
+      { id: 'bot-emoji', name: 'Emoji Bot', agent: 'antigravity', paused: false, remote: false },
+      { id: 'bot-svg', name: 'Claude Bot', agent: 'claude', paused: false, remote: false }
+    ]
+    const cli = createFakeCli({
+      bots,
+      items: (botName) => [
+        makeItem(1, 'in_progress', {
+          owner: { name: botName },
+          chat: { id: `chat-${botName}`, title: '会话' }
+        })
+      ],
+      chats: (botName) =>
+        botName === 'Antigravity Bot'
+          ? [
+              {
+                id: 'chat-active',
+                title: '活跃会话',
+                lastActivityAt: clock.t - 1000,
+                lastAsked: '请回复',
+                lastSaid: null,
+                home: false,
+                closed: false
+              }
+            ]
+          : []
+    })
+    const mascot: BotAvatarRecord = {
+      id: 'bot-mascot',
+      name: 'Mascot Bot',
+      folder: 'mascot',
+      avatarKey: 'mascot:M1',
+      avatarBg: '#112233',
+      dataUri: PNG_URI
+    }
+    const emoji: BotAvatarRecord = {
+      id: 'bot-emoji',
+      name: 'Emoji Bot',
+      folder: 'emoji',
+      avatarEmoji: '🦄'
+    }
+    const snapshot: BotAvatarSnapshot = {
+      byId: new Map([
+        [mascot.id, mascot],
+        [emoji.id, emoji]
+      ]),
+      byName: new Map([
+        [mascot.name, mascot],
+        [emoji.name, emoji]
+      ]),
+      dataUris: { 'mascot:M1': PNG_URI }
+    }
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, cli, { avatarResolver })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const state = runtime.getState()
+    const byId = new Map(state.items.map((item) => [item.id, item]))
+
+    const antigravity = byId.get('bot:item:Antigravity Bot:1')!
+    expect(antigravity).toMatchObject({ kind: 'bot', avatarKey: 'brand:antigravity' })
+    expect(antigravity.avatarBg).toBeUndefined()
+    expect(byId.get('bot:chat:Antigravity Bot:chat-active')).toMatchObject({
+      kind: 'bot',
+      source: 'bot_chat',
+      avatarKey: 'brand:antigravity'
+    })
+    const deepseek = byId.get('bot:item:DeepSeek Bot:1')!
+    expect(deepseek).toMatchObject({ avatarKey: 'brand:dsh' })
+    expect(deepseek.avatarBg).toBeUndefined()
+    expect(byId.get('bot:item:Hermes Bot:1')).toMatchObject({
+      avatarKey: 'brand:hermes',
+      avatarBg: '#f8fafc'
+    })
+    // Local raster avatars, emoji and SVG brands are never overwritten.
+    expect(byId.get('bot:item:Mascot Bot:1')).toMatchObject({
+      avatarKey: 'mascot:M1',
+      avatarBg: '#112233'
+    })
+    const emojiItem = byId.get('bot:item:Emoji Bot:1')!
+    expect(emojiItem).toMatchObject({ avatarEmoji: '🦄' })
+    expect(emojiItem.avatarKey).toBeUndefined()
+    const svgItem = byId.get('bot:item:Claude Bot:1')!
+    expect(svgItem.avatarKey).toBeUndefined()
+    expect(svgItem.avatarEmoji).toBeUndefined()
+
+    expect(state.avatars).toEqual({
+      'brand:antigravity': AGENT_BRAND_PNG_DATA_URIS.antigravity,
+      'brand:dsh': AGENT_BRAND_PNG_DATA_URIS.dsh,
+      'brand:hermes': AGENT_BRAND_PNG_DATA_URIS.hermes,
+      'mascot:M1': PNG_URI
+    })
+    expect(state.avatars).not.toHaveProperty('brand:claude')
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -2389,6 +2494,24 @@ describe('bot item dedupe rules', () => {
     const failed = agentPane({ id: 'agent:pane:failed', state: 'failed', unread: false, updatedAt: clock.t })
     const withFailed = dedupeBotItems([older, newer, failed], [])
     expect(withFailed.map((row) => row.id)).toEqual([failed.id])
+  })
+
+  it('inherits the Bot chat avatar only when the live Agent row has none', () => {
+    const plain = agentPane({ id: 'agent:pane:plain', agent: undefined })
+    const inherited = dedupeBotItems([plain], [botChat({ avatarKey: 'brand:antigravity' })])
+    expect(inherited).toHaveLength(1)
+    expect(inherited[0]).toMatchObject({
+      id: 'agent:pane:plain',
+      avatarKey: 'brand:antigravity'
+    })
+    const own = agentPane({
+      id: 'agent:pane:own',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233'
+    })
+    const kept = dedupeBotItems([own], [botChat({ avatarKey: 'brand:antigravity', avatarBg: '#f8fafc' })])
+    expect(kept[0]).toMatchObject({ avatarKey: 'mascot:A1', avatarBg: '#112233' })
+    expect(kept[0].avatarEmoji).toBeUndefined()
   })
 
   it('never folds ordinary Coding Agent multi-workspace rows without a bot_chat target', () => {

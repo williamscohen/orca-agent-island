@@ -9,6 +9,7 @@ import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import {
   AgentTracker,
   countItems,
+  isTerminalState,
   sortItems,
   type AgentStatusChangedPayload,
   type AgentTransition,
@@ -49,7 +50,7 @@ import {
   type OrcaCli
 } from './cli'
 import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
-import { helperSummary, normalizeLanguage, t } from './i18n'
+import { helperSummary, normalizeLanguage, t, type MessageKey } from './i18n'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
 import {
   HelperManager,
@@ -117,7 +118,10 @@ export const MAX_REMOTE_BOT_AVATAR_OVERRIDES = 64
 export const MAX_REMOTE_BOT_AVATAR_KEY_LENGTH = 256
 export const MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS = 128 * 1024
 export const PANEL_POST_MAX_BYTES_BUDGET = 200 * 1024
-const NOTIFY_COOLDOWN_MS = 1200
+export const NOTIFY_COOLDOWN_MS = 1200
+export const NOTIFY_BURST_WINDOW_MS = 6_000
+export const NOTIFY_CACHE_LIMIT = 128
+export const NOTIFY_CACHE_TTL_MS = 60_000
 const REMOTE_BOT_KEY_PATTERN = /^[\p{L}\p{N}:._@+-]+$/u
 const REMOTE_BOT_KEY_INVALID_RUN = /[^\p{L}\p{N}:._@+-]+/gu
 const REMOTE_BOT_KEY_DANGEROUS = new Set(['__proto__', 'prototype', 'constructor'])
@@ -139,6 +143,55 @@ export function isValidRemoteBotAvatarKey(value: unknown): value is string {
 export function isValidRemoteBotOverrideAvatar(value: unknown): value is string {
   if (typeof value !== 'string' || !value.startsWith('mascot:')) return false
   return MASCOT_ID_PATTERN.test(value.slice('mascot:'.length))
+}
+
+/** Bounded cooldown cache eviction: drops expired entries first and then the
+ *  oldest ones, never clearing the whole map and losing active cooldowns. */
+export function pruneNotifyCache(
+  map: Map<string, number>,
+  now: number,
+  limit: number = NOTIFY_CACHE_LIMIT,
+  ttlMs: number = NOTIFY_CACHE_TTL_MS
+): void {
+  if (map.size < limit) return
+  for (const [key, at] of map) {
+    if (!Number.isFinite(at) || now < at || now - at >= ttlMs) map.delete(key)
+  }
+  while (map.size >= limit) {
+    let oldestKey: string | null = null
+    let oldestAt = Number.POSITIVE_INFINITY
+    for (const [key, at] of map) {
+      if (at < oldestAt) {
+        oldestAt = at
+        oldestKey = key
+      }
+    }
+    if (oldestKey === null) break
+    map.delete(oldestKey)
+  }
+}
+
+/** Notification body fallback that never repeats the item title or the
+ *  effective displayed title (including clipped / workspace fallback titles):
+ *  uses a non-identical subtitle, then agent / workspace context, then
+ *  localized default copy. */
+export function nonRepeatingNotifyBody(
+  item: Pick<IslandItemView, 'title' | 'subtitle' | 'agent' | 'workspaceName'>,
+  effectiveTitle: string,
+  language: UiLanguage,
+  defaultKey: MessageKey
+): string {
+  const shownTitle = effectiveTitle.trim()
+  const itemTitle = (item.title ?? '').trim()
+  const subtitle = (item.subtitle ?? '').trim()
+  if (subtitle && subtitle !== itemTitle && subtitle !== shownTitle) {
+    return clipText(subtitle, 180)
+  }
+  for (const candidate of [item.agent, item.workspaceName]) {
+    const value = candidate?.trim()
+    if (value && value !== itemTitle && value !== shownTitle) return clipText(value, 180)
+  }
+  return clipText(t(language, defaultKey), 180)
 }
 
 function sanitizeRemoteKeyPart(value: string): string {
@@ -1108,6 +1161,8 @@ export class AgentIslandRuntime {
   private disposed = false
   private activated = false
   private lastNotifyAt = new Map<string, number>()
+  private lastTerminalNotifySignature = new Map<string, string>()
+  private lastAgentBurstAt = new Map<string, { at: number; entryId: string }>()
   private cliResolveError: unknown = null
   private actionInFlight: Promise<unknown> | null = null
 
@@ -1767,7 +1822,11 @@ export class AgentIslandRuntime {
         this.log(`订阅事件 ${event} 失败：${describeError(error)}`)
       }
     }
-    on('agent.status.changed', (payload: AgentStatusChangedPayload) => this.onAgentStatusChanged(payload))
+    on('agent.status.changed', (payload: AgentStatusChangedPayload) => {
+      void this.onAgentStatusChanged(payload).catch((error) =>
+        this.log(`agent.status.changed 处理失败：${describeError(error)}`)
+      )
+    })
     on('workspace.created', (payload: WorkspaceCreatedPayload) => {
       void this.tracker
         .handleWorkspaceCreated(payload)
@@ -1789,7 +1848,7 @@ export class AgentIslandRuntime {
     })
   }
 
-  private onAgentStatusChanged(payload: AgentStatusChangedPayload): void {
+  private async onAgentStatusChanged(payload: AgentStatusChangedPayload): Promise<void> {
     let transition: AgentTransition
     try {
       transition = this.tracker.handleAgentEvent(payload)
@@ -1797,33 +1856,112 @@ export class AgentIslandRuntime {
       this.log(`agent.status.changed 处理失败：${describeError(error)}`)
       return
     }
-    if (!this.settings.enableNotifications) return
-    const language = this.uiLanguage()
+    if (this.disposed || !this.settings.enableNotifications) return
     const entry = transition.entry
-    const title = clipText(entry.title || entry.workspaceName || 'Agent', 70)
-    if (transition.enteredTerminal) {
-      if (transition.state === 'failed') {
-        this.notify(
-          `agent-terminal:${entry.id}`,
-          t(language, 'notify.agentFailedTitle', { title }),
-          clipText(entry.subtitle || t(language, 'notify.agentFailedBody'), 180)
-        )
-      } else {
-        this.notify(
-          `agent-terminal:${entry.id}`,
-          t(language, 'notify.agentDoneTitle', { title }),
-          clipText(entry.subtitle || t(language, 'notify.agentDoneBody'), 180)
-        )
-      }
-    } else if (transition.enteredNeedsAttention) {
-      const titleKey =
-        transition.state === 'blocked' ? 'notify.agentBlockedTitle' : 'notify.agentWaitingTitle'
-      this.notify(
-        `agent-attention:${entry.id}`,
-        t(language, titleKey, { title }),
-        clipText(entry.subtitle || t(language, 'notify.agentAttentionBody'), 180)
-      )
+    const terminalSignature = transition.enteredTerminal
+      ? `${entry.state}:${entry.finishedAt ?? entry.updatedAt}`
+      : null
+    if (
+      terminalSignature &&
+      this.lastTerminalNotifySignature.get(entry.id) === terminalSignature
+    ) {
+      return
     }
+    if (
+      transition.enteredTerminal &&
+      this.tracker.hasTitleFallback(entry.id) &&
+      this.host.has('agents.list')
+    ) {
+      try {
+        await this.tracker.resolveTitleForNotification(entry.id)
+      } catch {
+        // Best-effort title backfill: never block or drop the notification.
+      }
+    }
+    if (this.disposed || !this.settings.enableNotifications) return
+    const live = this.tracker.getEntry(entry.id)
+    if (!live) return
+    if (
+      transition.enteredTerminal &&
+      (live.state !== transition.state || !isTerminalState(live.state))
+    ) {
+      return
+    }
+    const language = this.uiLanguage()
+    if (transition.enteredTerminal) {
+      this.notifyAgentEntry(live, 'terminal', language)
+    } else if (transition.enteredNeedsAttention) {
+      this.notifyAgentEntry(live, 'attention', language)
+    }
+  }
+
+  private notifyAgentEntry(
+    entry: IslandItemView,
+    kind: 'terminal' | 'attention',
+    language: UiLanguage
+  ): void {
+    if (this.disposed || !this.settings.enableNotifications) return
+    const itemTitle =
+      entry.title?.trim() || entry.workspaceName?.trim() || t(language, 'notify.agentFallback')
+    const title = clipText(itemTitle, 70)
+    const now = this.now()
+    let cooldownKey: string
+    let titleKey: MessageKey
+    let bodyKey: MessageKey
+    let signature: string | undefined
+    if (kind === 'terminal') {
+      if (!isTerminalState(entry.state)) return
+      signature = `${entry.state}:${entry.finishedAt ?? entry.updatedAt}`
+      if (this.lastTerminalNotifySignature.get(entry.id) === signature) return
+      cooldownKey = `agent-terminal:${entry.id}`
+      titleKey = entry.state === 'failed' ? 'notify.agentFailedTitle' : 'notify.agentDoneTitle'
+      bodyKey = entry.state === 'failed' ? 'notify.agentFailedBody' : 'notify.agentDoneBody'
+    } else {
+      cooldownKey = `agent-attention:${entry.id}`
+      titleKey = entry.state === 'blocked' ? 'notify.agentBlockedTitle' : 'notify.agentWaitingTitle'
+      bodyKey = 'notify.agentAttentionBody'
+    }
+    const workspaceId = entry.workspaceId?.trim() ?? ''
+    const burstKey = workspaceId ? `${workspaceId}\u0000${entry.state}\u0000${title}` : ''
+    const previousBurst = burstKey ? this.lastAgentBurstAt.get(burstKey) : undefined
+    const burstSuppressed =
+      Boolean(burstKey) &&
+      previousBurst !== undefined &&
+      previousBurst.entryId !== entry.id &&
+      now >= previousBurst.at &&
+      now - previousBurst.at < NOTIFY_BURST_WINDOW_MS
+    if (burstSuppressed) {
+      if (signature) this.recordTerminalNotifySignature(entry.id, signature)
+      return
+    }
+    const body = nonRepeatingNotifyBody(entry, title, language, bodyKey)
+    const sent = this.notify(cooldownKey, t(language, titleKey, { title }), body)
+    if (signature) this.recordTerminalNotifySignature(entry.id, signature)
+    if (sent && burstKey) this.recordAgentBurst(burstKey, entry.id, now)
+  }
+
+  private recordTerminalNotifySignature(entryId: string, signature: string): void {
+    if (this.lastTerminalNotifySignature.size >= NOTIFY_CACHE_LIMIT) {
+      const oldest = this.lastTerminalNotifySignature.keys().next().value
+      if (oldest !== undefined) this.lastTerminalNotifySignature.delete(oldest)
+    }
+    this.lastTerminalNotifySignature.set(entryId, signature)
+  }
+
+  private recordAgentBurst(key: string, entryId: string, now: number): void {
+    if (this.lastAgentBurstAt.size >= NOTIFY_CACHE_LIMIT) {
+      for (const [burstKey, value] of this.lastAgentBurstAt) {
+        if (now < value.at || now - value.at >= NOTIFY_BURST_WINDOW_MS) {
+          this.lastAgentBurstAt.delete(burstKey)
+        }
+      }
+      while (this.lastAgentBurstAt.size >= NOTIFY_CACHE_LIMIT) {
+        const oldest = this.lastAgentBurstAt.keys().next().value
+        if (oldest === undefined) break
+        this.lastAgentBurstAt.delete(oldest)
+      }
+    }
+    this.lastAgentBurstAt.set(key, { at: now, entryId })
   }
 
   private notifyNeedsYou(items: IslandItemView[]): void {
@@ -1860,32 +1998,30 @@ export class AgentIslandRuntime {
         this.notify(
           `remote-terminal:${item.id}`,
           t(language, 'notify.remoteFailedTitle', { server, title }),
-          clipText(
-            item.subtitle || t(language, 'notify.remoteFailedBody'),
-            180
-          )
+          nonRepeatingNotifyBody(item, title, language, 'notify.remoteFailedBody')
         )
       } else {
         this.notify(
           `remote-terminal:${item.id}`,
           t(language, 'notify.remoteDoneTitle', { server, title }),
-          clipText(item.subtitle || t(language, 'notify.remoteDoneBody'), 180)
+          nonRepeatingNotifyBody(item, title, language, 'notify.remoteDoneBody')
         )
       }
     }
   }
 
-  private notify(key: string, title: string, body: string): void {
-    if (!this.settings.enableNotifications) return
-    if (!this.host.has('notifications.show')) return
+  private notify(key: string, title: string, body: string): boolean {
+    if (!this.settings.enableNotifications) return false
+    if (!this.host.has('notifications.show')) return false
     const now = this.now()
     const last = this.lastNotifyAt.get(key) ?? 0
-    if (now - last < NOTIFY_COOLDOWN_MS) return
-    if (this.lastNotifyAt.size > 128) this.lastNotifyAt.clear()
+    if (now - last < NOTIFY_COOLDOWN_MS) return false
+    pruneNotifyCache(this.lastNotifyAt, now)
     this.lastNotifyAt.set(key, now)
     void this.host
       .call('notifications.show', { title: clipText(title, 120), body: clipText(body, 300) })
       .catch((error) => this.log(`notifications.show 失败：${describeError(error)}`))
+    return true
   }
 
   // -------------------------------------------------------------------------

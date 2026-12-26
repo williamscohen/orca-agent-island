@@ -43,7 +43,7 @@ describe('settings defaults and parsing', () => {
       dockEdge: 'right',
       enableBotMonitor: true,
       enableRemoteMonitor: true,
-      enableNotifications: true,
+      enableNotifications: false,
       helperBinaryPath: '',
       islandScale: 0.8,
       sortMode: 'status-recent',
@@ -102,7 +102,7 @@ describe('settings defaults and parsing', () => {
       dockEdge: 'top',
       enableBotMonitor: false,
       enableRemoteMonitor: true,
-      enableNotifications: true,
+      enableNotifications: false,
       helperBinaryPath: '/opt/helper',
       islandScale: 0.8,
       sortMode: 'status-recent',
@@ -292,7 +292,7 @@ describe('applySettingsPatch and settingsEqual', () => {
   it('compares settings structurally', () => {
     expect(settingsEqual(base, { ...base })).toBe(true)
     expect(settingsEqual(base, { ...base, dockEdge: 'left' })).toBe(false)
-    expect(settingsEqual(base, { ...base, enableNotifications: false })).toBe(false)
+    expect(settingsEqual(base, { ...base, enableNotifications: true })).toBe(false)
     expect(settingsEqual(base, { ...base, helperBinaryPath: '/a' })).toBe(false)
     expect(settingsEqual(base, { ...base, islandScale: 1.0 })).toBe(false)
     expect(settingsEqual(base, { ...base, sortMode: 'recent' })).toBe(false)
@@ -419,6 +419,48 @@ describe('enableRemoteMonitor setting', () => {
     expect(language.enumLabels).toEqual(['English', '简体中文', '한국어', '日本語'])
     expect((language.enum as string[]).length).toBe((language.enumLabels as string[]).length)
     expect((manifest.capabilities ?? []).map((cap) => cap.kind)).toEqual([
+      'agent:read',
+      'workspace:read',
+      'workspace:write',
+      'history:read',
+      'notifications:show',
+      'settings:own',
+      'storage:own'
+    ])
+  })
+})
+
+describe('enableNotifications default and explicit opt-in preservation', () => {
+  it('defaults to false and preserves explicitly saved boolean values', () => {
+    expect(DEFAULT_SETTINGS.enableNotifications).toBe(false)
+    expect(parseSettings({}).enableNotifications).toBe(false)
+    expect(parseSettings(null).enableNotifications).toBe(false)
+    expect(parseSettings({ enableNotifications: true }).enableNotifications).toBe(true)
+    expect(parseSettings({ enableNotifications: false }).enableNotifications).toBe(false)
+    expect(parseSettings({ enableNotifications: 'true' }).enableNotifications).toBe(false)
+    expect(applySettingsPatch(DEFAULT_SETTINGS, { enableNotifications: true }).enableNotifications).toBe(true)
+    expect(
+      applySettingsPatch({ ...DEFAULT_SETTINGS, enableNotifications: true }, {}).enableNotifications
+    ).toBe(true)
+  })
+
+  it('declares enableNotifications off by default with rationale and unchanged capabilities', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')) as {
+      version: string
+      contributes: { settings: Array<Record<string, unknown>> }
+      capabilities: Array<{ kind: string }>
+    }
+    const setting = manifest.contributes.settings.find((entry) => entry.key === 'enableNotifications')!
+    expect(setting).toMatchObject({ key: 'enableNotifications', type: 'boolean', default: false })
+    expect(String(setting.description)).toContain('默认关闭')
+    expect(String(setting.description)).toContain('publisher.id')
+    expect(String(setting.description)).toContain('Orca')
+    expect(String(setting.description)).toContain('失败')
+    expect(String(setting.description)).toContain('完工')
+    expect(String(setting.description)).toContain('待确认')
+    expect(String(setting.description)).toContain('Bot')
+    expect(manifest.version).toBe('0.2.1')
+    expect(manifest.capabilities.map((capability) => capability.kind)).toEqual([
       'agent:read',
       'workspace:read',
       'workspace:write',

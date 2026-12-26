@@ -158,3 +158,39 @@ describe('offline i18n dictionary completeness', () => {
     expect(t('zh-CN', 'helper.degradedStrong')).toBe('降级模式说明：')
   })
 })
+
+describe('notification setting copy and fallback localization', () => {
+  it('documents default-off rationale and localized fallback labels in all four languages', () => {
+    const fallback: Record<string, string> = {
+      en: 'Terminal Agent',
+      'zh-CN': '终端 Agent',
+      ko: '터미널 Agent',
+      ja: 'ターミナル Agent'
+    }
+    const checks: Record<string, { on: string[]; off: string[] }> = {
+      en: {
+        on: ['fails', 'finishes', 'needs confirmation', 'Bot', 'publisher.id', 'off by default'],
+        off: ['Off by default', 'Orca', 'publisher.id', 'failure', 'completion', 'Bot']
+      },
+      'zh-CN': {
+        on: ['失败', '完工', '待确认', 'Bot', 'publisher.id', '默认为关闭'],
+        off: ['默认', 'Orca', 'publisher.id', '失败', '完工', '待确认', 'Bot']
+      },
+      ko: {
+        on: ['실패', '완료', '확인', 'Bot', 'publisher.id', '기본값은 꺼짐'],
+        off: ['기본적으로 꺼짐', 'Orca', 'publisher.id', '실패', '완료', 'Bot']
+      },
+      ja: {
+        on: ['失敗', '完了', '要確認', 'Bot', 'publisher.id', 'デフォルトはオフ'],
+        off: ['デフォルトはオフ', 'Orca', 'publisher.id', '失敗', '完了', 'Bot']
+      }
+    }
+    for (const lang of UI_LANGUAGES) {
+      expect(t(lang, 'notify.agentFallback'), lang).toBe(fallback[lang])
+      const hintOn = t(lang, 'settings.notificationsHintOn')
+      const hintOff = t(lang, 'settings.notificationsHintOff')
+      for (const needle of checks[lang].on) expect(hintOn, `${lang}:on:${needle}`).toContain(needle)
+      for (const needle of checks[lang].off) expect(hintOff, `${lang}:off:${needle}`).toContain(needle)
+    }
+  })
+})

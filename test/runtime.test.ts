@@ -328,7 +328,9 @@ describe('activation — snapshot and degraded mode', () => {
       enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
     })
   })
 
@@ -548,7 +550,7 @@ describe('agent events, unread marks and notifications', () => {
     })
     await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-new:t9'))
     const created = runtime.getState().items.find((item) => item.id === 'agent:w-new:t9')!
-    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working' })
+    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working', agent: 'codex' })
     expect(created.target).toEqual({ type: 'terminal', workspaceId: 'w-new', terminalId: 't9' })
 
     // Removing the first workspace drops its entries.
@@ -728,7 +730,9 @@ describe('panel requests', () => {
       enableRemoteMonitor: true,
       enableNotifications: false,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
     })
     expect(mock.settingsStore).toMatchObject({
       visibility: 'always',
@@ -1366,6 +1370,363 @@ describe('settings change listener', () => {
     await mock.triggerSettingsChange('helperBinaryPath')
     await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
     expect(spawn.records[1].command).toBe(other)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Unified sorting modes and capsule history window
+// ---------------------------------------------------------------------------
+
+describe('unified sorting modes and capsule history window', () => {
+  const HOUR = 3_600_000
+  const DAY = 86_400_000
+
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'sorting-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function readySpawn() {
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+  }
+
+  function snapshotsFrom(
+    child: FakeChildType
+  ): Array<{ counts: Record<string, number>; items: IslandItemView[] }> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type?: string
+            counts?: Record<string, number>
+            items?: IslandItemView[]
+          }
+      )
+      .filter((message) => message.type === 'snapshot')
+      .map((message) => ({ counts: message.counts ?? {}, items: message.items ?? [] }))
+  }
+
+  function workspace(id: string, lastActivityAt: number, unread = false): Record<string, unknown> {
+    return {
+      id,
+      kind: 'worktree',
+      name: id,
+      path: `/work/${id}`,
+      branch: 'main',
+      hostId: 'local',
+      status: {
+        state: unread ? 'active' : 'done',
+        unread,
+        terminalCount: 1,
+        lastActivityAt
+      }
+    }
+  }
+
+  function agent(
+    terminalId: string,
+    state: 'working' | 'blocked' | 'waiting' | 'done',
+    stateStartedAt: number
+  ): Record<string, unknown> {
+    return {
+      terminalId,
+      title: terminalId,
+      agent: 'claude',
+      state,
+      stateStartedAt,
+      sessionId: null,
+      task: null
+    }
+  }
+
+  function capsuleFixture(): SnapshotData {
+    return {
+      workspaces: [
+        workspace('w-active', clock.t - 10 * DAY),
+        workspace('w-unread', clock.t - 10 * DAY, true),
+        workspace('w-2h', clock.t - 2 * HOUR),
+        workspace('w-2d', clock.t - 2 * DAY),
+        workspace('w-10d', clock.t - 10 * DAY),
+        workspace('w-failed', clock.t - 2 * DAY)
+      ],
+      agents: {
+        'w-active': [agent('t-active', 'working', clock.t - 10 * DAY)],
+        'w-unread': [agent('t-unread', 'done', clock.t - 10 * DAY)],
+        'w-2h': [agent('t-2h', 'done', clock.t - 2 * HOUR)],
+        'w-2d': [agent('t-2d', 'done', clock.t - 2 * DAY)],
+        'w-10d': [agent('t-10d', 'done', clock.t - 10 * DAY)],
+        'w-failed': []
+      },
+      sessions: []
+    }
+  }
+
+  it('filters stale read terminal entries for the helper per capsuleHistoryWindow and keeps full console state', async () => {
+    const expected: Record<
+      '24h' | '7d' | 'all',
+      { ids: string[]; counts: Record<string, number> }
+    > = {
+      '24h': {
+        ids: ['agent:w-active:t-active', 'agent:w-unread:t-unread', 'agent:w-2h:t-2h'],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 2,
+          failed: 0,
+          unreadDone: 1,
+          needsYou: 0,
+          total: 3
+        }
+      },
+      '7d': {
+        ids: [
+          'agent:w-active:t-active',
+          'agent:w-unread:t-unread',
+          'agent:w-2h:t-2h',
+          'agent:w-2d:t-2d',
+          'agent:w-failed:t-failed'
+        ],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 3,
+          failed: 1,
+          unreadDone: 1,
+          needsYou: 0,
+          total: 5
+        }
+      },
+      all: {
+        ids: [
+          'agent:w-active:t-active',
+          'agent:w-unread:t-unread',
+          'agent:w-2h:t-2h',
+          'agent:w-2d:t-2d',
+          'agent:w-failed:t-failed',
+          'agent:w-10d:t-10d'
+        ],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 4,
+          failed: 1,
+          unreadDone: 1,
+          needsYou: 0,
+          total: 6
+        }
+      }
+    }
+    const fullCounts = {
+      working: 1,
+      blocked: 0,
+      waiting: 0,
+      done: 4,
+      failed: 1,
+      unreadDone: 1,
+      needsYou: 0,
+      total: 6
+    }
+
+    for (const window of ['24h', '7d', 'all'] as const) {
+      const custom = await createCustomHelper()
+      const mock = createMockOrca({
+        settings: { helperBinaryPath: custom, capsuleHistoryWindow: window },
+        storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+      })
+      addSnapshotHost(mock, capsuleFixture())
+      const spawn = readySpawn()
+      const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+      expect(runtime.getState().helper.running).toBe(true)
+
+      // A read failed entry two days old (created through a live event, then dismissed).
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w-failed',
+          paneKey: 'pane-failed',
+          terminalId: 't-failed',
+          title: 'failed 2d',
+          state: 'done',
+          outcome: 'failure',
+          receivedAt: clock.t - 2 * DAY
+        })
+      )
+      await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-failed:t-failed'))
+      const dismissed = (await mock.request('island.dismiss', {
+        id: 'agent:w-failed:t-failed'
+      })) as IslandActionResult
+      expect(dismissed.ok).toBe(true)
+      const failed = runtime.getState().items.find((item) => item.id === 'agent:w-failed:t-failed')!
+      expect(failed).toMatchObject({
+        state: 'failed',
+        unread: false,
+        updatedAt: clock.t - 2 * DAY
+      })
+
+      runtime.pushState('capsule-window-test')
+      const child: FakeChildType = spawn.records[0].child
+      const snapshots = snapshotsFrom(child)
+      expect(snapshots.length).toBeGreaterThan(0)
+      const last = snapshots[snapshots.length - 1]
+      expect(last.items.map((item) => item.id), window).toEqual(expected[window].ids)
+      expect(last.counts, window).toEqual(expected[window].counts)
+
+      // Active + unread entries are always kept even when weeks old.
+      expect(last.items.map((item) => item.id)).toContain('agent:w-active:t-active')
+      expect(last.items.map((item) => item.id)).toContain('agent:w-unread:t-unread')
+
+      // The console/state view always keeps every entry and the full counts.
+      const state = runtime.getState()
+      expect(state.items, window).toHaveLength(6)
+      expect(state.counts, window).toEqual(fullCounts)
+    }
+  })
+
+  it('orders merged items by sortMode in getState and forwards the same order to the helper', async () => {
+    const expected: Record<'status-recent' | 'unread-first' | 'recent', string[]> = {
+      'status-recent': [
+        'agent:w-wait:t-wait',
+        'agent:w-block:t-block',
+        'agent:w-work:t-work',
+        'agent:w-unread:t-unread',
+        'agent:w-read:t-read'
+      ],
+      'unread-first': [
+        'agent:w-wait:t-wait',
+        'agent:w-block:t-block',
+        'agent:w-unread:t-unread',
+        'agent:w-work:t-work',
+        'agent:w-read:t-read'
+      ],
+      recent: [
+        'agent:w-wait:t-wait',
+        'agent:w-block:t-block',
+        'agent:w-work:t-work',
+        'agent:w-unread:t-unread',
+        'agent:w-read:t-read'
+      ]
+    }
+    for (const mode of ['status-recent', 'unread-first', 'recent'] as const) {
+      const custom = await createCustomHelper()
+      const mock = createMockOrca({
+        settings: { helperBinaryPath: custom, sortMode: mode },
+        storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+      })
+      addSnapshotHost(mock, {
+        workspaces: [
+          workspace('w-work', clock.t),
+          workspace('w-unread', clock.t - 1000, true),
+          workspace('w-read', clock.t - 2000),
+          workspace('w-block', clock.t - 3000),
+          workspace('w-wait', clock.t - 500)
+        ],
+        agents: {
+          'w-work': [agent('t-work', 'working', clock.t)],
+          'w-unread': [agent('t-unread', 'done', clock.t - 1000)],
+          'w-read': [agent('t-read', 'done', clock.t - 2000)],
+          'w-block': [],
+          'w-wait': []
+        },
+        sessions: []
+      })
+      const spawn = readySpawn()
+      const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+      expect(runtime.getState().helper.running).toBe(true)
+
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w-block',
+          paneKey: 'pane-block',
+          terminalId: 't-block',
+          title: 'blocked task',
+          state: 'blocked',
+          receivedAt: clock.t - 3000
+        })
+      )
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w-wait',
+          paneKey: 'pane-wait',
+          terminalId: 't-wait',
+          title: 'waiting task',
+          state: 'waiting',
+          receivedAt: clock.t - 500
+        })
+      )
+
+      const state = runtime.getState()
+      expect(state.items.map((item) => item.id), mode).toEqual(expected[mode])
+
+      runtime.pushState('sort-mode-test')
+      const last = snapshotsFrom(spawn.records[0].child).at(-1)!
+      expect(last.items.map((item) => item.id), mode).toEqual(expected[mode])
+    }
+  })
+
+  it('persists sortMode and capsuleHistoryWindow through settings.update and rejects invalid values', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const runtime = await boot(mock, createFakeCli())
+
+    for (const bad of ['oldest-first', '', 1, null]) {
+      const result = (await mock.request('island.settings.update', {
+        sortMode: bad
+      })) as IslandActionResult
+      expect(result.ok, String(bad)).toBe(false)
+      expect(result.error).toContain('status-recent')
+    }
+    for (const bad of ['30d', '1h', '', 24, null]) {
+      const result = (await mock.request('island.settings.update', {
+        capsuleHistoryWindow: bad
+      })) as IslandActionResult
+      expect(result.ok, String(bad)).toBe(false)
+      expect(result.error).toContain('24h')
+    }
+    expect(runtime.getState().settings).toMatchObject({
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
+    })
+
+    const updated = (await mock.request('island.settings.update', {
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })) as IslandActionResult
+    expect(updated.ok).toBe(true)
+    expect(updated.state.settings).toMatchObject({
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })
+    expect(mock.settingsStore).toMatchObject({
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })
+    expect(runtime.getState().settings).toMatchObject({
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })
+    expect(mock.host.callsOf('settings.set')).toContainEqual({
+      key: 'sortMode',
+      value: 'unread-first'
+    })
+    expect(mock.host.callsOf('settings.set')).toContainEqual({
+      key: 'capsuleHistoryWindow',
+      value: '7d'
+    })
   })
 })
 
@@ -2514,6 +2875,39 @@ describe('bot item dedupe rules', () => {
     const kept = dedupeBotItems([own], [botChat({ avatarKey: 'brand:antigravity', avatarBg: '#f8fafc' })])
     expect(kept[0]).toMatchObject({ avatarKey: 'mascot:A1', avatarBg: '#112233' })
     expect(kept[0].avatarEmoji).toBeUndefined()
+  })
+
+  it('keeps a live Agent SVG brand ahead of an inherited Bot chat avatar', () => {
+    // Claude/Codex-style SVG brands render inline from the live Agent kind,
+    // so an inherited PNG/mascot/emoji avatar must never hide them.
+    const claudeAgent = agentPane({ id: 'agent:pane:claude-svg', agent: 'claude' })
+    const inherited = dedupeBotItems(
+      [claudeAgent],
+      [botChat({ avatarKey: 'brand:antigravity', avatarBg: '#f8fafc', avatarEmoji: '🦄' })]
+    )
+    expect(inherited).toHaveLength(1)
+    expect(inherited[0]).toMatchObject({ id: 'agent:pane:claude-svg', agent: 'claude' })
+    expect(inherited[0].avatarKey).toBeUndefined()
+    expect(inherited[0].avatarBg).toBeUndefined()
+    expect(inherited[0].avatarEmoji).toBeUndefined()
+
+    const codexAgent = agentPane({ id: 'agent:pane:codex-svg', agent: 'codex' })
+    const withPngBot = dedupeBotItems(
+      [codexAgent],
+      [botChat({ avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })]
+    )
+    expect(withPngBot[0]).toMatchObject({ id: 'agent:pane:codex-svg', agent: 'codex' })
+    expect(withPngBot[0].avatarKey).toBeUndefined()
+
+    // PNG brand marks arrive as avatarKey on the live row and still win too.
+    const pngAgent = agentPane({
+      id: 'agent:pane:hermes-png',
+      agent: 'hermes',
+      avatarKey: 'brand:hermes',
+      avatarBg: '#f8fafc'
+    })
+    const keptPng = dedupeBotItems([pngAgent], [botChat({ avatarKey: 'brand:antigravity' })])
+    expect(keptPng[0]).toMatchObject({ avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })
   })
 
   it('never folds ordinary Coding Agent multi-workspace rows without a bot_chat target', () => {

@@ -4,8 +4,10 @@ import {
   DEFAULT_SETTINGS,
   SETTING_KEYS,
   applySettingsPatch,
+  isCapsuleHistoryWindow,
   isDockEdge,
   isIslandScale,
+  isSortMode,
   isVisibilityMode,
   normalizeHelperPath,
   parseSettings,
@@ -22,7 +24,7 @@ import {
 } from '../src/types'
 
 describe('settings defaults and parsing', () => {
-  it('exposes the seven declared settings keys and expected defaults', () => {
+  it('exposes the nine declared settings keys and expected defaults', () => {
     expect([...SETTING_KEYS]).toEqual([
       'visibility',
       'dockEdge',
@@ -30,7 +32,9 @@ describe('settings defaults and parsing', () => {
       'enableRemoteMonitor',
       'enableNotifications',
       'helperBinaryPath',
-      'islandScale'
+      'islandScale',
+      'sortMode',
+      'capsuleHistoryWindow'
     ])
     expect(DEFAULT_SETTINGS).toEqual({
       visibility: 'when-minimized',
@@ -39,7 +43,9 @@ describe('settings defaults and parsing', () => {
       enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
     })
     expect(DEFAULT_ISLAND_SCALE).toBe(0.8)
     expect(MIN_ISLAND_SCALE).toBe(0.6)
@@ -49,10 +55,16 @@ describe('settings defaults and parsing', () => {
   it('validates enums', () => {
     for (const value of ['when-minimized', 'when-unfocused', 'always']) expect(isVisibilityMode(value)).toBe(true)
     for (const value of ['left', 'right', 'top', 'bottom']) expect(isDockEdge(value)).toBe(true)
+    for (const value of ['status-recent', 'unread-first', 'recent']) expect(isSortMode(value)).toBe(true)
+    for (const value of ['24h', '7d', 'all']) expect(isCapsuleHistoryWindow(value)).toBe(true)
     expect(isVisibilityMode('never')).toBe(false)
     expect(isVisibilityMode(1)).toBe(false)
     expect(isDockEdge('diagonal')).toBe(false)
     expect(isDockEdge(null)).toBe(false)
+    expect(isSortMode('oldest-first')).toBe(false)
+    expect(isSortMode(null)).toBe(false)
+    expect(isCapsuleHistoryWindow('30d')).toBe(false)
+    expect(isCapsuleHistoryWindow(24)).toBe(false)
   })
 
   it('normalizes helper paths (trim, strip control chars, cap length)', () => {
@@ -85,11 +97,19 @@ describe('settings defaults and parsing', () => {
       enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '/opt/helper',
-      islandScale: 0.8
+      islandScale: 0.8,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
     })
     expect(parseSettings({ visibility: 'bogus', dockEdge: 'diagonal', enableBotMonitor: 1 }).visibility).toBe(
       'when-minimized'
     )
+    expect(parseSettings({ sortMode: 'unread-first' }).sortMode).toBe('unread-first')
+    expect(parseSettings({ sortMode: 'recent' }).sortMode).toBe('recent')
+    expect(parseSettings({ sortMode: 'oldest-first' }).sortMode).toBe('status-recent')
+    expect(parseSettings({ capsuleHistoryWindow: '7d' }).capsuleHistoryWindow).toBe('7d')
+    expect(parseSettings({ capsuleHistoryWindow: 'all' }).capsuleHistoryWindow).toBe('all')
+    expect(parseSettings({ capsuleHistoryWindow: '30d' }).capsuleHistoryWindow).toBe('24h')
     expect(parseSettings({ islandScale: 1.14 }).islandScale).toBe(1.14)
     expect(parseSettings({ islandScale: 1.137 }).islandScale).toBe(1.14)
     for (const bad of [null, '0.8', Number.NaN, Number.POSITIVE_INFINITY, 0.59, 1.31, -1, 2]) {
@@ -117,6 +137,22 @@ describe('validateSettingsPatch', () => {
     expect(validateSettingsPatch({ islandScale: 0.6 })).toEqual({ ok: true, patch: { islandScale: 0.6 } })
     expect(validateSettingsPatch({ islandScale: 1.3 })).toEqual({ ok: true, patch: { islandScale: 1.3 } })
     expect(validateSettingsPatch({ islandScale: 1.137 })).toEqual({ ok: true, patch: { islandScale: 1.14 } })
+    expect(validateSettingsPatch({ sortMode: 'unread-first' })).toEqual({
+      ok: true,
+      patch: { sortMode: 'unread-first' }
+    })
+    expect(validateSettingsPatch({ sortMode: 'recent' })).toEqual({
+      ok: true,
+      patch: { sortMode: 'recent' }
+    })
+    expect(validateSettingsPatch({ capsuleHistoryWindow: '7d' })).toEqual({
+      ok: true,
+      patch: { capsuleHistoryWindow: '7d' }
+    })
+    expect(validateSettingsPatch({ capsuleHistoryWindow: 'all' })).toEqual({
+      ok: true,
+      patch: { capsuleHistoryWindow: 'all' }
+    })
     expect(
       validateSettingsPatch({ visibility: 'when-unfocused', dockEdge: 'top', enableBotMonitor: true })
     ).toEqual({
@@ -144,6 +180,18 @@ describe('validateSettingsPatch', () => {
     expect(validateSettingsPatch('always').ok).toBe(false)
     expect(validateSettingsPatch({ visibility: 'never' }).ok).toBe(false)
     expect(validateSettingsPatch({ dockEdge: 'diagonal' }).ok).toBe(false)
+    for (const badSort of ['oldest-first', 'recent-first', '', 1, null, undefined]) {
+      if (badSort === undefined) continue
+      const result = validateSettingsPatch({ sortMode: badSort })
+      expect(result.ok, String(badSort)).toBe(false)
+      if (!result.ok) expect(result.error).toContain('status-recent')
+    }
+    for (const badWindow of ['30d', '1h', '', 24, null, undefined]) {
+      if (badWindow === undefined) continue
+      const result = validateSettingsPatch({ capsuleHistoryWindow: badWindow })
+      expect(result.ok, String(badWindow)).toBe(false)
+      if (!result.ok) expect(result.error).toContain('24h')
+    }
     expect(validateSettingsPatch({ enableBotMonitor: 'true' }).ok).toBe(false)
     expect(validateSettingsPatch({ enableNotifications: 0 }).ok).toBe(false)
     expect(validateSettingsPatch({ helperBinaryPath: 123 }).ok).toBe(false)
@@ -209,7 +257,12 @@ describe('applySettingsPatch and settingsEqual', () => {
     expect(settingsEqual(base, { ...base, enableNotifications: false })).toBe(false)
     expect(settingsEqual(base, { ...base, helperBinaryPath: '/a' })).toBe(false)
     expect(settingsEqual(base, { ...base, islandScale: 1.0 })).toBe(false)
+    expect(settingsEqual(base, { ...base, sortMode: 'recent' })).toBe(false)
+    expect(settingsEqual(base, { ...base, capsuleHistoryWindow: 'all' })).toBe(false)
     expect(applySettingsPatch(base, { islandScale: 1.137 }).islandScale).toBe(1.14)
+    expect(applySettingsPatch(base, { sortMode: 'unread-first' }).sortMode).toBe('unread-first')
+    expect(applySettingsPatch(base, { capsuleHistoryWindow: '7d' }).capsuleHistoryWindow).toBe('7d')
+    expect(applySettingsPatch(base, { sortMode: 'bogus' as never }).sortMode).toBe('status-recent')
     expect(roundIslandScale(1.14)).toBe(1.14)
     expect(isIslandScale(1.14)).toBe(true)
     expect(applySettingsPatch(base, { islandScale: 1.14 }).islandScale).toBe(1.14)
@@ -235,6 +288,29 @@ describe('bottom dock edge and manifest schema', () => {
     expect(dock.enum).toEqual(['left', 'right', 'top', 'bottom'])
     expect(dock.enumLabels).toEqual(['左侧', '右侧', '顶部', '底部'])
     expect((dock.enum as string[]).length).toBe((dock.enumLabels as string[]).length)
+  })
+
+  it('declares sortMode and capsuleHistoryWindow in orca-plugin.json with aligned enum labels', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8')) as {
+      contributes: { settings: Array<Record<string, unknown>> }
+    }
+    const sortMode = manifest.contributes.settings.find((setting) => setting.key === 'sortMode')!
+    expect(sortMode).toBeDefined()
+    expect(sortMode.default).toBe('status-recent')
+    expect(sortMode.enum).toEqual(['status-recent', 'unread-first', 'recent'])
+    expect(sortMode.enumLabels).toEqual(['按状态与最近活跃', '未读优先', '仅按最近活跃'])
+    expect((sortMode.enum as string[]).length).toBe((sortMode.enumLabels as string[]).length)
+
+    const historyWindow = manifest.contributes.settings.find(
+      (setting) => setting.key === 'capsuleHistoryWindow'
+    )!
+    expect(historyWindow).toBeDefined()
+    expect(historyWindow.default).toBe('24h')
+    expect(historyWindow.enum).toEqual(['24h', '7d', 'all'])
+    expect(historyWindow.enumLabels).toEqual(['最近 24 小时', '最近 7 天', '全部历史'])
+    expect((historyWindow.enum as string[]).length).toBe(
+      (historyWindow.enumLabels as string[]).length
+    )
   })
 })
 

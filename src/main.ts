@@ -70,6 +70,7 @@ import {
   validateSettingsPatch
 } from './settings'
 import {
+  CAPSULE_HISTORY_WINDOW_MS,
   isAvatarBg,
   isAvatarEmoji,
   isAvatarKey,
@@ -224,7 +225,13 @@ function isPlaceholderBotChatTitle(title: string | undefined, botName: string | 
 function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): IslandItemView {
   const botName = agent.botName ?? botChat.botName
   const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title
-  const agentHasAvatar = Boolean(agent.avatarKey || agent.avatarEmoji)
+  // An SVG brand mark is rendered inline from the live Agent's own kind, so
+  // it counts as that row's own avatar and takes priority over an inherited
+  // Bot chat avatar (local or PNG brand mark). PNG brand marks arrive as
+  // `avatarKey` on the Agent row and are covered by `agent.avatarKey`.
+  const agentHasOwnAvatar = Boolean(
+    agent.avatarKey || agent.avatarEmoji || agentBrandIconFor(agent.agent)?.kind === 'svg'
+  )
   return {
     ...agent,
     title,
@@ -232,8 +239,8 @@ function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): Isl
     ...(agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {}),
     ...(agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {}),
     // The live Agent row keeps its own avatar fields; only an Agent without any
-    // avatar inherits the Bot chat's resolved avatar (local or PNG brand mark).
-    ...(agentHasAvatar
+    // avatar or SVG brand inherits the Bot chat's resolved avatar.
+    ...(agentHasOwnAvatar
       ? {}
       : {
           ...(botChat.avatarKey ? { avatarKey: botChat.avatarKey } : {}),
@@ -754,6 +761,7 @@ export class AgentIslandRuntime {
     if (this.disposed) return
     this.disposed = true
     this.botTracker.stop()
+    this.tracker.dispose()
     this.remoteTracker.stop()
     for (const disposable of this.disposables.splice(0)) {
       try {
@@ -1298,7 +1306,7 @@ export class AgentIslandRuntime {
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
     const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback)
     const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback)
-    const items = sortItems([...dedupeBotItems(agentItems, botItems), ...remoteItems])
+    const items = sortItems([...dedupeBotItems(agentItems, botItems), ...remoteItems], this.settings.sortMode)
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(
       items
@@ -1346,13 +1354,24 @@ export class AgentIslandRuntime {
     if (this.disposed) return
     try {
       const state = this.getState()
-      const items = state.items.slice(0, MAX_SNAPSHOT_ITEMS).map(toSnapshotItem)
+      const historyWindowMs =
+        CAPSULE_HISTORY_WINDOW_MS[this.settings.capsuleHistoryWindow] ??
+        CAPSULE_HISTORY_WINDOW_MS['24h']
+      const helperItems = state.items
+        .filter((item) => {
+          const active =
+            item.state === 'working' || item.state === 'blocked' || item.state === 'waiting'
+          if (active || item.unread) return true
+          if (!Number.isFinite(historyWindowMs)) return true
+          return state.generatedAt - item.updatedAt <= historyWindowMs
+        })
+        .slice(0, MAX_SNAPSHOT_ITEMS)
       const candidate: SnapshotMessage = {
         type: 'snapshot',
         seq: ++this.snapshotSeq,
         generatedAt: state.generatedAt,
-        counts: state.counts,
-        items
+        counts: countItems(helperItems),
+        items: helperItems.map(toSnapshotItem)
       }
       const snapshot = fitSnapshotMessage(candidate)
       this.helper.setConfig({

@@ -241,12 +241,12 @@ describe('BotTracker polling', () => {
     expect(cli.calls.listChats).toEqual([{ bot: 'reviewer', options: undefined }])
 
     const items = tracker.getEntries()
-    // Rank: blocked, then working (ties broken by id: bot:chat < bot:item), then waiting.
+    // Rank (status-recent): needs-you (blocked + waiting, id tie-break), then working (id tie-break).
     expect(items.map((i) => i.id)).toEqual([
       'bot:item:reviewer:1',
+      'bot:item:reviewer:3',
       'bot:chat:reviewer:chat-active',
-      'bot:item:reviewer:2',
-      'bot:item:reviewer:3'
+      'bot:item:reviewer:2'
     ])
 
     expect(items[0]).toMatchObject({
@@ -260,15 +260,18 @@ describe('BotTracker polling', () => {
       itemNumber: 1,
       target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-1' }
     })
-    // Missing item chat → falls back to the bot's home chat.
     expect(items[1]).toMatchObject({
+      state: 'waiting',
+      target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-3' }
+    })
+    expect(items[2]).toMatchObject({
       source: 'bot_chat',
       state: 'working',
       title: '活跃会话',
       target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-active' }
     })
-    expect(items[2]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
-    expect(items[3]).toMatchObject({ state: 'waiting', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-3' } })
+    // Missing item chat → falls back to the bot's home chat.
+    expect(items[3]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
 
     expect(tracker.getCounts()).toMatchObject({ blocked: 1, waiting: 1, working: 2, total: 4 })
     expect(tracker.getStatus()).toMatchObject({

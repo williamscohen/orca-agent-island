@@ -4,12 +4,14 @@ import {
   DEFAULT_ISLAND_SCALE,
   type AgentState,
   type BotMonitorView,
+  type CapsuleHistoryWindow,
   type DockEdge,
   type HelperPhase,
   type HelperPlatform,
   type IslandItemView,
   type RemoteMonitorView,
   type RemoteServerState,
+  type SortMode,
   type VisibilityMode
 } from '../types'
 
@@ -158,6 +160,18 @@ export const DOCK_LABELS: Record<DockEdge, string> = {
   right: '右侧',
   top: '顶部',
   bottom: '底部'
+}
+
+export const SORT_MODE_LABELS: Record<SortMode, string> = {
+  'status-recent': '按状态与最近活跃',
+  'unread-first': '未读优先',
+  recent: '仅按最近活跃'
+}
+
+export const CAPSULE_HISTORY_WINDOW_LABELS: Record<CapsuleHistoryWindow, string> = {
+  '24h': '最近 24 小时',
+  '7d': '最近 7 天',
+  all: '全部历史'
 }
 
 export function platformLabel(platform: HelperPlatform | null): string {

@@ -274,7 +274,7 @@ export class FakeChild extends EventTarget {
     this.stderr.dispatchEvent(new CustomEvent('data', { detail: Buffer.from(text, 'utf8') }))
   }
 
-  sendReady(platform = 'win32-x64', helperVersion = '0.2.0'): void {
+  sendReady(platform = 'win32-x64', helperVersion = '0.2.1'): void {
     this.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion, platform })}\n`)
   }
 

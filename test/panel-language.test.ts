@@ -39,7 +39,7 @@ function helper(): HelperStatusView {
     phase: 'running',
     platform: 'win32-x64',
     supported: true,
-    version: '0.2.0',
+    version: '0.2.1',
     binaryPath: null,
     source: 'cache',
     cached: true,
@@ -49,7 +49,7 @@ function helper(): HelperStatusView {
     running: true,
     pid: 42,
     readyAt: 1,
-    helperVersion: '0.2.0',
+    helperVersion: '0.2.1',
     lastError: null,
     summary: '运行中'
   }
@@ -104,7 +104,7 @@ function state(language: UiLanguage, items: IslandItemView[] = [item()]): Island
     degradedReason: null,
     protocolVersion: 1,
     platform: 'win32-x64',
-    helperVersion: '0.2.0',
+    helperVersion: '0.2.1',
     customPosition: null
   }
 }

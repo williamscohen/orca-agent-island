@@ -121,7 +121,14 @@ describe('resolveOrcaCommand', () => {
 
   it('uses orca on macOS/Linux and throws cli_not_found when missing', () => {
     expect(
-      resolveOrcaCommand({ platform: 'darwin', env: {}, which: (name) => (name === 'orca' ? '/usr/local/bin/orca' : null), exists: () => false })
+      resolveOrcaCommand({
+        platform: 'darwin',
+        env: {},
+        execPath: '/usr/bin/node',
+        resourcesPath: null,
+        which: (name) => (name === 'orca' ? '/usr/local/bin/orca' : null),
+        exists: () => false
+      })
     ).toEqual({ command: '/usr/local/bin/orca', kind: 'exe' })
 
     try {
@@ -131,6 +138,248 @@ describe('resolveOrcaCommand', () => {
       expect(error).toBeInstanceOf(OrcaCliError)
       expect((error as OrcaCliError).code).toBe('cli_not_found')
     }
+  })
+
+  it('prefers the macOS bundled CLI from resourcesPath over execPath and which()', () => {
+    const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
+    const resolved = resolveOrcaCommand({
+      platform: 'darwin',
+      env: {},
+      execPath: '/Applications/Orca.app/Contents/MacOS/Orca',
+      resourcesPath: '/Applications/Orca.app/Contents/Resources',
+      which: () => {
+        throw new Error('which should not be called')
+      },
+      exists: (path) => path === bundled
+    })
+    expect(resolved).toEqual({ command: bundled, kind: 'exe' })
+  })
+
+  it('falls through to the execPath bundle and then which() when resourcesPath misses', () => {
+    const bundled = '/Users/tester/Applications/Orca.app/Contents/Resources/bin/orca'
+    const probed: string[] = []
+    const resolved = resolveOrcaCommand({
+      platform: 'darwin',
+      env: {},
+      execPath: '/Users/tester/Applications/Orca.app/Contents/MacOS/Orca',
+      resourcesPath: '/Users/tester/Applications/Orca.app/Contents/Resources-missing',
+      which: () => {
+        throw new Error('which should not be called')
+      },
+      exists: (path) => {
+        probed.push(path)
+        return path === bundled
+      }
+    })
+    expect(resolved).toEqual({ command: bundled, kind: 'exe' })
+    expect(probed).toEqual([
+      '/Users/tester/Applications/Orca.app/Contents/Resources-missing/bin/orca',
+      bundled
+    ])
+
+    const fromWhich = resolveOrcaCommand({
+      platform: 'darwin',
+      env: {},
+      execPath: '/Applications/Something.app/Contents/MacOS/Something',
+      resourcesPath: null,
+      which: (name) => (name === 'orca' ? '/opt/homebrew/bin/orca' : null),
+      exists: () => false
+    })
+    expect(fromWhich).toEqual({ command: '/opt/homebrew/bin/orca', kind: 'exe' })
+  })
+
+  it('derives the bundled CLI from macOS main app and Helper (Plugin).app execPath values', () => {
+    const bundled = '/Applications/Orca.app/Contents/Resources/bin/orca'
+    const execPaths = [
+      '/Applications/Orca.app/Contents/MacOS/Orca',
+      '/Applications/Orca.app/Contents/Frameworks/Orca Helper (Plugin).app/Contents/MacOS/Orca Helper (Plugin)'
+    ]
+    for (const execPath of execPaths) {
+      expect(
+        resolveOrcaCommand({
+          platform: 'darwin',
+          env: {},
+          execPath,
+          resourcesPath: null,
+          exists: (path) => path === bundled,
+          which: () => null
+        })
+      ).toEqual({ command: bundled, kind: 'exe' })
+    }
+  })
+
+  it('falls back to the five standard macOS paths in order when GUI PATH lacks orca', () => {
+    const home = '/Users/tester'
+    const ordered = [
+      '/Applications/Orca.app/Contents/Resources/bin/orca',
+      `${home}/Applications/Orca.app/Contents/Resources/bin/orca`,
+      '/opt/homebrew/bin/orca',
+      '/usr/local/bin/orca',
+      `${home}/.local/bin/orca`
+    ]
+    const probed: string[] = []
+    expect(() =>
+      resolveOrcaCommand({
+        platform: 'darwin',
+        env: { HOME: home },
+        execPath: '/usr/bin/node',
+        resourcesPath: null,
+        which: () => null,
+        exists: (path) => {
+          probed.push(path)
+          return false
+        }
+      })
+    ).toThrow(OrcaCliError)
+    expect(probed).toEqual(ordered)
+
+    for (const candidate of ordered) {
+      expect(
+        resolveOrcaCommand({
+          platform: 'darwin',
+          env: { HOME: home },
+          execPath: '/usr/bin/node',
+          resourcesPath: null,
+          which: () => null,
+          exists: (path) => path === candidate
+        })
+      ).toEqual({ command: candidate, kind: 'exe' })
+    }
+  })
+
+  it('ignores relative, blank or missing HOME for macOS user fallbacks', () => {
+    for (const env of [{}, { HOME: '' }, { HOME: '   ' }, { HOME: 'relative/home' }]) {
+      const probed: string[] = []
+      expect(() =>
+        resolveOrcaCommand({
+          platform: 'darwin',
+          env,
+          execPath: '/usr/bin/node',
+          resourcesPath: null,
+          which: () => null,
+          exists: (path) => {
+            probed.push(path)
+            return false
+          }
+        })
+      ).toThrow(OrcaCliError)
+      expect(probed).toEqual([
+        '/Applications/Orca.app/Contents/Resources/bin/orca',
+        '/opt/homebrew/bin/orca',
+        '/usr/local/bin/orca'
+      ])
+    }
+  })
+
+  it('keeps ORCA_CLI_COMMAND above macOS resourcesPath and fallback paths', () => {
+    const resolved = resolveOrcaCommand({
+      platform: 'darwin',
+      env: { ORCA_CLI_COMMAND: ' /opt/orca/bin/orca ' },
+      execPath: '/Applications/Orca.app/Contents/MacOS/Orca',
+      resourcesPath: '/Applications/Orca.app/Contents/Resources',
+      which: () => {
+        throw new Error('which should not be called')
+      },
+      exists: () => true
+    })
+    expect(resolved).toEqual({ command: '/opt/orca/bin/orca', kind: 'exe' })
+  })
+
+  it('prefers resourcesPath over a different execPath-derived bundle when both exist', () => {
+    const fromResources = '/opt/My Orca Resources/Orca.app/Contents/Resources/bin/orca'
+    const fromExecPath = '/Users/tester/Applications/Orca.app/Contents/Resources/bin/orca'
+    const probed: string[] = []
+    const resolved = resolveOrcaCommand({
+      platform: 'darwin',
+      env: {},
+      execPath: '/Users/tester/Applications/Orca.app/Contents/MacOS/Orca',
+      resourcesPath: ' /opt/My Orca Resources/Orca.app/Contents/Resources ',
+      which: () => {
+        throw new Error('which should not be called')
+      },
+      exists: (path) => {
+        probed.push(path)
+        return path === fromResources || path === fromExecPath
+      }
+    })
+    expect(resolved).toEqual({ command: fromResources, kind: 'exe' })
+    expect(probed).toEqual([fromResources])
+  })
+
+  it('prefers which() over macOS fallback paths when both exist', () => {
+    const probed: string[] = []
+    const resolved = resolveOrcaCommand({
+      platform: 'darwin',
+      env: { HOME: '/Users/tester' },
+      execPath: '/usr/bin/node',
+      resourcesPath: null,
+      which: (name) => (name === 'orca' ? '/custom/bin/orca' : null),
+      exists: (path) => {
+        probed.push(path)
+        return true
+      }
+    })
+    expect(resolved).toEqual({ command: '/custom/bin/orca', kind: 'exe' })
+    expect(probed).toEqual([])
+  })
+
+  it('forwards resourcesPath through OrcaCli/createOrcaCli and ignores relative or blank values', () => {
+    const bundled = '/opt/orca-resources/Orca.app/Contents/Resources/bin/orca'
+    const cli = new OrcaCli({
+      platform: 'darwin',
+      env: {},
+      execPath: '/usr/bin/node',
+      resourcesPath: ' /opt/orca-resources/Orca.app/Contents/Resources ',
+      which: () => null,
+      exists: (path) => path === bundled
+    })
+    expect(cli.command).toEqual({ command: bundled, kind: 'exe' })
+
+    const created = createOrcaCli({
+      platform: 'darwin',
+      env: {},
+      execPath: '/usr/bin/node',
+      resourcesPath: '/opt/orca-resources/Orca.app/Contents/Resources',
+      which: () => null,
+      exists: (path) => path === bundled
+    })
+    expect(created.command).toEqual({ command: bundled, kind: 'exe' })
+
+    const spacedResources = '/opt/My Orca Resources/Orca.app/Contents/Resources'
+    const spaced = createOrcaCli({
+      platform: 'darwin',
+      env: {},
+      execPath: '/usr/bin/node',
+      resourcesPath: ` ${spacedResources} `,
+      which: () => null,
+      exists: (path) => path === `${spacedResources}/bin/orca`
+    })
+    expect(spaced.command).toEqual({ command: `${spacedResources}/bin/orca`, kind: 'exe' })
+
+    // Relative or blank resourcesPath values are ignored even if a bogus
+    // candidate exists; resolution never selects them.
+    expect(
+      () =>
+        new OrcaCli({
+          platform: 'darwin',
+          env: {},
+          execPath: '/usr/bin/node',
+          resourcesPath: 'relative/resources',
+          which: () => null,
+          exists: (path) => path === 'relative/resources/bin/orca'
+        })
+    ).toThrow(OrcaCliError)
+    expect(
+      () =>
+        createOrcaCli({
+          platform: 'darwin',
+          env: {},
+          execPath: '/usr/bin/node',
+          resourcesPath: '   ',
+          which: () => null,
+          exists: (path) => path === '   /bin/orca'
+        })
+    ).toThrow(OrcaCliError)
   })
 })
 

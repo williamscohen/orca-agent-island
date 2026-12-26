@@ -21,13 +21,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSColor, NSEvent, NSFloatingWindowLevel, NSPanel, NSRunningApplication, NSScreen, NSView,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
-    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidHideApplicationNotification,
-    NSWorkspaceDidUnhideApplicationNotification,
+    NSApplication, NSApplicationActivationPolicy,
+    NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions,
+    NSBackingStoreType, NSColor, NSEvent, NSFloatingWindowLevel, NSPanel, NSRunningApplication,
+    NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+    NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidActivateApplicationNotification,
+    NSWorkspaceDidHideApplicationNotification, NSWorkspaceDidUnhideApplicationNotification,
 };
-use objc2_foundation::{NSNotification, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSPoint, NSRect, NSSize};
 use raw_window_handle::{
     AppKitWindowHandle, HandleError, HasWindowHandle, RawWindowHandle, WindowHandle,
 };
@@ -36,9 +37,13 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use wry::{WebView, WebViewBuilder};
 
-use crate::drag::{drag_origin, drag_should_finish, DragTickScheduler};
+use crate::drag::{
+    drag_end_should_finish, drag_origin, drag_should_finish_with_button_latch, DragTickScheduler,
+};
 use crate::engine::Engine;
+use crate::ipc::{parse_ipc, IpcCommand};
 use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
+use crate::native_hover::{point_inside_bounds, NativeHoverTracker, RectBounds};
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
 use crate::platform::{platform_name, UserEvent};
 use crate::protocol::{decode_worker_line, read_bounded_lines, HelperMessage, MAX_LINE_BYTES};
@@ -133,6 +138,14 @@ fn work_area_for_point(screens: &[ScreenInfo], primary_height: f64, x: f64, y: f
         .unwrap_or_else(|| WorkArea::new(0.0, 0.0, 1024.0, 768.0))
 }
 
+/// Whether our panel is the frontmost window at `mouse` (AppKit screen
+/// coordinates). Used to avoid hover-expanding "through" Spotlight, Control
+/// Center or other floating overlays that cover the collapsed capsule.
+fn panel_is_topmost_at(mouse: NSPoint, panel: &NSPanel, mtm: MainThreadMarker) -> bool {
+    let topmost = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(mouse, 0, mtm);
+    topmost == panel.windowNumber()
+}
+
 fn app_snapshot(app: &NSRunningApplication) -> MacRunningApp {
     MacRunningApp {
         pid: app.processIdentifier(),
@@ -212,6 +225,7 @@ struct MacDragState {
     start_origin: (f64, f64),
     current_origin: (f64, f64),
     started_at: Instant,
+    saw_button_down: bool,
 }
 
 struct MacApp {
@@ -224,6 +238,8 @@ struct MacApp {
     last_rect: Option<PixelRect>,
     drag: Option<MacDragState>,
     drag_scheduler: DragTickScheduler,
+    native_hover: NativeHoverTracker,
+    webview_pointer_pressed: bool,
     _content: Retained<NSView>,
     _blocks: Vec<RcBlock<dyn Fn(NonNull<NSNotification>)>>,
     _tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -319,6 +335,8 @@ impl MacApp {
                 }
             }
         } else {
+            self.native_hover.reset();
+            self.webview_pointer_pressed = false;
             if self.shown {
                 self.panel.orderOut(None);
                 self.shown = false;
@@ -327,7 +345,61 @@ impl MacApp {
         }
     }
 
+    fn cursor_inside_panel(&self) -> bool {
+        let mouse = NSEvent::mouseLocation();
+        let frame = self.panel.frame();
+        point_inside_bounds(
+            mouse.x,
+            mouse.y,
+            RectBounds {
+                x: frame.origin.x,
+                y: frame.origin.y,
+                width: frame.size.width,
+                height: frame.size.height,
+            },
+        )
+    }
+
+    /// Samples the global cursor on the 50ms hover timer and expands/collapses
+    /// the island through the pure state machine. Dragging and hidden panels
+    /// always clear the tracker first.
+    fn handle_hover_poll(&mut self, now: f64) {
+        if !self.shown || self.drag.is_some() {
+            self.native_hover.reset();
+            return;
+        }
+        let mouse = NSEvent::mouseLocation();
+        let frame = self.panel.frame();
+        let inside_frame = point_inside_bounds(
+            mouse.x,
+            mouse.y,
+            RectBounds {
+                x: frame.origin.x,
+                y: frame.origin.y,
+                width: frame.size.width,
+                height: frame.size.height,
+            },
+        );
+        let expanded = self.engine.state.expanded;
+        let topmost_hit = if !expanded && inside_frame {
+            panel_is_topmost_at(mouse, &self.panel, self.mtm)
+        } else {
+            true
+        };
+        let pointer_pressed = self.webview_pointer_pressed || NSEvent::pressedMouseButtons() != 0;
+        if let Some(next) =
+            self.native_hover
+                .poll(now, expanded, inside_frame, topmost_hit, pointer_pressed)
+        {
+            if self.engine.state.set_expanded(next) {
+                self.last_rect = None;
+                self.sync_window(now);
+            }
+        }
+    }
+
     fn rebuild_webview(&mut self, now: f64, host: &PanelHost) {
+        self.webview_pointer_pressed = false;
         self.webview = None;
         match build_webview(host, self.proxy.clone()) {
             Ok(webview) => {
@@ -348,6 +420,7 @@ impl MacApp {
     /// webview heartbeats and rebuild ticks keep flowing during a long drag
     /// (matching the Windows backend).
     fn start_drag(&mut self) {
+        self.native_hover.reset();
         if self.drag.is_some() {
             return;
         }
@@ -360,17 +433,23 @@ impl MacApp {
             start_origin,
             current_origin: start_origin,
             started_at,
+            saw_button_down: NSEvent::pressedMouseButtons() & 1 != 0,
         });
         self.drag_scheduler.start(started_at);
     }
 
     fn drag_tick(&mut self, now: f64) {
+        let pressed = NSEvent::pressedMouseButtons() & 1 != 0;
+        if pressed {
+            if let Some(state) = self.drag.as_mut() {
+                state.saw_button_down = true;
+            }
+        }
         let Some(drag) = self.drag else {
             return;
         };
-        let pressed = NSEvent::pressedMouseButtons() & 1 != 0;
         let elapsed_ms = drag.started_at.elapsed().as_secs_f64() * 1000.0;
-        if drag_should_finish(elapsed_ms, pressed) {
+        if drag_should_finish_with_button_latch(elapsed_ms, pressed, drag.saw_button_down) {
             self.finish_drag(now);
             return;
         }
@@ -455,6 +534,16 @@ impl MacApp {
             y: Some(position.y),
         });
         self.sync_window(now);
+        self.webview_pointer_pressed = false;
+        if self.shown {
+            // The pointer is usually still over the collapsed capsule right
+            // after releasing a drag; keep hover expansion suppressed until
+            // it leaves and re-enters the frame.
+            self.native_hover
+                .note_drag_finished(self.cursor_inside_panel());
+        } else {
+            self.native_hover.reset();
+        }
     }
 
     fn handle_event(&mut self, event: UserEvent, now: f64, host: &PanelHost) {
@@ -469,9 +558,45 @@ impl MacApp {
             }
             UserEvent::StdinEof => exit_now(),
             UserEvent::Ipc(raw) => {
+                match parse_ipc(&raw) {
+                    IpcCommand::Hover {
+                        hovered: false,
+                        manual: true,
+                    } => {
+                        if self.shown {
+                            let inside = self.cursor_inside_panel();
+                            self.native_hover.note_manual_collapse(inside);
+                        } else {
+                            self.native_hover.reset();
+                        }
+                    }
+                    IpcCommand::Hover {
+                        hovered: false,
+                        manual: false,
+                    } => {
+                        if self.shown {
+                            // A plain DOM mouseleave must not leave a stale
+                            // suppression behind for a later hover.
+                            self.native_hover.note_manual_collapse(false);
+                        } else {
+                            self.native_hover.reset();
+                        }
+                    }
+                    IpcCommand::Hover { hovered: true, .. } => {
+                        if self.shown {
+                            self.native_hover.note_external_expand();
+                        } else {
+                            self.native_hover.reset();
+                        }
+                    }
+                    _ => {}
+                }
                 let was_expanded = self.engine.state.expanded;
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
+                if let Some(pressed) = fx.pointer_press {
+                    self.webview_pointer_pressed = pressed;
+                }
                 if fx.drag_start {
                     if was_expanded {
                         // `handle_ipc` already collapsed `expanded`; apply the
@@ -482,6 +607,18 @@ impl MacApp {
                         self.sync_window(now);
                     }
                     self.start_drag();
+                }
+                if fx.drag_end && self.drag.is_some() {
+                    let pressed = NSEvent::pressedMouseButtons() & 1 != 0;
+                    if pressed {
+                        // Ignore a spurious drag_end (e.g. pointercancel) while
+                        // the physical button is still held.
+                        if let Some(state) = self.drag.as_mut() {
+                            state.saw_button_down = true;
+                        }
+                    } else if drag_end_should_finish(pressed) {
+                        self.finish_drag(now);
+                    }
                 }
                 self.sync_window(now);
             }
@@ -497,6 +634,13 @@ impl MacApp {
                 if fx.rebuild {
                     self.rebuild_webview(now, host);
                 }
+                self.sync_window(now);
+            }
+            UserEvent::HoverPoll => {
+                self.handle_hover_poll(now);
+            }
+            UserEvent::ScreenChanged => {
+                self.last_rect = None;
                 self.sync_window(now);
             }
             UserEvent::WebViewFailed(message) => {
@@ -571,6 +715,18 @@ pub fn run() -> ! {
             }
         });
     }
+    {
+        // Lightweight native hover sampling: DOM mouseenter/pointerenter do
+        // not fire reliably for an inactive floating panel, so the main
+        // thread checks the global cursor every 50ms instead.
+        let hover_proxy = proxy.clone();
+        thread::spawn(move || loop {
+            thread::sleep(Duration::from_millis(50));
+            if hover_proxy.send_event(UserEvent::HoverPoll).is_err() {
+                break;
+            }
+        });
+    }
 
     // Create the non-activating floating panel.
     let initial_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 76.0));
@@ -627,6 +783,7 @@ pub fn run() -> ! {
             NSWorkspaceDidActivateApplicationNotification,
             NSWorkspaceDidHideApplicationNotification,
             NSWorkspaceDidUnhideApplicationNotification,
+            NSWorkspaceActiveSpaceDidChangeNotification,
         ]
     };
     for name in notification_names {
@@ -637,6 +794,26 @@ pub fn run() -> ! {
             });
         let token = unsafe {
             center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+        };
+        blocks.push(block);
+        tokens.push(token);
+    }
+    {
+        // Display attach/detach, resolution and arrangement changes invalidate
+        // the cached panel frame; relayout against the new screen parameters.
+        let screen_center = NSNotificationCenter::defaultCenter();
+        let screen_proxy = proxy.clone();
+        let block: RcBlock<dyn Fn(NonNull<NSNotification>)> =
+            RcBlock::new(move |_note: NonNull<NSNotification>| {
+                let _ = screen_proxy.send_event(UserEvent::ScreenChanged);
+            });
+        let token = unsafe {
+            screen_center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+                None,
+                &block,
+            )
         };
         blocks.push(block);
         tokens.push(token);
@@ -678,6 +855,8 @@ pub fn run() -> ! {
         last_rect: None,
         drag: None,
         drag_scheduler: DragTickScheduler::new(),
+        native_hover: NativeHoverTracker::new(),
+        webview_pointer_pressed: false,
         _content: content,
         _blocks: blocks,
         _tokens: tokens,

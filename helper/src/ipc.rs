@@ -14,8 +14,10 @@ const MAX_IPC_MESSAGE_BYTES: usize = 8 * 1024;
 pub enum IpcCommand {
     Ready,
     Heartbeat,
-    Hover(bool),
+    Hover { hovered: bool, manual: bool },
+    PointerPress(bool),
     DragStart,
+    DragEnd,
     Jump(String),
     Dismiss(String),
     DismissAll,
@@ -48,10 +50,18 @@ pub fn parse_ipc(raw: &str) -> IpcCommand {
         "ready" => IpcCommand::Ready,
         "heartbeat" => IpcCommand::Heartbeat,
         "hover" => match map.get("hovered").and_then(Value::as_bool) {
-            Some(hovered) => IpcCommand::Hover(hovered),
+            Some(hovered) => IpcCommand::Hover {
+                hovered,
+                manual: map.get("manual").and_then(Value::as_bool).unwrap_or(false),
+            },
+            None => IpcCommand::Ignore,
+        },
+        "pointer_press" => match map.get("pressed").and_then(Value::as_bool) {
+            Some(pressed) => IpcCommand::PointerPress(pressed),
             None => IpcCommand::Ignore,
         },
         "drag_start" => IpcCommand::DragStart,
+        "drag_end" => IpcCommand::DragEnd,
         "jump" => match valid_id(map.get("id")) {
             Some(id) => IpcCommand::Jump(id),
             None => IpcCommand::Ignore,
@@ -78,13 +88,49 @@ mod tests {
         );
         assert_eq!(
             parse_ipc(r#"{"type":"hover","hovered":true}"#),
-            IpcCommand::Hover(true)
+            IpcCommand::Hover {
+                hovered: true,
+                manual: false
+            }
         );
         assert_eq!(
             parse_ipc(r#"{"type":"hover","hovered":false}"#),
-            IpcCommand::Hover(false)
+            IpcCommand::Hover {
+                hovered: false,
+                manual: false
+            }
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"hover","hovered":false,"manual":true}"#),
+            IpcCommand::Hover {
+                hovered: false,
+                manual: true
+            }
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"hover","hovered":true,"manual":true}"#),
+            IpcCommand::Hover {
+                hovered: true,
+                manual: true
+            }
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"hover","hovered":false,"manual":"yes"}"#),
+            IpcCommand::Hover {
+                hovered: false,
+                manual: false
+            }
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"pointer_press","pressed":true}"#),
+            IpcCommand::PointerPress(true)
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"pointer_press","pressed":false}"#),
+            IpcCommand::PointerPress(false)
         );
         assert_eq!(parse_ipc(r#"{"type":"drag_start"}"#), IpcCommand::DragStart);
+        assert_eq!(parse_ipc(r#"{"type":"drag_end"}"#), IpcCommand::DragEnd);
         assert_eq!(
             parse_ipc(r#"{"type":"jump","id":"item-1"}"#),
             IpcCommand::Jump("item-1".into())
@@ -108,6 +154,15 @@ mod tests {
         assert_eq!(parse_ipc(r#"{"type":"hover"}"#), IpcCommand::Ignore);
         assert_eq!(
             parse_ipc(r#"{"type":"hover","hovered":"yes"}"#),
+            IpcCommand::Ignore
+        );
+        assert_eq!(parse_ipc(r#"{"type":"pointer_press"}"#), IpcCommand::Ignore);
+        assert_eq!(
+            parse_ipc(r#"{"type":"pointer_press","pressed":"yes"}"#),
+            IpcCommand::Ignore
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"pointer_press","pressed":1}"#),
             IpcCommand::Ignore
         );
         assert_eq!(parse_ipc(r#"{"type":"jump"}"#), IpcCommand::Ignore);

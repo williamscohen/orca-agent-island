@@ -717,7 +717,10 @@ mod tests {
         // Issue 2: overflow is a real button with click toggle, dynamic label
         // and capsule wheel scrolling, clamped at both ends.
         assert!(APP_JS.contains("el('button', 'overflow'"));
-        assert!(APP_JS.contains("send({ type: 'hover', hovered: !state.expanded })"));
+        assert!(APP_JS.contains("send({ type: 'hover', hovered: !state.expanded, manual: true })"));
+        assert!(APP_JS.contains("send({ type: 'pointer_press', pressed: true })"));
+        assert!(APP_JS.contains("send({ type: 'pointer_press', pressed: false })"));
+        assert!(APP_JS.contains("send({ type: 'drag_end' })"));
         assert!(APP_JS.contains("scrollCapsule(event.deltaY, event.deltaX)"));
         assert!(APP_JS.contains("capsuleScrollOffset"));
         assert!(APP_JS.contains("capsuleMaxOffset"));

@@ -4017,7 +4017,7 @@ function describeError(error, language = "zh-CN") {
 // src/cli.ts
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { win32 as winPath } from "node:path";
+import { posix as posixPath, win32 as winPath } from "node:path";
 var MAX_BOT_AVATAR_LENGTH = 256;
 var MAX_BOT_AVATAR_COLOR_LENGTH = 16;
 var MAX_BOT_NAME_LENGTH = 256;
@@ -4093,6 +4093,19 @@ function bundledCliBesideApp(execPath, exists) {
   const candidate = winPath.join(winPath.dirname(execPath), "resources", "bin", "orca.exe");
   return exists(candidate) ? candidate : null;
 }
+function bundledCliBesideMacApp(resourcesPath, execPath, exists) {
+  if (typeof resourcesPath === "string") {
+    const trimmedResourcesPath = resourcesPath.trim();
+    if (trimmedResourcesPath.length > 0 && posixPath.isAbsolute(trimmedResourcesPath)) {
+      const candidate2 = posixPath.join(trimmedResourcesPath, "bin", "orca");
+      if (exists(candidate2)) return candidate2;
+    }
+  }
+  const match = execPath.match(/^(.+?\.app)\/Contents(?:\/|$)/);
+  if (!match) return null;
+  const candidate = posixPath.join(match[1], "Contents", "Resources", "bin", "orca");
+  return exists(candidate) ? candidate : null;
+}
 function cliFromWindowsCandidate(candidate, exists) {
   if (winPath.basename(candidate).toLowerCase() !== "orca.exe") return candidate;
   if (normalizePath(candidate).endsWith("/resources/bin/orca.exe")) return candidate;
@@ -4126,10 +4139,15 @@ function resolveOrcaCommand(options = {}) {
   const which = options.which ?? defaultWhich;
   const exists = options.exists ?? existsSync;
   const execPath = options.execPath ?? process.execPath;
+  const runtimeResourcesPath = process.resourcesPath;
+  const resourcesPath = options.resourcesPath !== void 0 ? options.resourcesPath : runtimeResourcesPath;
   const fromEnv = (env.ORCA_CLI_COMMAND ?? "").trim();
   if (fromEnv) return describeCommand(fromEnv, platform);
   if (platform === "win32") {
     const bundled = bundledCliBesideApp(execPath, exists);
+    if (bundled) return { command: bundled, kind: "exe" };
+  } else if (platform === "darwin") {
+    const bundled = bundledCliBesideMacApp(resourcesPath, execPath, exists);
     if (bundled) return { command: bundled, kind: "exe" };
   }
   const names = platform === "win32" ? ["orca.exe", "orca.cmd", "orca"] : platform === "linux" ? ["orca-ide", "orca"] : ["orca"];
@@ -4144,6 +4162,19 @@ function resolveOrcaCommand(options = {}) {
     const localAppData = env.LOCALAPPDATA ?? "";
     const fallback = localAppData ? winPath.join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
     if (fallback && exists(fallback)) return { command: fallback, kind: "exe" };
+  } else if (platform === "darwin") {
+    const home = (env.HOME ?? "").trim();
+    const homeIsAbsolute = home.length > 0 && posixPath.isAbsolute(home);
+    const fallbacks = [
+      "/Applications/Orca.app/Contents/Resources/bin/orca",
+      ...homeIsAbsolute ? [posixPath.join(home, "Applications", "Orca.app", "Contents", "Resources", "bin", "orca")] : [],
+      "/opt/homebrew/bin/orca",
+      "/usr/local/bin/orca",
+      ...homeIsAbsolute ? [posixPath.join(home, ".local", "bin", "orca")] : []
+    ];
+    for (const fallback of fallbacks) {
+      if (exists(fallback)) return { command: fallback, kind: "exe" };
+    }
   }
   throw localizedError("cli_not_found", "cli.error.notFound");
 }
@@ -4484,7 +4515,8 @@ var OrcaCli = class {
       platform: this.platform,
       which: options.which,
       exists: options.exists,
-      execPath: options.execPath
+      execPath: options.execPath,
+      resourcesPath: options.resourcesPath
     });
     this.env = options.env ?? process.env;
     this.timeoutMs = options.timeoutMs ?? 15e3;

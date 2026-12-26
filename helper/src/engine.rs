@@ -35,6 +35,8 @@ pub struct Effects {
     pub layout: bool,
     pub exit: bool,
     pub drag_start: bool,
+    pub drag_end: bool,
+    pub pointer_press: Option<bool>,
     pub page_ready: bool,
     pub rebuild: bool,
 }
@@ -46,6 +48,10 @@ impl Effects {
         self.layout |= other.layout;
         self.exit |= other.exit;
         self.drag_start |= other.drag_start;
+        self.drag_end |= other.drag_end;
+        if other.pointer_press.is_some() {
+            self.pointer_press = other.pointer_press;
+        }
         self.page_ready |= other.page_ready;
         self.rebuild |= other.rebuild;
     }
@@ -272,11 +278,14 @@ impl Engine {
             IpcCommand::Heartbeat => {
                 self.last_heartbeat_ms = Some(now_ms);
             }
-            IpcCommand::Hover(hovered) => {
+            IpcCommand::Hover { hovered, .. } => {
                 if self.state.set_expanded(hovered) {
                     fx.ui = true;
                     fx.layout = true;
                 }
+            }
+            IpcCommand::PointerPress(pressed) => {
+                fx.pointer_press = Some(pressed);
             }
             IpcCommand::DragStart => {
                 if self.state.expanded {
@@ -285,6 +294,9 @@ impl Engine {
                     fx.layout = true;
                 }
                 fx.drag_start = true;
+            }
+            IpcCommand::DragEnd => {
+                fx.drag_end = true;
             }
             IpcCommand::Jump(id) => {
                 if let Some(item) = self.state.find_item(&id) {
@@ -556,6 +568,68 @@ mod tests {
         assert!(engine.state.expanded);
         let fx = engine.handle_ipc(r#"{"type":"drag_start"}"#, 0.0);
         assert!(fx.drag_start && fx.ui && fx.layout);
+        assert!(!engine.state.expanded);
+    }
+
+    #[test]
+    fn drag_end_sets_effect_without_touching_ui_state() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        let fx = engine.handle_ipc(r#"{"type":"drag_end"}"#, 10.0);
+        assert_eq!(
+            fx,
+            Effects {
+                drag_end: true,
+                ..Effects::default()
+            }
+        );
+        assert!(!engine.state.expanded);
+
+        let mut merged = Effects::default();
+        merged.merge(fx);
+        assert!(merged.drag_end);
+    }
+
+    #[test]
+    fn pointer_press_sets_effect_and_merges_latest_value() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        let fx = engine.handle_ipc(r#"{"type":"pointer_press","pressed":true}"#, 10.0);
+        assert_eq!(
+            fx,
+            Effects {
+                pointer_press: Some(true),
+                ..Effects::default()
+            }
+        );
+        assert!(!engine.state.expanded);
+
+        let mut merged = Effects::default();
+        merged.merge(fx);
+        assert_eq!(merged.pointer_press, Some(true));
+        merged.merge(engine.handle_ipc(r#"{"type":"pointer_press","pressed":false}"#, 20.0));
+        assert_eq!(merged.pointer_press, Some(false));
+        // Merging an effect without pointer_press keeps the previous value.
+        merged.merge(Effects {
+            drag_end: true,
+            ..Effects::default()
+        });
+        assert_eq!(merged.pointer_press, Some(false));
+        assert!(merged.drag_end);
+    }
+
+    #[test]
+    fn hover_manual_flag_keeps_expand_and_collapse_semantics() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        let fx = engine.handle_ipc(r#"{"type":"hover","hovered":true,"manual":true}"#, 0.0);
+        assert!(fx.ui && fx.layout);
+        assert!(engine.state.expanded);
+        let fx = engine.handle_ipc(r#"{"type":"hover","hovered":false,"manual":true}"#, 10.0);
+        assert!(fx.ui && fx.layout);
         assert!(!engine.state.expanded);
     }
 

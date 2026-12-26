@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tao::dpi::LogicalSize;
-use tao::event::{Event, StartCause};
+use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
 use tao::window::{Window, WindowBuilder};
@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
-use crate::drag::{drag_should_finish, drag_window_rect};
+use crate::drag::{drag_should_finish, drag_window_rect, DragTickScheduler};
 use crate::engine::{Effects, Engine};
 use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
 use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
@@ -310,6 +310,7 @@ struct WinApp {
     shown: bool,
     last_rect: Option<PixelRect>,
     drag: Option<DragState>,
+    drag_scheduler: DragTickScheduler,
 }
 
 fn build_webview(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Result<WebView, String> {
@@ -521,9 +522,9 @@ impl WinApp {
         }
     }
 
-    /// Begins a cursor-tracked drag without blocking the event loop (unlike
-    /// the macOS backend's blocking poll). `drag_tick` advances it on a ~16ms
-    /// timer until the left button is released or the 30s safety timeout ends.
+    /// Begins a cursor-tracked drag without blocking the event loop.
+    /// `drag_tick` advances it on the shared fixed 8ms cadence until the left
+    /// button is released or the 30s safety timeout ends.
     fn start_drag(&mut self) {
         if self.drag.is_some() {
             return;
@@ -532,12 +533,14 @@ impl WinApp {
             return;
         };
         let start_rect = self.outer_rect();
+        let started_at = Instant::now();
         self.drag = Some(DragState {
             start_cursor,
             start_rect,
             current_rect: start_rect,
-            started_at: Instant::now(),
+            started_at,
         });
+        self.drag_scheduler.start(started_at);
     }
 
     fn drag_tick(&mut self, now: f64) {
@@ -571,10 +574,40 @@ impl WinApp {
         }
     }
 
+    /// Runs the scheduled drag tick only when the fixed cadence is due. The
+    /// deadline is owned by `drag_scheduler` and advances only after a tick
+    /// actually executes, so WaitCancelled/pointer events cannot reset it.
+    fn run_drag_tick_if_due(&mut self, at: Instant) {
+        if self.drag.is_none() {
+            self.drag_scheduler.stop();
+            return;
+        }
+        if !self.drag_scheduler.is_due(at) {
+            return;
+        }
+        self.drag_tick(now_ms());
+        if self.drag.is_some() {
+            self.drag_scheduler.advance_after_tick(Instant::now());
+        } else {
+            self.drag_scheduler.stop();
+        }
+    }
+
+    fn next_control_flow(&mut self) -> ControlFlow {
+        if self.drag.is_none() {
+            self.drag_scheduler.stop();
+        }
+        match self.drag_scheduler.next_deadline() {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
+        }
+    }
+
     fn finish_drag(&mut self, now: f64) {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        self.drag_scheduler.stop();
         let rect = drag.current_rect;
         let (cx, cy) = rect.center();
         let (work, scale) = self.work_and_scale_for_point(cx.round() as i32, cy.round() as i32);
@@ -636,9 +669,18 @@ impl WinApp {
                 exit_now();
             }
             UserEvent::Ipc(raw) => {
+                let was_expanded = self.engine.state.expanded;
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
                 if fx.drag_start {
+                    if was_expanded {
+                        // `handle_ipc` already collapsed `expanded`; apply the
+                        // collapsed capsule layout (resize the window/webview)
+                        // before capturing the drag start rect, so the capsule
+                        // stays anchored under the pointer instead of dragging
+                        // a stale expanded frame.
+                        self.sync_window(now);
+                    }
                     self.start_drag();
                 }
                 self.sync_window(now);
@@ -810,6 +852,7 @@ pub fn run() -> ! {
         shown: false,
         last_rect: None,
         drag: None,
+        drag_scheduler: DragTickScheduler::new(),
     };
 
     // Optional local preview: show an idle island without waiting for a worker.
@@ -830,8 +873,19 @@ pub fn run() -> ! {
     event_loop.run(move |event, _elwt, control_flow| {
         match event {
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                let now = now_ms();
-                app.drag_tick(now);
+                app.run_drag_tick_if_due(Instant::now());
+            }
+            Event::MainEventsCleared => {
+                // Pointer motion/window messages keep arriving during a drag;
+                // this catches a due tick even if ResumeTimeReached is late
+                // (or a CursorMoved batch arrives right at the deadline).
+                app.run_drag_tick_if_due(Instant::now());
+            }
+            Event::WindowEvent {
+                event: WindowEvent::CursorMoved { .. },
+                ..
+            } => {
+                app.run_drag_tick_if_due(Instant::now());
             }
             Event::UserEvent(user_event) => {
                 let now = now_ms();
@@ -839,10 +893,8 @@ pub fn run() -> ! {
             }
             _ => {}
         }
-        *control_flow = if app.drag.is_some() {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else {
-            ControlFlow::Wait
-        };
+        // Wait until the scheduler's own deadline (never `now + 16ms`), so
+        // WaitCancelled events cannot push the drag tick out indefinitely.
+        *control_flow = app.next_control_flow();
     });
 }

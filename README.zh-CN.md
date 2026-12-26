@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.1 概览：深色右侧悬浮岛、浅色底部悬浮岛、控制台，以及 10 个原版 SVG 与 35 个原版 PNG Coding Agent 品牌图标（清爽中性圆底）">
+  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.2 概览：深色右侧悬浮岛、浅色底部悬浮岛、控制台，以及 10 个原版 SVG 与 35 个原版 PNG Coding Agent 品牌图标（清爽中性圆底）">
 </p>
 
 Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以无边框胶囊悬浮岛实时展示 **Orca 终端 Agent** 与 **Orca Bot** 的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应终端、工作区或 Bot 对话。
@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.1（Stage 2 摘要回填 PR，待合并）。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。v0.2.1 在 PR #30 中整合来自 #24 与 #25 的互补 macOS 兼容修复（已以 squash 方式合入 `main` 为 `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`，`Fixes #29`、`Refs #24, #25`）：macOS GUI CLI 路径解析（通过 `process.resourcesPath` / `.app` 推导定位内置应用 CLI、`which` 以及 `/opt/homebrew`、`/usr/local`、`~/.local` 标准回退）、非激活非键盘 `NSPanel` 的原生 AppKit 悬停状态机（60 ms 进入 / 150 ms 离开、手动收起抑制、顶层窗口命中检测、指针按下暂停、拖拽结束抑制）、带物理按键 latch 与安全 `drag_end` / 指针捕获时序的三指拖移支持，以及 Space 切换与显示器重配置监听。Stage 1 已通过 PR #31 squash 合入 `main`：`M1_v021 = c8f73ccb9b27ec452aadb9c76b48f8d281ee5ca0`（parent `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`）；`main` push CI run `51963794662` 7/7 jobs 通过；annotated tag `helper-v0.2.1`（tag 对象 `1ed79d911b96da62ccd284364f4b88866d8bbc64`，解引用 `c8f73ccb…`）触发 Release workflow run `51964063303`（4/4 jobs 成功），创建 Draft Release `v0.2.1`（id `RE_kwDOWfmf284dtv5P`，4 个资产，仍为 draft）。**本 Stage 2 PR** 已用从 Draft Release `v0.2.1` 重新下载并在本地核验的 `SHA256SUMS.txt`（311 字节，SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`）回填 `HELPER_SHA256['0.2.1']` 三平台真实摘要；**本 PR 不合并、不打 `v0.2.1` tag、不修改任何 Release**。显式注入的空或畸形清单仍会在发起任何网络请求前以 `manifest_placeholder` 拒绝。**`v0.2.0`、`v0.1.1` 与 `v0.1.0` 已正式发布且保持不动**，其三项 SHA-256 摘要分别保留在 `HELPER_SHA256['0.2.0']`、`HELPER_SHA256['0.1.1']` 与 `HELPER_SHA256['0.1.0']`。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
+> **当前状态：v0.2.2（纯插件侧轻量修复发布；升版 PR 已准备于 `release/v0.2.2-bump`，尚未合并）。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。PR #34 已以 squash 方式合入 `main` 得到 `M_PR34 = cc3947f0bdb83f2835f4108fe4b4c159ca99771f`（`Fixes #33`；Issue #33 已自动关闭；`main` push CI run `51981968345`，7/7 jobs 成功）：`enableNotifications` 默认关闭（显式保存的布尔值保持不变），回填真实任务标题并保留可升级的工作区/Agent 回退标题，消除通知标题/正文重复与短时突发重复告警，并加固标题匹配、异步守卫与去重边界。**v0.2.2 为纯插件侧修复发布，复用已公开的 `v0.2.1` Helper 二进制：** `HELPER_VERSION` 仍为 `'0.2.1'`，`helper/`、`src/helper-manifest.ts`、`.github/workflows/` 与 `docs/screenshots/` 相对 `M_PR34` 零 diff；仅将插件版本标记（`package.json`、`package-lock.json` 根条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、控制台顶栏四语言副标题与 Worker 构建 banner）升至 `0.2.2`。老用户从 v0.2.1 升级无需重新下载已缓存的 Helper；新用户仍从已公开的 `v0.2.1` Release 下载并按 `HELPER_SHA256['0.2.1']` 校验（三项摘要来自 Release workflow run `51964063303`；`SHA256SUMS.txt` SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`）。显式注入的空或畸形清单仍会在发起任何网络请求前以 `manifest_placeholder` 拒绝。**`v0.1.0`、`v0.1.1`、`v0.2.0` 与 `v0.2.1` 已正式发布且保持不动**，其摘要继续保留在 `HELPER_SHA256`。本 v0.2.2 升版 PR 不合并、不创建 `helper-v0.2.2` tag、不打 `v0.2.2` tag，也不创建或修改任何 Release。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
 
 ## 截图
 
@@ -37,7 +37,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 | ![深色控制台面板：品牌图标、Bot 头像、大小滑块与运行中 Helper](docs/screenshots/console-dark.png) | ![浅色控制台面板：品牌图标、Bot 头像、大小滑块与运行中 Helper](docs/screenshots/console-light.png) |
 | 真实控制面板（沿用 v0.1.1 商店截图）：中性圆底上的原版 Agent 品牌图标（含浅底 Hermes）、卡通 Bot 头像、悬浮岛大小滑块、运行中的 Helper 状态，以及真实内置的 0.1.1 SHA-256 清单摘要。 | 同一真实控制面板的浅色主题，展示白色中性品牌圆底。 |
 
-这些商店截图产自已发布的 v0.1.1 Helper，在 v0.2.0 与 v0.2.1 Stage 1、Stage 2 中均逐字节保持不变；`scripts/capture-panel-demo.mjs` 仍固定读取 v0.1.1 摘要以复现控制台截图，如将来需要重绘 v0.2.1 截图，须先升级该脚本。截图、封面与图标可通过 `node scripts/capture-panel-demo.mjs` 使用本地无头 Chromium 可复现生成（见[开发与构建](#开发与构建)）。
+这些商店截图产自已发布的 v0.1.1 Helper，在 v0.2.0、v0.2.1 与 v0.2.2 中均逐字节保持不变；`scripts/capture-panel-demo.mjs` 仍固定读取 v0.1.1 摘要以复现控制台截图，如将来需要重绘 v0.2.2 截图，须先升级该脚本。截图、封面与图标可通过 `node scripts/capture-panel-demo.mjs` 使用本地无头 Chromium 可复现生成（见[开发与构建](#开发与构建)）。
 
 ## 功能概览
 
@@ -124,7 +124,7 @@ src/
   jump.ts                 点击跳转命令编排与错误分类
   protocol.ts             Worker ⇄ Helper NDJSON 协议（校验、编解码、流式容错解码器、快照字节预算裁剪）
   helper-manager.ts       Helper 检测、下载、SHA-256 校验、缓存、进程生命周期、降级
-  helper-manifest.ts      资产名、下载 URL、缓存路径、v0.1.0/v0.1.1/v0.2.0 历史与 v0.2.1 已回填 SHA-256 摘要
+  helper-manifest.ts      资产名、下载 URL、缓存路径、v0.1.0/v0.1.1/v0.2.0 历史与 v0.2.1 已回填 SHA-256 摘要（v0.2.2 复用）
   helper-errors.ts        启动失败分类与未签名三步放行指引
   settings.ts             设置默认值、校验、补丁合并
   panel-contract.ts       面板请求名、事件名与类型
@@ -185,7 +185,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（696 个用例，22 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（725 个用例，22 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -221,7 +221,7 @@ cargo check --target x86_64-unknown-linux-gnu
 
 - **预览悬浮岛**：设置环境变量 `AGENT_ISLAND_PREVIEW=1` 启动 Helper，会以空闲态显示悬浮岛（无 Orca 窗口也可查看外观）；正常启动则默认隐藏，等待 Orca 窗口状态与 `config`。
 - **协议冒烟**：在仓库根目录运行 `node scripts/helper-smoke.mjs`（默认使用 `helper/target/release/orca-agent-island-helper.exe` / 无扩展名 macOS 路径）。脚本启动真实 Helper，断言首行 `ready`、发送 `config/theme/snapshot` 与畸形行、验证 JSON 输出与退出码，并检查无残留进程。可传位置参数指定其他构建路径（例如 `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`）。
-- **接入真实 Orca**：本地端到端测试可通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)`（见下文手动验收清单）。`HELPER_VERSION` 为 `0.2.1`，`HELPER_SHA256['0.2.1']` 已回填经已发布 `v0.2.1` 的 `SHA256SUMS.txt`（来自 run `51964063303`）本地核验的三项真实摘要；正常下载按钮会下载 v0.2.1 资产、在磁盘上校验 SHA-256 通过后才启动。历史 `HELPER_SHA256['0.2.0']`、`HELPER_SHA256['0.1.1']` 与 `HELPER_SHA256['0.1.0']` 摘要继续保留且就绪。
+- **接入真实 Orca**：本地端到端测试可通过设置 `helperBinaryPath` 指向 `helper/target/release/orca-agent-island-helper(.exe)`（见下文手动验收清单）。`HELPER_VERSION` 为 `0.2.1`，`HELPER_SHA256['0.2.1']` 已回填经已发布 `v0.2.1` 的 `SHA256SUMS.txt`（来自 run `51964063303`）本地核验的三项真实摘要；正常下载按钮会下载 v0.2.1 资产、在磁盘上校验 SHA-256 通过后才启动。历史 `HELPER_SHA256['0.2.0']`、`HELPER_SHA256['0.1.1']` 与 `HELPER_SHA256['0.1.0']` 摘要继续保留且就绪。 v0.2.2 保持 `HELPER_VERSION = '0.2.1'` 并复用同一 Helper，从 v0.2.1 升级的用户无需重新下载已缓存的二进制。
 - **重新生成截图与商店资产**：在仓库根目录运行 `node scripts/capture-panel-demo.mjs [outDir]`（默认 `outDir` 为 `docs/screenshots`，同时生成 `assets/icon.png`）。脚本使用本地无头 Chromium（可用 `CHROME_PATH` / `EDGE_PATH` 指定，自动探测 Chrome/Edge），从 `src/agent-brand-data.json` 与 `src/agent-brand-icons.generated.json` 静态读取品牌数据（不使用动态代码求值），用 mock 数据渲染真实 `dist/panel.html` 与真实 `helper/src/ui/` 页面，检查浏览器退出码/信号与图片尺寸/字节上限，先写入同目录临时文件再原子 `renameSync` 替换最终文件，并输出每张图的尺寸/字节数；不会启动 Helper 或修改 Orca 设置/存储；历史文件 `console-narrow-520.png` 保持不动。
 
 ### 在真实 Orca 中加载调试
@@ -243,7 +243,7 @@ orca plugin dev unload .
 
 说明：
 
-- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；正常下载会校验 `HELPER_VERSION` 对应的内嵌摘要，`HELPER_SHA256['0.2.1']` 为已回填的三项真实摘要且 `v0.2.1` 已发布，下载按钮会从 GitHub Release 下载对应平台资产、在磁盘上校验 SHA-256 通过后才启动。空或畸形清单（例如显式注入的清单）仍会在任何网络请求前以 `manifest_placeholder` 拒绝（自定义 `helperBinaryPath` 仍优先用于本地构建；已发布的 v0.2.0、v0.1.1 与 v0.1.0 三项摘要保留为历史记录）。
+- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；正常下载会校验 `HELPER_VERSION` 对应的内嵌摘要，`HELPER_SHA256['0.2.1']` 为已回填的三项真实摘要且 `v0.2.1` 已发布，下载按钮会从 GitHub Release 下载对应平台资产、在磁盘上校验 SHA-256 通过后才启动。空或畸形清单（例如显式注入的清单）仍会在任何网络请求前以 `manifest_placeholder` 拒绝（自定义 `helperBinaryPath` 仍优先用于本地构建；已发布的 v0.2.0、v0.1.1 与 v0.1.0 三项摘要保留为历史记录）。 v0.2.2 为纯插件侧发布，保持 `HELPER_VERSION = '0.2.1'`，已有 v0.2.1 缓存继续有效且不会再次下载。
 - 开发验证期间不会触发真实系统通知：`enableNotifications` 默认为 `false`；显式开启后，通知只在 Agent 状态真正发生 `→ blocked/waiting/done/failed` 转变或 Bot 首次出现新的 `Needs you` 时发送，初始快照与首次轮询保持安静。
 - `dist/` 已构建并提交；`.orca/`、`node_modules/`、`helper/target/` 已被 `.gitignore` 忽略，不会提交。
 - `docs/screenshots/` 中 manifest 引用的全部图片（`cover.png`、`island-dark.png`、`island-light.png`、`console-dark.png`、`console-light.png`）均由 `scripts/capture-panel-demo.mjs` 使用**虚构演示数据**（`示例项目 Alpha`、`示例项目 Beta`、`示例工作室 Gamma`、`示例 Bot` 等）无头渲染生成，不含任何真实工作区名、路径、PID 或账号信息。历史 `console-narrow-520.png` 保持原样且不列入商店 manifest。
@@ -258,13 +258,20 @@ orca plugin dev unload .
 
 **如实说明**：CI 中没有官方 `orca` CLI（它随 Orca 桌面端分发，不在 npm 上）。因此 `npm run typecheck`（依赖 `orca plugin types .` 生成的 `.orca/types`）与 `orca plugin validate .` 只在本地执行；CI 用 `scripts/validate-plugin.mjs` 对提交的 schema 副本做离线等价校验，并运行全部 Vitest 测试与构建可复现检查。macOS 二进制在 CI 上真实编译链接，但 macOS 运行时行为在本机（Windows）无法执行，只做了类型检查（`DOCS_RS=1 cargo check --target aarch64-apple-darwin`）。
 
+### v0.2.2 发布说明
+
+- **纯插件侧轻量修复发布：** 基于 `M_PR34 = cc3947f0bdb83f2835f4108fe4b4c159ca99771f`（PR #34 以 squash 方式合入 `main`，`Fixes #33`；Issue #33 已关闭；`main` push CI run [`51981968345`](https://github.com/williamscohen/orca-agent-island/actions/runs/51981968345) 7/7 jobs 通过）。修复系统通知行为：`enableNotifications` 默认关闭且保留显式保存的值；从任务/会话/终端标题回填真实任务标题并保留可升级的工作区/Agent 回退标题；消除通知标题与正文重复以及短时突发重复告警；加固标题匹配（`isDirectoryLikeTitle`）、异步通知守卫、销毁/过期条目检查与去重边界。
+- **复用已发布的 v0.2.1 Helper：** 插件版本标记为 `0.2.2`（`package.json`、`package-lock.json` 根条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、控制台顶栏四语言副标题与构建 banner）；`HELPER_VERSION` 仍为 `'0.2.1'`，`helper/`、`src/helper-manifest.ts`、`.github/workflows/` 与 `docs/screenshots/` 相对 `M_PR34` 零 diff。老用户从 v0.2.1 升级无需重新下载已缓存的 Helper；新用户仍从已公开的 `v0.2.1` Release 下载已校验的 v0.2.1 Helper（`HELPER_SHA256['0.2.1']` 保留 run `51964063303` 回填的三项摘要）。不创建 `helper-v0.2.2` tag。
+- **升版 PR 范围：** 在分支 `release/v0.2.2-bump` 准备；不合并本升版 PR、不打 `v0.2.2` tag，也不创建/修改任何 Release；历史 `v0.1.0`、`v0.1.1`、`v0.2.0` 与 `v0.2.1` 的 tag 与 Release 保持不动。
+- 测试规模：22 个测试文件 / 725 个 Vitest 用例；159 个 Rust 单测（`helper/` 零改动）。
+
 ### v0.2.1 发布说明
 
 - **整合 PR #30（已合并）：** PR #30 以 squash 方式合入 `main` 得到 `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`（`Fixes #29`、`Refs #24, #25`，并在提交 trailer 中保留对 @Pr1p 与 @YuLinXi 的署名）；PR #24 与 PR #25 已附上合并链接关闭。`main` push CI run [`51961174684`](https://github.com/williamscohen/orca-agent-island/actions/runs/51961174684) 7/7 jobs 全部通过。
 - **Stage 1（已合并）：** PR #31 以 squash 方式合入 `main` 得到 `M1_v021 = c8f73ccb9b27ec452aadb9c76b48f8d281ee5ca0`（parent `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`）；`main` push CI run [`51963794662`](https://github.com/williamscohen/orca-agent-island/actions/runs/51963794662) 7/7 jobs 通过。全部版本号统一为 `0.2.1`（`package.json`、`package-lock.json`、`orca-plugin.json`、`helper/Cargo.toml`、`helper/Cargo.lock`、`HELPER_VERSION`），包含 `HELPER_SHA256['0.2.1']` 空占位、测试与文档更新（Stage 1 时 22 个测试文件 / 695 个 Vitest 用例；159 个 Rust 单测），并同步 `helper/README.md` 的 crate 版本与 Windows 拖拽定时器文案（`8 ms`）。
-- **Helper 构建与 Draft Release：** annotated tag `helper-v0.2.1`（tag 对象 `1ed79d911b96da62ccd284364f4b88866d8bbc64`，解引用 `c8f73ccb…`）触发 Release workflow run [`51964063303`](https://github.com/williamscohen/orca-agent-island/actions/runs/51964063303)（4/4 jobs 成功），创建 Draft Release `v0.2.1`（id `RE_kwDOWfmf284dtv5P`，4 个资产，仍为 draft）；其 311 字节 `SHA256SUMS.txt`（SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`）与全部资产已下载到仓库外，并与本地实算及 GitHub API `assets[].digest` 逐字节核验一致。
-- **Stage 2（本 PR，待合并）：** 回填 `HELPER_SHA256['0.2.1']` 三项已核验摘要（见下表），更新清单/管理器测试并同步文档；`helper/` 相对 `M1_v021` 零 diff。
-- **合并后待办：** 合并本 PR，在发布提交上打 annotated tag `v0.2.1`，手动 Publish Draft Release `v0.2.1`，随后核对公开下载 URL、`SHA256SUMS.txt` 并在干净缓存下完成下载启用端到端验证；绝不覆盖已发布 Release 资产。
+- **Helper 构建与 Release：** annotated tag `helper-v0.2.1`（tag 对象 `1ed79d911b96da62ccd284364f4b88866d8bbc64`，解引用 `c8f73ccb…`）触发 Release workflow run [`51964063303`](https://github.com/williamscohen/orca-agent-island/actions/runs/51964063303)（4/4 jobs 成功），创建 Draft Release `v0.2.1`（id `RE_kwDOWfmf284dtv5P`，4 个资产）；其 311 字节 `SHA256SUMS.txt`（SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`）与全部资产已下载到仓库外，并与本地实算及 GitHub API `assets[].digest` 逐字节核验一致。
+- **Stage 2（已合并）：** PR #32 以 squash 方式合入 `main` 得到 `M2_v021 = a97f6844ed7163b2c46ed9b9d7534826551959b5`，回填 `HELPER_SHA256['0.2.1']` 三项已核验摘要（见下表），更新清单/管理器测试并同步文档；`helper/` 相对 `M1_v021` 零 diff。
+- **已发布：** annotated tag `v0.2.1`（tag 对象 `a969265e205528eaf492ffe4f5d3ab3e93ce4d3c`，解引用 `M2_v021`）已打在 `M2_v021` 上，Release `Agent Island v0.2.1` 已于 2026-12-26T15:49:17Z 正式发布（`https://github.com/williamscohen/orca-agent-island/releases/tag/v0.2.1`），包含三平台 Helper 资产与 `SHA256SUMS.txt`；该 tag、Release 与资产保持不可变。
 - 历史 `HELPER_SHA256['0.2.0']`、`HELPER_SHA256['0.1.1']` 与 `HELPER_SHA256['0.1.0']` 摘要保持不变且就绪。
 
 ### v0.2.0 发布说明
@@ -309,9 +316,9 @@ orca plugin dev unload .
    orca-agent-island-helper-darwin-x64
    ```
 
-## 下载与 SHA-256 校验（v0.2.1；保留 v0.2.0、v0.1.1 与 v0.1.0 历史）
+## 下载与 SHA-256 校验（v0.2.1 Helper，v0.2.2 复用；保留 v0.2.0、v0.1.1 与 v0.1.0 历史）
 
-支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。v0.2.1 Release 资产（当前位于 Draft Release `v0.2.1`，待本 PR 合并并打 `v0.2.1` tag 后 Publish）可从以下地址下载：
+支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。已发布的 v0.2.1 Release 资产（v0.2.2 原样复用）可从以下地址下载：
 
 ```text
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.1/<asset>
@@ -331,7 +338,7 @@ v0.2.1 的 `SHA256SUMS.txt`（311 字节，SHA-256 `5f9bdd205b7e1f7ba150af60129e
 486669b62903fe422d48e687b574557b25ac48725acceef28863b258dbf0f92e  orca-agent-island-helper-darwin-x64
 ```
 
-`HELPER_SHA256['0.2.1']` 已回填这三项摘要，因此 `digestFor('0.2.1', platform)` 与 `isDigestReady('0.2.1', platform)` 报告就绪；Publish 后正常下载会按内嵌摘要校验下载字节。
+`HELPER_SHA256['0.2.1']` 已回填这三项摘要，因此 `digestFor('0.2.1', platform)` 与 `isDigestReady('0.2.1', platform)` 报告就绪；正常下载会按内嵌摘要校验下载字节。v0.2.2 保持 `HELPER_VERSION = '0.2.1'`，继续复用这些已发布资产与摘要。
 
 已发布的 v0.2.0 Release 资产（保留为历史）可从以下地址下载：
 
@@ -393,7 +400,7 @@ shasum -a 256 -c SHA256SUMS.txt
 Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 ```
 
-插件通过 `digestFor('0.2.1', platform)` / `isDigestReady('0.2.1', platform)` 解析当前 `0.2.1` 摘要，二者以 Stage 2 回填摘要报告就绪。已发布的 v0.2.0、v0.1.1 与 v0.1.0 摘要继续通过 `digestFor('0.2.0', platform)`、`digestFor('0.1.1', platform)` 与 `digestFor('0.1.0', platform)` 保持可读且就绪。任何空值或非法摘要（例如显式注入的清单）都会在任何网络请求或进程执行之前以 `manifest_placeholder` 拒绝。
+插件（含复用 v0.2.1 Helper 的 v0.2.2）通过 `digestFor('0.2.1', platform)` / `isDigestReady('0.2.1', platform)` 解析 `0.2.1` 摘要，二者以已回填摘要报告就绪。已发布的 v0.2.0、v0.1.1 与 v0.1.0 摘要继续通过 `digestFor('0.2.0', platform)`、`digestFor('0.1.1', platform)` 与 `digestFor('0.1.0', platform)` 保持可读且就绪。任何空值或非法摘要（例如显式注入的清单）都会在任何网络请求或进程执行之前以 `manifest_placeholder` 拒绝。
 
 校验通过后的缓存位置：
 
@@ -404,7 +411,7 @@ Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 
 ## 未签名二进制放行指引
 
-v0.1.0、v0.1.1、v0.2.0 与 v0.2.1 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple 公证**（macOS CI 仅做 ad-hoc 签名）；v0.2.1 沿用同一未签名方案。首次启动可能被 Gatekeeper 或 SmartScreen/Defender 拦截；控制台会识别这些失败并展示三步放行指引（摘要如下）：
+v0.1.0、v0.1.1、v0.2.0 与 v0.2.1 的 Helper 二进制**未做 Windows 代码签名**，也**未做 Apple 公证**（macOS CI 仅做 ad-hoc 签名）；v0.2.1 沿用同一未签名方案；v0.2.2 复用同一 v0.2.1 Helper 二进制（不构建新的二进制）。首次启动可能被 Gatekeeper 或 SmartScreen/Defender 拦截；控制台会识别这些失败并展示三步放行指引（摘要如下）：
 
 **macOS Gatekeeper**（`macos_gatekeeper_killed`）：进程被 `SIGKILL`（stderr 常见 `zsh: killed ...` / `killed: 9`，或退出码 137 / signal 9）：
 
@@ -429,10 +436,11 @@ v0.1.0、v0.1.1、v0.2.0 与 v0.2.1 的 Helper 二进制**未做 Windows 代码�
 5. 依次验证：点击运行中条目跳回对应终端/工作区；Bot `Needs you` 显示与点击打开 Bot 会话；Bot 真实头像（mascot/upload/emoji/Agent/Bot 品牌图标）与 Bot 名称显示；同一 Bot 会话不重复出现（Agent 与 Bot 条目合并、历史已读 done 折叠）；原版 Claude、Codex、DeepSeek、Antigravity、Hermes、Gemini、Cursor、OpenCode、Copilot、Kilo、Pi 等品牌图标显示在清爽中性圆底上、可辨识且无裁切；控制台“悬浮岛大小”滑块实时缩放并重置回 80%；完工条目出现“已完成”提示与未读红点；点击条目跳转后未读清除；悬停展开卡片保持胶囊不动、移出收起；`visible` 总开关关闭后立即隐藏；Helper 卡片显示运行状态与真实内置 SHA-256 摘要。
 6. 检查系统通知仅在状态真正变化时出现（初始加载保持安静），悬浮岛内不显示任何真实数据到日志/仓库。
 7. 只读检查 `orca plugin logs local.agent-island` 无错误后执行 `orca plugin dev unload .`，确认 Helper 进程随 Worker 退出。
-8. 确认默认 `0.2.1` 清单报告就绪并使用已回填的真实摘要，且 v0.2.0 / v0.1.1 / v0.1.0 摘要保持可读且就绪；确认显式注入空值/非法清单仍会在不联网、不启动进程的情况下以 `manifest_placeholder` 拒绝。待 Stage 2 合并并 Publish Draft Release `v0.2.1` 后：核对三个 v0.2.1 公开下载 URL 与 `SHA256SUMS.txt` 哈希，在干净缓存下点击「下载并启用桌面悬浮岛」，确认下载、校验、缓存与启动端到端可用。
+8. 确认默认 `0.2.1` 清单（`HELPER_VERSION = '0.2.1'`，v0.2.2 原样复用）报告就绪并使用已回填的真实摘要，且 v0.2.0 / v0.1.1 / v0.1.0 摘要保持可读且就绪；确认显式注入空值/非法清单仍会在不联网、不启动进程的情况下以 `manifest_placeholder` 拒绝。核对三个 v0.2.1 公开下载 URL 与 `SHA256SUMS.txt` 哈希，在干净缓存下点击「下载并启用桌面悬浮岛」，确认下载、校验、缓存与启动端到端可用；确认从 v0.2.1 升级到 v0.2.2 时复用已有缓存而不重新下载。
 9. macOS 实机（Owner 有设备时）：下载 `darwin-arm64` / `darwin-x64` 资产，按 Gatekeeper 三步指引放行，验证悬浮岛显示/隐藏/点击跳转/拖拽与 Orca 窗口层级。
 10. 验证 v0.2.0 行为：停靠/吸附的胶囊与工作区边缘齐平；悬停展开不移动胶囊且悬停列表在状态推送后保持滚动位置；macOS Helper 不在 Dock 显示图标；Remote Orca Server 工作区与远程 Bot 正常出现，远程 Bot 可从离线吉祥物手选头像并跳转到本地桌面窗口；统一排序（默认 `status-recent`）与 24h 胶囊历史窗口生效；切换 `en` / `zh-CN` / `ko` / `ja` 会同步更新控制台、状态栏、通知与 Helper；面板在 256 KiB 推送预算内仍能恢复吉祥物/头像。
 11. 验证 v0.2.1 macOS 行为：从 Finder/Dock 启动的 Orca 能解析内置 `orca` CLI；Orca 保持前台时悬停折叠胶囊会在 60 ms 后展开、离开 150 ms 后收起（点击 `▲`/`+N` 手动收起会保持到指针移出再进入；指针按下与拖拽结束期间暂停原生悬停）；三指拖移可平滑移动悬浮岛，直到指针松开或 30 s 安全超时；切换 Space 会立即重查 Orca 可见性，显示器/缩放变化会立即重排悬浮岛。
+12. 验证 v0.2.2 通知行为：`enableNotifications` 默认关闭且显式保存的值保持不变；开启通知后，Agent 失败/完工/待确认与 Bot 决策提醒在有真实任务标题时显示真实标题而非工作区/Agent 回退；通知标题与正文不重复同一段文本；同一 `(workspaceId, state, title)` 的跨窗格短时突发告警被抑制，同时合法再次完成仍会通知；`Fix CI/CD pipeline`、`Update src/main.ts` 等含斜杠的真实标题不会被当作目录回退。
 
 ## 权限说明（capabilities）
 
@@ -463,7 +471,7 @@ v0.1.0、v0.1.1、v0.2.0 与 v0.2.1 的 Helper 二进制**未做 Windows 代码�
 
 ## 已知限制与风险
 
-- **v0.1.0 / v0.1.1 / v0.2.0 / v0.2.1 Helper 二进制**：未做 Windows 代码签名，也未做 Apple 公证（macOS 仅 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。
+- **v0.1.0 / v0.1.1 / v0.2.0 / v0.2.1 Helper 二进制**：未做 Windows 代码签名，也未做 Apple 公证（macOS 仅 ad-hoc 签名），首次启动可能被 Gatekeeper / SmartScreen 拦截；控制台会显示三步放行指引，可执行文件本身需要用户自行信任。 v0.2.2 不附带新的 Helper 二进制，复用 v0.2.1 Helper。
 - **macOS 运行时验证**：本机为 Windows，本地运行检查仅覆盖 Windows 与跨目标 `DOCS_RS=1 cargo check --target aarch64-apple-darwin`。PR #30 整合的 macOS 修复包含贡献者在 macOS 26.3.1 arm64 实机上验证过的行为（原生悬停展开、三指拖移、Space/显示器通知与隐藏 Dock 图标），CI 也会编译测试 macOS 目标，但正式发布的 v0.2.1 二进制仍需要在真实 Mac 上实测。
 - **macOS 拖拽实现**：悬浮岛是自定义非激活 `NSPanel`，拖拽通过轮询 `NSEvent` 全局鼠标状态实现，而非 `performWindowDragWithEvent`；实机上极端多显示器切换场景可能有细微延迟。
 - **Windows 悬浮岛点击激活**：已通过 `WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`、子类化拦截 `WM_MOUSEACTIVATE` 与 `ShowWindow(SW_SHOWNOACTIVATE)` 尽量防止抢焦点；WebView2 子窗口在部分系统上仍可能短暂获得焦点，若出现可在实机反馈。

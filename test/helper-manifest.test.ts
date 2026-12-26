@@ -111,17 +111,26 @@ describe('helper release manifest', () => {
     )
   })
 
-  it('ships v0.2.0 placeholder digests awaiting the Stage 2 backfill', () => {
+  it('ships v0.2.0 digests matching the Release run 51885953197 SHA256SUMS.txt', () => {
     expect(HELPER_VERSION).toBe('0.2.0')
-    expect(HELPER_SHA256['0.2.0']).toEqual({
-      'win32-x64': '',
-      'darwin-arm64': '',
-      'darwin-x64': ''
-    })
+    const expected = {
+      'win32-x64': 'e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858',
+      'darwin-arm64': 'cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04',
+      'darwin-x64': '8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3'
+    } as const
     const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    const sums = platforms
+      .map((platform) => `${expected[platform]}  ${helperAssetName(platform)}`)
+      .join('\n')
+    const parsed = parseSha256Sums(sums)
+    expect(HELPER_SHA256['0.2.0']).toEqual(expected)
     for (const platform of platforms) {
-      expect(digestFor('0.2.0', platform)).toBeNull()
-      expect(isDigestReady('0.2.0', platform)).toBe(false)
+      const digest = parsed[helperAssetName(platform)]
+      expect(digest).toBe(expected[platform])
+      expect(digest).toMatch(/^[0-9a-f]{64}$/)
+      expect(HELPER_SHA256['0.2.0']?.[platform]).toBe(digest)
+      expect(digestFor('0.2.0', platform)).toBe(digest)
+      expect(isDigestReady('0.2.0', platform)).toBe(true)
     }
     // Historical v0.1.0 / v0.1.1 digests remain readable and ready.
     const historical: Record<'0.1.0' | '0.1.1', readonly string[]> = {
@@ -164,12 +173,23 @@ describe('helper release manifest', () => {
         expect(isDigestReady(version, platform, placeholder)).toBe(false)
       }
       const malformed = {
-        [version]: { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) }
+        [version]: {
+          'win32-x64': `sha256:${'a'.repeat(64)}`,
+          'darwin-arm64': 'a'.repeat(63),
+          'darwin-x64': 'a'.repeat(65)
+        }
       }
       for (const platform of platforms) {
         expect(digestFor(version, platform, malformed)).toBeNull()
         expect(isDigestReady(version, platform, malformed)).toBe(false)
       }
+      const mixed = {
+        [version]: { 'win32-x64': 'not-hex', 'darwin-arm64': 'z'.repeat(64), 'darwin-x64': 'a'.repeat(64) }
+      }
+      expect(digestFor(version, 'win32-x64', mixed)).toBeNull()
+      expect(digestFor(version, 'darwin-arm64', mixed)).toBeNull()
+      // A valid digest on another platform stays usable independently.
+      expect(digestFor(version, 'darwin-x64', mixed)).toBe('a'.repeat(64))
       const nulled = {
         [version]: { 'win32-x64': null, 'darwin-arm64': undefined, 'darwin-x64': '  ' }
       }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  MAX_BOT_AVATAR_COLOR_LENGTH,
+  MAX_BOT_AVATAR_LENGTH,
   MAX_ENVIRONMENT_SELECTOR_LENGTH,
   OrcaCli,
   OrcaCliError,
@@ -11,6 +13,7 @@ import {
   quoteCmdArgument,
   resolveOrcaCommand,
   sanitizeCliText,
+  toBot,
   type ExecFileOptions,
   type ExecImpl,
   type ExecResult
@@ -1265,5 +1268,69 @@ describe('openBotChat flag-like chat id rejection (Issue #21 round 2)', () => {
       '--focus',
       '--json'
     ])
+  })
+})
+describe('Bot avatar fields in `bot list` parsing', () => {
+  it('parses valid avatar and avatarColor and trims outer whitespace', () => {
+    expect(
+      toBot({ id: 'b1', name: 'RemoteAlpha', avatar: '  mascot:A1  ', avatarColor: ' #AbCd12 ' })
+    ).toMatchObject({
+      id: 'b1',
+      name: 'RemoteAlpha',
+      avatar: 'mascot:A1',
+      avatarColor: '#AbCd12'
+    })
+    expect(toBot({ name: 'EmojiBot', avatar: '🦄' })).toMatchObject({ avatar: '🦄' })
+  })
+
+  it('treats missing, null and malformed optional fields as unset without dropping the Bot', () => {
+    const bots = [
+      { id: 'b1', name: 'MissingFields' },
+      { id: 'b2', name: 'NullFields', avatar: null, avatarColor: null },
+      { id: 'b3', name: 'ControlChars', avatar: 'mascot:A1\u0000', avatarColor: '#112233\n' },
+      { id: 'b4', name: 'TooLong', avatar: `mascot:${'A'.repeat(MAX_BOT_AVATAR_LENGTH + 1)}`, avatarColor: `#${'a'.repeat(MAX_BOT_AVATAR_COLOR_LENGTH + 1)}` },
+      { id: 'b5', name: 'WrongTypes', avatar: 42, avatarColor: { hex: '#112233' } },
+      { id: 'b6', name: 'Empty', avatar: '   ', avatarColor: '' }
+    ]
+    const parsed = bots.map((raw) => toBot(raw))
+    expect(parsed.map((bot) => bot?.name)).toEqual(bots.map((bot) => bot.name))
+    for (const bot of parsed) {
+      expect(bot).toBeDefined()
+      expect(bot?.avatar).toBeUndefined()
+      expect(bot?.avatarColor).toBeUndefined()
+    }
+    expect(toBot(null)).toBeNull()
+    expect(toBot({ id: 'x', name: '   ' })).toBeNull()
+  })
+
+  it('keeps malformed optional fields isolated from valid siblings through listBots', async () => {
+    const { exec } = fakeExec({
+      id: 'x',
+      ok: true,
+      result: {
+        bots: [
+          { id: 'b1', name: 'Good', avatar: 'mascot:B2', avatarColor: '#112233' },
+          { id: 'b2', name: 'BadAvatar', avatar: 'https://example.invalid/a.png', avatarColor: '#445566' },
+          { id: 'b3', name: 'BadColor', avatar: 'mascot:B2', avatarColor: 'red' },
+          {
+            id: 'b4',
+            name: 'RemoteGood',
+            avatar: '🦄',
+            server: { name: 'server-a', on: 'server-a' }
+          }
+        ]
+      }
+    })
+    const bots = await makeCli(exec).listBots()
+    expect(bots).toHaveLength(4)
+    expect(bots[0]).toMatchObject({ avatar: 'mascot:B2', avatarColor: '#112233' })
+    expect(bots[1]).toMatchObject({ avatar: 'https://example.invalid/a.png', avatarColor: '#445566' })
+    expect(bots[2]).toMatchObject({ avatar: 'mascot:B2', avatarColor: 'red' })
+    expect(bots[3]).toMatchObject({
+      name: 'RemoteGood',
+      remote: true,
+      avatar: '🦄'
+    })
+    expect(bots[3].avatarColor).toBeUndefined()
   })
 })

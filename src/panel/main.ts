@@ -4,7 +4,7 @@
 
 import type { OrcaFrameApi } from 'orca/frame'
 import '../panel-contract'
-import type { IslandDismissInput } from '../panel-contract'
+import type { IslandDismissInput, IslandRemoteBotAvatarInput } from '../panel-contract'
 import {
   DEFAULT_ISLAND_SCALE,
   type HelperStatusView,
@@ -40,6 +40,31 @@ import {
   type PanelSlotId
 } from './render'
 import { reconcileChildOrder } from './reconcile'
+import {
+  applyRemoteBotAvatarOutcome,
+  buildColorSetInput,
+  buildMascotSetInput,
+  buildResetInput,
+  createRemoteBotControlState,
+  pruneRemoteBotControlState,
+  recordRemoteBotAvatarError,
+  rememberRemoteBotSelection,
+  remoteBotErrorsRecord,
+  remoteBotExpandedSet,
+  remoteBotSelectedMascotsRecord,
+  toggleRemoteBotPicker,
+  type RemoteBotControlState
+} from './remote-bot-control'
+import {
+  beginMissingAvatarFetch,
+  clearMissingAvatarFetchAttempts,
+  completeMissingAvatarFetch,
+  createMissingAvatarFetchGate,
+  createPanelStateCache,
+  mergePanelState,
+  type MissingAvatarFetchGate,
+  type PanelStateCache
+} from './state-cache'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -65,6 +90,9 @@ let scaleRequestSeq = 0
 let skeletonMounted = false
 const sectionSignatures: Partial<Record<PanelSlotId, string>> = {}
 let keyedItemSnapshots: KeyedItemRowSnapshot[] = []
+const remoteBotControl: RemoteBotControlState = createRemoteBotControlState()
+const panelStateCache: PanelStateCache = createPanelStateCache()
+const missingAvatarFetchGate: MissingAvatarFetchGate = createMissingAvatarFetchGate()
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -90,15 +118,48 @@ function describeError(error: unknown): string {
   return String(error ?? '未知错误')
 }
 
+/** Single write point for the panel's current state: keeps remote-Bot picker
+ *  state (expanded keys / errors / selection) aligned with the live Bot list. */
+function setCurrentState(next: IslandStateView): void {
+  current = next
+  pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? [])
+}
+
+/** One background `island.getState` fetch per missing non-mascot avatar-key
+ *  signature when the trimmed push omitted `avatars`. The gate blocks
+ *  concurrent requests and repeated retries for the same missing signature. */
+function requestMissingPanelAvatars(keys: readonly string[]): void {
+  if (!frame) return
+  if (beginMissingAvatarFetch(missingAvatarFetchGate, keys) === null) return
+  void (async () => {
+    try {
+      const state = await frame.plugin.request('island.getState')
+      if (adoptState(state)) render()
+    } catch (error) {
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn(`[agent-island] 补拉面板状态失败：${describeError(error)}`)
+      }
+      render()
+    } finally {
+      completeMissingAvatarFetch(missingAvatarFetchGate)
+    }
+  })()
+}
+
 function adoptState(value: unknown): value is IslandStateView {
   if (!isRecord(value)) return false
   if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
     return false
   }
   if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
-  current = value as unknown as IslandStateView
+  const merged = mergePanelState(panelStateCache, value as unknown as IslandStateView)
+  setCurrentState(merged.state)
   loading = false
   connectError = null
+  if (merged.missingAvatarKeys.length === 0) {
+    clearMissingAvatarFetchAttempts(missingAvatarFetchGate)
+  }
+  requestMissingPanelAvatars(merged.missingAvatarKeys)
   return true
 }
 
@@ -384,7 +445,10 @@ function render(): void {
     notice,
     pathDraft,
     pathDirty,
-    now: Date.now()
+    now: Date.now(),
+    remoteBotExpanded: remoteBotExpandedSet(remoteBotControl),
+    remoteBotErrors: remoteBotErrorsRecord(remoteBotControl),
+    remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl)
   })
   const plan = planPanelSlotUpdates(sectionSignatures, sections, {
     skipSettings: sliderDragging
@@ -493,7 +557,7 @@ function updateScaleReadout(scale: number): void {
 
 function setScaleOptimistic(scale: number): void {
   if (!current) return
-  current = { ...current, settings: { ...current.settings, islandScale: scale } }
+  setCurrentState({ ...current, settings: { ...current.settings, islandScale: scale } })
 }
 
 function scheduleScaleLiveUpdate(scale: number): void {
@@ -520,7 +584,10 @@ async function sendScaleLive(scale: number): Promise<void> {
     }
     if (sliderDragging) {
       if (scaleDraft !== null && current) {
-        current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+        setCurrentState({
+          ...current,
+          settings: { ...current.settings, islandScale: scaleDraft }
+        })
       }
       return
     }
@@ -667,6 +734,85 @@ async function jumpTo(id: string): Promise<void> {
   })
 }
 
+function remoteBotByKey(key: string) {
+  return current?.remoteBots?.find((bot) => bot.key === key)
+}
+
+async function submitRemoteBotAvatar(
+  key: string,
+  input: IslandRemoteBotAvatarInput
+): Promise<void> {
+  if (!frame || !key) return
+  const actionKey = `remote-bot-avatar:${key}`
+  if (pending.has(actionKey)) return
+  pending.add(actionKey)
+  render()
+  try {
+    const result = await frame.plugin.request('island.remoteBotAvatar.set', input)
+    if (isRecord(result)) adoptActionResult(result)
+    const typed = result as IslandActionResult
+    applyRemoteBotAvatarOutcome(
+      remoteBotControl,
+      key,
+      isRecord(result) ? typed : null,
+      '更换远程 Bot 头像失败。'
+    )
+    if (typed && typed.ok === true) {
+      rememberRemoteBotSelection(remoteBotControl, input)
+    } else {
+      const message = remoteBotControl.errors.get(key) || '更换远程 Bot 头像失败。'
+      showNotice('danger', message)
+    }
+  } catch (error) {
+    const message = `请求失败：${describeError(error)}`
+    recordRemoteBotAvatarError(remoteBotControl, key, message)
+    showNotice('danger', `更换远程 Bot 头像失败：${message}`)
+  } finally {
+    pending.delete(actionKey)
+    render()
+  }
+}
+
+function toggleRemoteBotAvatarPicker(key: string): void {
+  if (!key) return
+  toggleRemoteBotPicker(remoteBotControl, key)
+  render()
+}
+
+function resetRemoteBotAvatar(key: string): void {
+  const input = buildResetInput(key)
+  if (!input) return
+  void submitRemoteBotAvatar(key, input)
+}
+
+function selectRemoteBotMascot(key: string, mascotKey: string): void {
+  const bot = remoteBotByKey(key)
+  if (!bot) return
+  const input = buildMascotSetInput(remoteBotControl, bot, mascotKey)
+  if (!input) {
+    recordRemoteBotAvatarError(remoteBotControl, key, '无效的本地吉祥物。')
+    render()
+    return
+  }
+  void submitRemoteBotAvatar(key, input)
+}
+
+function selectRemoteBotColor(key: string, color: string): void {
+  const bot = remoteBotByKey(key)
+  if (!bot) return
+  const input = buildColorSetInput(remoteBotControl, bot, current, color)
+  if (!input) {
+    recordRemoteBotAvatarError(
+      remoteBotControl,
+      key,
+      '未发现可用的本地 Orca 吉祥物；无法设置背景色。'
+    )
+    render()
+    return
+  }
+  void submitRemoteBotAvatar(key, input)
+}
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -718,6 +864,24 @@ function onClick(event: MouseEvent): void {
         break
       case 'dismiss-all':
         void dismiss(undefined, true)
+        break
+      case 'remote-bot-avatar-toggle':
+        toggleRemoteBotAvatarPicker(actionEl.dataset.remoteBotKey || '')
+        break
+      case 'remote-bot-avatar-reset':
+        resetRemoteBotAvatar(actionEl.dataset.remoteBotKey || '')
+        break
+      case 'remote-bot-avatar-mascot':
+        selectRemoteBotMascot(
+          actionEl.dataset.remoteBotKey || '',
+          actionEl.dataset.mascotKey || ''
+        )
+        break
+      case 'remote-bot-avatar-color':
+        selectRemoteBotColor(
+          actionEl.dataset.remoteBotKey || '',
+          actionEl.dataset.avatarColor || ''
+        )
         break
       default:
         break
@@ -914,7 +1078,10 @@ function boot(): void {
         // while dragging so the range input under the pointer is not rebuilt,
         // while other sections still receive real updates.
         if (scaleDraft !== null && current) {
-          current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+          setCurrentState({
+            ...current,
+            settings: { ...current.settings, islandScale: scaleDraft }
+          })
         }
       }
       render()

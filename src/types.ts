@@ -68,6 +68,8 @@ export interface IslandItemView {
   /** Bot `Needs you` question / item description, when available. */
   question?: string
   botName?: string
+  /** Stable Orca Bot id, when the host exposes one. */
+  botId?: string
   itemNumber?: number
   /** Remote server display name for paired Remote Orca Server entries. */
   hostLabel?: string
@@ -201,6 +203,34 @@ export interface RemoteMonitorView {
   serverList: RemoteServerStatusView[]
 }
 
+/** Manual mascot override chosen in the console for one remote Bot. */
+export interface RemoteBotAvatarOverride {
+  avatar: string
+  avatarColor?: string
+}
+
+/** Console-only summary of a discovered remote Bot and its effective avatar. */
+export interface RemoteBotSummary {
+  key: string
+  botId?: string
+  name: string
+  serverName: string
+  selector: string
+  autoAvatar?: string | null
+  autoAvatarColor?: string | null
+  effectiveAvatarKey?: string
+  effectiveAvatarBg?: string
+  effectiveAvatarEmoji?: string
+  hasOverride: boolean
+}
+
+/** One locally installed Orca mascot offered in the console picker. */
+export interface AvailableMascot {
+  id: string
+  key: string
+  dataUri: string
+}
+
 export interface IslandStateView {
   generatedAt: number
   settings: IslandSettings
@@ -211,6 +241,10 @@ export interface IslandStateView {
   botMonitor: BotMonitorView
   /** Paired Remote Orca Server polling status (panel console). */
   remoteMonitor?: RemoteMonitorView
+  /** Remote Bot avatar metadata for the console panel only (never sent to the helper). */
+  remoteBots?: RemoteBotSummary[]
+  /** Local Orca mascot thumbnails for the console panel only (never sent to the helper). */
+  availableMascots?: AvailableMascot[]
   /** True when the floating island helper is not running; the plugin still
    *  works through the status bar, panel and notifications. */
   degraded: boolean

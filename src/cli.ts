@@ -35,7 +35,14 @@ export interface BotInfo {
   remote: boolean
   /** Paired remote server details, present only for remote bots. */
   server?: BotServerInfo
+  /** Forward-compatible avatar spec (`mascot:<ID>` or a short emoji), when present and valid. */
+  avatar?: string | null
+  /** Forward-compatible mascot background colour (`#rrggbb`), when present and valid. */
+  avatarColor?: string | null
 }
+
+export const MAX_BOT_AVATAR_LENGTH = 256
+export const MAX_BOT_AVATAR_COLOR_LENGTH = 16
 
 export type BotItemStatus = 'planned' | 'in_progress' | 'waiting' | 'needs_you' | 'done' | 'canceled'
 
@@ -422,6 +429,42 @@ function asNullableNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+/** Cleans an optional forward-compatible `bot list` string field. Malformed
+ *  values (non-string, empty, over-long, control characters) are ignored so a
+ *  bad optional field never drops the whole Bot row. */
+function optionalBotField(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLength) return undefined
+  return trimmed
+}
+
+/** Normalizes one `orca bot list --json` entry. Returns null for unusable rows. */
+export function toBot(raw: unknown): BotInfo | null {
+  if (!isRecord(raw)) return null
+  const name = asString(raw.name).trim()
+  if (!name) return null
+  const server = isRecord(raw.server)
+    ? {
+        name: textField(raw.server.name, 160) || textField(raw.server.on, 160),
+        on: textField(raw.server.on, 160) || textField(raw.server.name, 160)
+      }
+    : null
+  const avatar = optionalBotField(raw.avatar, MAX_BOT_AVATAR_LENGTH)
+  const avatarColor = optionalBotField(raw.avatarColor, MAX_BOT_AVATAR_COLOR_LENGTH)
+  return {
+    id: asString(raw.id),
+    name,
+    agent: asString(raw.agent),
+    paused: raw.paused === true,
+    remote: isRecord(raw.server),
+    ...(server && (server.name || server.on) ? { server } : {}),
+    ...(avatar !== undefined ? { avatar } : {}),
+    ...(avatarColor !== undefined ? { avatarColor } : {})
+  }
+}
+
 export function normalizeItemStatus(raw: unknown): BotItemStatus | 'unknown' {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase().replace(/-/g, '_') : ''
   switch (value) {
@@ -798,25 +841,8 @@ export class OrcaCli {
       throw new OrcaCliError('cli_bad_output', 'orca bot list 返回的机器人列表格式异常。')
     }
     return result.bots.flatMap((raw) => {
-      if (!isRecord(raw)) return []
-      const name = asString(raw.name).trim()
-      if (!name) return []
-      const server = isRecord(raw.server)
-        ? {
-            name: textField(raw.server.name, 160) || textField(raw.server.on, 160),
-            on: textField(raw.server.on, 160) || textField(raw.server.name, 160)
-          }
-        : null
-      return [
-        {
-          id: asString(raw.id),
-          name,
-          agent: asString(raw.agent),
-          paused: raw.paused === true,
-          remote: isRecord(raw.server),
-          ...(server && (server.name || server.on) ? { server } : {})
-        }
-      ]
+      const bot = toBot(raw)
+      return bot ? [bot] : []
     })
   }
 

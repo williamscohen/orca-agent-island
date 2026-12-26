@@ -37,6 +37,13 @@ export interface IslandThemeSyncInput {
   mode: ThemeMode
 }
 
+export interface IslandRemoteBotAvatarInput {
+  key: string
+  /** `mascot:<ID>` to override, or `null` to restore automatic resolution. */
+  avatar: string | null
+  avatarColor?: string | null
+}
+
 /** Every request name the worker registers with `orca.panels.handle`. */
 export const PANEL_REQUEST_NAMES = [
   'island.getState',
@@ -48,7 +55,8 @@ export const PANEL_REQUEST_NAMES = [
   'island.theme.sync',
   'island.helper.download',
   'island.helper.restart',
-  'island.position.reset'
+  'island.position.reset',
+  'island.remoteBotAvatar.set'
 ] as const
 
 export type PanelRequestName = (typeof PANEL_REQUEST_NAMES)[number]
@@ -79,6 +87,10 @@ declare module 'orca' {
     }
     'island.position.reset': {
       input: Record<string, never> | undefined
+      output: IslandActionResult
+    }
+    'island.remoteBotAvatar.set': {
+      input: IslandRemoteBotAvatarInput
       output: IslandActionResult
     }
   }

@@ -8,6 +8,16 @@
     '<circle class="ring-arc" cx="22" cy="22" r="19"></circle>' +
     '</svg>';
 
+  /* Dedicated Bot fallback glyph (static inline SVG; no XML namespaces, URLs or handlers). */
+  var BOT_FALLBACK_SVG =
+    '<svg class="bot-fallback-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<rect x="4" y="7.5" width="16" height="12" rx="3"></rect>' +
+    '<path d="M12 3v4.5"></path>' +
+    '<circle cx="9" cy="13" r="1.1"></circle>' +
+    '<circle cx="15" cy="13" r="1.1"></circle>' +
+    '<path d="M9.5 16.6h5"></path>' +
+    '</svg>';
+
   /* Original brand SVG glyphs (paths/colors identical to src/agent-brand-data.json;
      no XML namespace attributes, no URLs, no external resources). */
   var BRAND_ICONS = {
@@ -651,6 +661,10 @@
          legacy hand-drawn glyph); setAvatar() repaints once it arrives. */
       return { kind: 'brand-pending', key: key, text: initialOf(name) };
     }
+    if (item.kind === 'bot') {
+      /* Bots never fall back to a Coding Agent brand mark. */
+      return { kind: 'bot-fallback' };
+    }
     var brand = brandSvgFor(item.agent);
     if (brand) {
       return { kind: 'brand', key: brand.key, svg: brand.svg };
@@ -703,6 +717,13 @@
       container.setAttribute('data-avatar-key', mode.key);
       container.className = baseClass + ' avatar-brand-pending';
       container.appendChild(el('span', 'avatar-glyph', mode.text));
+    } else if (mode.kind === 'bot-fallback') {
+      container.setAttribute('data-avatar-key', '');
+      container.className = baseClass + ' avatar-bot-fallback';
+      container.style.backgroundColor = '';
+      var botGlyph = el('span', 'avatar-glyph');
+      botGlyph.innerHTML = BOT_FALLBACK_SVG;
+      container.appendChild(botGlyph);
     } else {
       container.setAttribute('data-avatar-key', '');
       container.style.backgroundColor = mode.bg;

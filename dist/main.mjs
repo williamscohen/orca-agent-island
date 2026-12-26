@@ -2107,6 +2107,8 @@ function describeError(error) {
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 as winPath } from "node:path";
+var MAX_BOT_AVATAR_LENGTH = 256;
+var MAX_BOT_AVATAR_COLOR_LENGTH = 16;
 var MAX_BOT_NAME_LENGTH = 256;
 var MAX_WINDOW_KEY_LENGTH = 128;
 var CONTROL_CHARS_PATTERN2 = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
@@ -2256,6 +2258,34 @@ function asString(value) {
 }
 function asNullableNumber(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+function optionalBotField(value, maxLength) {
+  if (typeof value !== "string") return void 0;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(value)) return void 0;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLength) return void 0;
+  return trimmed;
+}
+function toBot(raw) {
+  if (!isRecord3(raw)) return null;
+  const name = asString(raw.name).trim();
+  if (!name) return null;
+  const server = isRecord3(raw.server) ? {
+    name: textField(raw.server.name, 160) || textField(raw.server.on, 160),
+    on: textField(raw.server.on, 160) || textField(raw.server.name, 160)
+  } : null;
+  const avatar = optionalBotField(raw.avatar, MAX_BOT_AVATAR_LENGTH);
+  const avatarColor = optionalBotField(raw.avatarColor, MAX_BOT_AVATAR_COLOR_LENGTH);
+  return {
+    id: asString(raw.id),
+    name,
+    agent: asString(raw.agent),
+    paused: raw.paused === true,
+    remote: isRecord3(raw.server),
+    ...server && (server.name || server.on) ? { server } : {},
+    ...avatar !== void 0 ? { avatar } : {},
+    ...avatarColor !== void 0 ? { avatarColor } : {}
+  };
 }
 function normalizeItemStatus(raw) {
   const value = typeof raw === "string" ? raw.trim().toLowerCase().replace(/-/g, "_") : "";
@@ -2540,23 +2570,8 @@ var OrcaCli = class {
       throw new OrcaCliError("cli_bad_output", "orca bot list 返回的机器人列表格式异常。");
     }
     return result.bots.flatMap((raw) => {
-      if (!isRecord3(raw)) return [];
-      const name = asString(raw.name).trim();
-      if (!name) return [];
-      const server = isRecord3(raw.server) ? {
-        name: textField(raw.server.name, 160) || textField(raw.server.on, 160),
-        on: textField(raw.server.on, 160) || textField(raw.server.name, 160)
-      } : null;
-      return [
-        {
-          id: asString(raw.id),
-          name,
-          agent: asString(raw.agent),
-          paused: raw.paused === true,
-          remote: isRecord3(raw.server),
-          ...server && (server.name || server.on) ? { server } : {}
-        }
-      ];
+      const bot = toBot(raw);
+      return bot ? [bot] : [];
     });
   }
   /** Lists one bot's open items (`orca bot item list --bot <name> --json`). */
@@ -3729,6 +3744,7 @@ function describeError2(error) {
 
 // src/bot-avatar.ts
 import { createHash } from "node:crypto";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -3736,10 +3752,17 @@ var MAX_BOT_FOLDERS = 64;
 var MAX_BOT_JSON_BYTES = 64 * 1024;
 var MAX_MASCOT_BYTES = 64 * 1024;
 var MAX_UPLOAD_BYTES = 160 * 1024;
+var MAX_AVAILABLE_MASCOTS = 32;
+var MAX_MASCOT_DIR_ENTRIES = 8192;
+var DEFAULT_MASCOT_LIST_CACHE_TTL_MS = 6e4;
 var DEFAULT_MASCOT_BG = "#b3dbf4";
+var MAX_BOT_AVATAR_SPEC_CHARS = 256;
 var MASCOT_ID_PATTERN = /^[A-Z][0-9]{1,2}$/;
 var PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 var CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+var SPEC_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/;
+var SPEC_CONTROL_CHARS_GLOBAL = /[\u0000-\u001f\u007f-\u009f]/g;
+var URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
 function errorCode(error) {
   if (error && typeof error === "object" && "code" in error) {
     const code = error.code;
@@ -3766,6 +3789,23 @@ function hasWebpMagic(bytes) {
 }
 function hasPngMagic(bytes) {
   return bytesEndWith(bytes, PNG_MAGIC);
+}
+function parseMascotFileName(name) {
+  if (typeof name !== "string") return null;
+  if (name.includes("-rim-") || name.includes("-cut-")) return null;
+  const match = /^([A-Z][0-9]{1,2})-[A-Za-z0-9_-]+\.webp$/.exec(name);
+  return match ? match[1] : null;
+}
+function compareMascotIds(a, b) {
+  const letterA = a.slice(0, 1);
+  const letterB = b.slice(0, 1);
+  if (letterA !== letterB) return letterA < letterB ? -1 : 1;
+  const numberA = Number(a.slice(1));
+  const numberB = Number(b.slice(1));
+  if (Number.isFinite(numberA) && Number.isFinite(numberB) && numberA !== numberB) {
+    return numberA - numberB;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 function assetDirForResources(resourcesDir) {
   return path.join(resourcesDir, "app.asar.unpacked", "out", "renderer", "assets");
@@ -3898,7 +3938,6 @@ var BotAvatarStore = class {
   }
   async findMascotFile(id) {
     const candidates = resolveOrcaAssetsDirCandidates(this.options);
-    const pattern = new RegExp(`^${id}-[A-Za-z0-9_-]+\\.webp$`);
     for (const assetsDir of candidates) {
       let entries;
       try {
@@ -3907,8 +3946,7 @@ var BotAvatarStore = class {
         continue;
       }
       for (const name of entries) {
-        if (!pattern.test(name)) continue;
-        if (name.includes("-rim-") || name.includes("-cut-")) continue;
+        if (parseMascotFileName(name) !== id) continue;
         const filePath = path.join(assetsDir, name);
         if (!isWithin(assetsDir, filePath)) continue;
         try {
@@ -4146,6 +4184,126 @@ function isWorkspaceInBotFolder(workspacePath, botsRoot, folder) {
   const rel = path.relative(base, target);
   if (rel === "") return true;
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+function readBoundedRegularSync(filePath, maxBytes, parentDir) {
+  if (!isWithin(parentDir, filePath)) return null;
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.isSymbolicLink()) return null;
+    if (info.size > maxBytes) return null;
+    const bytes = readFileSync(filePath);
+    if (bytes.length > maxBytes) return null;
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+function collectMascotFilesSync(assetsDir) {
+  let entries;
+  try {
+    entries = readdirSync(assetsDir);
+  } catch {
+    return [];
+  }
+  const bounded = entries.length > MAX_MASCOT_DIR_ENTRIES ? entries.slice(0, MAX_MASCOT_DIR_ENTRIES) : entries;
+  const files = [];
+  for (const name of bounded) {
+    const id = parseMascotFileName(name);
+    if (id) files.push({ id, name });
+  }
+  files.sort((a, b) => {
+    const byId = compareMascotIds(a.id, b.id);
+    if (byId !== 0) return byId;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  return files;
+}
+function loadMascotSpecSync(mascotId, avatarColor, options) {
+  if (!MASCOT_ID_PATTERN.test(mascotId)) return null;
+  const candidates = resolveOrcaAssetsDirCandidates(options);
+  for (const assetsDir of candidates) {
+    const matches = collectMascotFilesSync(assetsDir).filter((file) => file.id === mascotId);
+    for (const file of matches) {
+      const filePath = path.join(assetsDir, file.name);
+      const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir);
+      if (!bytes || !hasWebpMagic(bytes)) continue;
+      return {
+        avatarKey: `mascot:${mascotId}`,
+        avatarBg: isAvatarBg(avatarColor) ? avatarColor : DEFAULT_MASCOT_BG,
+        dataUri: `data:image/webp;base64,${bytes.toString("base64")}`
+      };
+    }
+  }
+  return null;
+}
+function loadUploadSpecSync(version, uploadDir) {
+  if (!uploadDir) return null;
+  const uploadPath = path.join(uploadDir, "avatar.png");
+  const bytes = readBoundedRegularSync(uploadPath, MAX_UPLOAD_BYTES, uploadDir);
+  if (!bytes || !hasPngMagic(bytes)) return null;
+  return {
+    avatarKey: uploadKey(version, bytes),
+    dataUri: `data:image/png;base64,${bytes.toString("base64")}`
+  };
+}
+function resolveAvatarSpec(avatar, avatarColor, options = {}) {
+  if (typeof avatar !== "string") return null;
+  const trimmed = avatar.trim();
+  if (!trimmed || trimmed.length > MAX_BOT_AVATAR_SPEC_CHARS) return null;
+  if (trimmed.startsWith("mascot:")) {
+    return loadMascotSpecSync(trimmed.slice("mascot:".length), avatarColor, options);
+  }
+  if (trimmed.startsWith("upload:")) {
+    return loadUploadSpecSync(trimmed.slice("upload:".length), options.uploadDir);
+  }
+  if (URL_SCHEME_PATTERN.test(trimmed) || trimmed.startsWith("//") || SPEC_CONTROL_CHARS.test(trimmed)) {
+    if (!SPEC_CONTROL_CHARS.test(trimmed)) return null;
+    const controlStripped = trimmed.replace(SPEC_CONTROL_CHARS_GLOBAL, "");
+    if (URL_SCHEME_PATTERN.test(controlStripped) || controlStripped.startsWith("//")) return null;
+    const emoji2 = sanitizeEmoji(controlStripped);
+    return emoji2 ? { avatarEmoji: emoji2 } : null;
+  }
+  const emoji = sanitizeEmoji(trimmed);
+  return emoji ? { avatarEmoji: emoji } : null;
+}
+var mascotListCache = null;
+function listAvailableMascots(options = {}) {
+  const candidates = resolveOrcaAssetsDirCandidates(options);
+  const cacheKey = candidates.map((dir) => path.resolve(dir)).join("\n");
+  const ttl = typeof options.cacheTtlMs === "number" && Number.isFinite(options.cacheTtlMs) ? Math.max(0, Math.trunc(options.cacheTtlMs)) : DEFAULT_MASCOT_LIST_CACHE_TTL_MS;
+  if (ttl === 0) mascotListCache = null;
+  const now = options.now ? options.now() : Date.now();
+  if (ttl > 0 && mascotListCache && mascotListCache.key === cacheKey && now - mascotListCache.at >= 0 && now - mascotListCache.at < ttl && mascotListCache.items.length <= MAX_AVAILABLE_MASCOTS) {
+    return mascotListCache.items.map((item) => ({ ...item }));
+  }
+  const byId = /* @__PURE__ */ new Map();
+  for (const assetsDir of candidates) {
+    if (byId.size >= MAX_AVAILABLE_MASCOTS) break;
+    const files = collectMascotFilesSync(assetsDir);
+    for (const file of files) {
+      if (byId.size >= MAX_AVAILABLE_MASCOTS) break;
+      if (byId.has(file.id)) continue;
+      const filePath = path.join(assetsDir, file.name);
+      const bytes = readBoundedRegularSync(filePath, MAX_MASCOT_BYTES, assetsDir);
+      if (!bytes || !hasWebpMagic(bytes)) continue;
+      const key = `mascot:${file.id}`;
+      if (!isAvatarKey(key)) continue;
+      byId.set(file.id, {
+        id: file.id,
+        key,
+        dataUri: `data:image/webp;base64,${bytes.toString("base64")}`
+      });
+    }
+  }
+  const items = [...byId.values()].sort((a, b) => compareMascotIds(a.id, b.id));
+  if (ttl > 0) {
+    mascotListCache = {
+      key: cacheKey,
+      at: now,
+      items: items.map((item) => Object.freeze({ ...item }))
+    };
+  }
+  return items.map((item) => ({ ...item }));
 }
 function applyBotAvatarFields(item, record) {
   if (!record) return item;
@@ -4432,6 +4590,25 @@ var BotTracker = class {
     } catch {
       return void 0;
     }
+  }
+  /** Paired remote Bots from the latest `bot list` poll (including avatar
+   *  fields), in discovery order. */
+  getRemoteBots() {
+    const bots = [];
+    for (const bot of this.latestBots) {
+      if (!bot.remote || !bot.server) continue;
+      const selector = remoteSelectorFor(bot.server);
+      if (!selector) continue;
+      bots.push({
+        id: bot.id,
+        name: bot.name,
+        server: { name: bot.server.name || selector, on: selector },
+        selector,
+        ...bot.avatar !== void 0 ? { avatar: bot.avatar } : {},
+        ...bot.avatarColor !== void 0 ? { avatarColor: bot.avatarColor } : {}
+      });
+    }
+    return bots;
   }
   /** Updates adaptive inputs and reschedules the timer when necessary. */
   setAdaptiveState(state) {
@@ -4872,6 +5049,7 @@ var BotTracker = class {
       ...target ? { target } : {},
       ...question ? { question } : {},
       botName: bot.name,
+      ...bot.id ? { botId: bot.id } : {},
       itemNumber: item.number,
       ...environment ? { hostLabel: clipText(serverName, 120) } : {}
     };
@@ -4912,6 +5090,7 @@ var BotTracker = class {
         ...environmentId ? { environmentId } : {}
       },
       botName: bot.name,
+      ...bot.id ? { botId: bot.id } : {},
       ...environment ? { hostLabel: clipText(serverName, 120) } : {}
     };
     const view = applyBotAvatarFields(baseView, this.avatarFor(bot));
@@ -7304,7 +7483,8 @@ var PANEL_REQUEST_NAMES = [
   "island.theme.sync",
   "island.helper.download",
   "island.helper.restart",
-  "island.position.reset"
+  "island.position.reset",
+  "island.remoteBotAvatar.set"
 ];
 var PANEL_STATE_EVENT = "island.state";
 
@@ -7465,7 +7645,258 @@ var VISIBLE_STORAGE_KEY = "islandVisible";
 var HELPER_ENABLED_STORAGE_KEY = "helperEnabled";
 var THEME_STORAGE_KEY = "islandTheme";
 var POSITION_STORAGE_KEY = "islandPosition";
+var REMOTE_BOT_AVATARS_STORAGE_KEY = "remoteBotAvatars";
+var MAX_REMOTE_BOT_AVATAR_OVERRIDES = 64;
+var MAX_REMOTE_BOT_AVATAR_KEY_LENGTH = 256;
+var MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS = 128 * 1024;
+var PANEL_POST_MAX_BYTES_BUDGET = 200 * 1024;
 var NOTIFY_COOLDOWN_MS = 1200;
+var REMOTE_BOT_KEY_PATTERN = /^[\p{L}\p{N}:._@+-]+$/u;
+var REMOTE_BOT_KEY_INVALID_RUN = /[^\p{L}\p{N}:._@+-]+/gu;
+var REMOTE_BOT_KEY_DANGEROUS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
+function isSafeRemoteBotKeyString(value) {
+  if (value.length < 1 || value.length > MAX_REMOTE_BOT_AVATAR_KEY_LENGTH) return false;
+  if (value !== value.trim()) return false;
+  if (!REMOTE_BOT_KEY_PATTERN.test(value)) return false;
+  if (REMOTE_BOT_KEY_DANGEROUS.has(value)) return false;
+  return true;
+}
+function isValidRemoteBotAvatarKey(value) {
+  return typeof value === "string" && isSafeRemoteBotKeyString(value);
+}
+function isValidRemoteBotOverrideAvatar(value) {
+  if (typeof value !== "string" || !value.startsWith("mascot:")) return false;
+  return MASCOT_ID_PATTERN.test(value.slice("mascot:".length));
+}
+function sanitizeRemoteKeyPart(value) {
+  return value.replace(REMOTE_BOT_KEY_INVALID_RUN, "_").replace(/^_+|_+$/g, "").slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH);
+}
+function makeRemoteBotKey(parts) {
+  const botId = parts.botId ? sanitizeRemoteKeyPart(parts.botId) : "";
+  const name = parts.name ? sanitizeRemoteKeyPart(parts.name) : "";
+  const selector = parts.selector ? sanitizeRemoteKeyPart(parts.selector) : "";
+  const hostLabel = parts.hostLabel ? sanitizeRemoteKeyPart(parts.hostLabel) : "";
+  let key = "";
+  if (botId) key = `bot:${botId}`;
+  else if (selector && name) key = `remote:${selector}:${name}`;
+  else if (hostLabel && name) key = `remote:${hostLabel}:${name}`;
+  else if (name) key = `remote:${name}`;
+  else key = `remote:${sanitizeRemoteKeyPart(parts.itemId ?? "bot") || "bot"}`;
+  if (key.length > MAX_REMOTE_BOT_AVATAR_KEY_LENGTH) {
+    key = key.slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH);
+  }
+  if (!isSafeRemoteBotKeyString(key)) {
+    const cleaned = key.replace(REMOTE_BOT_KEY_INVALID_RUN, "_").replace(/^_+|_+$/g, "").slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH);
+    key = isSafeRemoteBotKeyString(cleaned) ? cleaned : `remote:${cleaned.length}`;
+  }
+  return key;
+}
+function sanitizeRemoteBotAvatars(raw) {
+  let value = raw;
+  if (typeof value === "string") {
+    if (value.length > MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS) return {};
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return {};
+    }
+  }
+  if (!isRecord4(value)) return {};
+  const out = {};
+  const keys = Object.keys(value).sort();
+  let count = 0;
+  for (const key of keys) {
+    if (count >= MAX_REMOTE_BOT_AVATAR_OVERRIDES) break;
+    if (!isValidRemoteBotAvatarKey(key)) continue;
+    const entry = value[key];
+    if (!isRecord4(entry) || Array.isArray(entry)) continue;
+    const avatar = entry.avatar;
+    if (!isValidRemoteBotOverrideAvatar(avatar)) continue;
+    const rawColor = entry.avatarColor;
+    let avatarColor;
+    if (rawColor !== void 0 && rawColor !== null) {
+      if (!isAvatarBg(rawColor)) continue;
+      avatarColor = rawColor;
+    }
+    out[key] = avatarColor ? { avatar, avatarColor } : { avatar };
+    count += 1;
+  }
+  return out;
+}
+function stripRemotePrefix(label) {
+  return label.replace(/^远程\s*/, "").trim();
+}
+function parseStructuredRemoteBotId(id) {
+  const parts = id.split(":");
+  if (parts[0] === "remote" && parts.length >= 4 && (parts[1] === "bot" || parts[1] === "bot_home")) {
+    const selector2 = parts[2];
+    if (!isValidEnvironmentSelector(selector2)) return null;
+    const botName2 = parts.slice(3).join(":");
+    return { selector: selector2, ...botName2 ? { botName: botName2 } : {} };
+  }
+  if (parts[0] !== "bot") return null;
+  if (parts[1] === "home") {
+    if (parts.length < 4) return null;
+    const selector2 = parts[2];
+    if (!isValidEnvironmentSelector(selector2)) return null;
+    const botName2 = parts.slice(3).join(":");
+    return { selector: selector2, ...botName2 ? { botName: botName2 } : {} };
+  }
+  if (parts[1] !== "item" && parts[1] !== "chat") return null;
+  if (parts.length < 5) return null;
+  const selector = parts[2];
+  if (!isValidEnvironmentSelector(selector)) return null;
+  const botName = parts.slice(3, parts.length - 1).join(":");
+  return { selector, ...botName ? { botName } : {} };
+}
+function isRemoteBotItem(item) {
+  if (item.kind !== "bot") return false;
+  if (typeof item.hostLabel === "string" && item.hostLabel.trim()) return true;
+  const target = item.target;
+  if (target && typeof target === "object" && "environment" in target && typeof target.environment === "string" && target.environment.trim()) {
+    return true;
+  }
+  return typeof item.id === "string" && item.id.startsWith("remote:");
+}
+function readRemoteBotTargetBotId(item) {
+  const target = item.target;
+  if (!target || target.type !== "bot_chat") return void 0;
+  if (!("botId" in target)) return void 0;
+  const raw = target.botId;
+  if (typeof raw !== "string") return void 0;
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return void 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  return trimmed.slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH);
+}
+function matchRemoteBotMeta(item, fields, metas) {
+  const itemBotId = typeof item.botId === "string" ? item.botId.trim() : "";
+  const botId = itemBotId || readRemoteBotTargetBotId(item) || fields.botId || "";
+  if (botId) {
+    const match = metas.find((meta) => meta.id && meta.id === botId);
+    if (match) return match;
+  }
+  const name = fields.name.trim().toLowerCase();
+  if (!name) return void 0;
+  if (fields.selector) {
+    const match = metas.find(
+      (meta) => meta.name.trim().toLowerCase() === name && meta.selector === fields.selector
+    );
+    if (match) return match;
+  }
+  if (fields.serverName) {
+    const server = fields.serverName.trim().toLowerCase();
+    const match = metas.find(
+      (meta) => meta.name.trim().toLowerCase() === name && (meta.server.name || meta.selector).trim().toLowerCase() === server
+    );
+    if (match) return match;
+  }
+  const byName = metas.filter((meta) => meta.name.trim().toLowerCase() === name);
+  return byName.length === 1 ? byName[0] : void 0;
+}
+function describeRemoteBotItem(item, metas = []) {
+  const parsed = parseStructuredRemoteBotId(item.id);
+  const target = item.target;
+  const targetSelector = target && "environment" in target && typeof target.environment === "string" && isValidEnvironmentSelector(target.environment.trim()) ? target.environment.trim() : "";
+  const hostLabel = typeof item.hostLabel === "string" ? item.hostLabel.trim() : "";
+  const strippedHostLabel = stripRemotePrefix(hostLabel);
+  const selector = targetSelector || parsed?.selector || (strippedHostLabel && isValidEnvironmentSelector(strippedHostLabel) ? strippedHostLabel : "");
+  const botName = (typeof item.botName === "string" ? item.botName.trim() : "") || (parsed?.botName ? parsed.botName.trim() : "") || (item.title ? item.title.trim() : "") || "Bot";
+  const rawServerName = strippedHostLabel || selector;
+  const botId = (typeof item.botId === "string" ? item.botId.trim() : "") || readRemoteBotTargetBotId(item) || void 0;
+  const meta = matchRemoteBotMeta(
+    item,
+    { ...botId ? { botId } : {}, name: botName, selector, serverName: rawServerName },
+    metas
+  );
+  const finalName = meta?.name?.trim() || botName;
+  const finalSelector = meta?.selector || selector;
+  const finalServerName = (meta ? meta.server.name || meta.selector : "") || rawServerName || finalSelector || "";
+  const finalBotId = meta?.id?.trim() || botId;
+  const key = meta ? makeRemoteBotKey({
+    ...meta.id ? { botId: meta.id } : {},
+    selector: meta.selector,
+    name: meta.name,
+    hostLabel: meta.server.name || meta.selector
+  }) : makeRemoteBotKey({
+    ...finalBotId ? { botId: finalBotId } : {},
+    selector: finalSelector,
+    hostLabel: strippedHostLabel || hostLabel,
+    name: finalName,
+    itemId: item.id
+  });
+  return {
+    key,
+    ...finalBotId ? { botId: finalBotId } : {},
+    name: finalName,
+    serverName: finalServerName,
+    selector: finalSelector,
+    ...meta ? { meta } : {}
+  };
+}
+function resolveRemoteBotVisual(key, autoAvatar, autoAvatarColor, overrides, options) {
+  const hasOverride = Object.prototype.hasOwnProperty.call(overrides, key);
+  const override = hasOverride ? overrides[key] : void 0;
+  if (override && isValidRemoteBotOverrideAvatar(override.avatar)) {
+    const resolved = resolveAvatarSpec(override.avatar, override.avatarColor ?? void 0, options);
+    if (resolved?.avatarKey && resolved.dataUri) {
+      return {
+        avatarKey: resolved.avatarKey,
+        avatarBg: isAvatarBg(resolved.avatarBg) ? resolved.avatarBg : DEFAULT_MASCOT_BG,
+        dataUri: resolved.dataUri,
+        hasOverride
+      };
+    }
+    return { hasOverride };
+  }
+  if (typeof autoAvatar === "string" && autoAvatar.trim()) {
+    const resolved = resolveAvatarSpec(autoAvatar, autoAvatarColor ?? void 0, options);
+    if (resolved?.avatarKey && resolved.dataUri) {
+      return {
+        avatarKey: resolved.avatarKey,
+        ...isAvatarBg(resolved.avatarBg) ? { avatarBg: resolved.avatarBg } : {},
+        dataUri: resolved.dataUri,
+        hasOverride
+      };
+    }
+    if (resolved?.avatarEmoji) {
+      return { avatarEmoji: resolved.avatarEmoji, hasOverride };
+    }
+  }
+  return { hasOverride };
+}
+function applyRemoteBotVisual(item, visual) {
+  const existingNonBrandKey = item.avatarKey && !item.avatarKey.startsWith("brand:") ? item.avatarKey : "";
+  if (!visual.avatarKey && !visual.avatarEmoji && existingNonBrandKey) return item;
+  const next = { ...item };
+  delete next.avatarKey;
+  delete next.avatarBg;
+  delete next.avatarEmoji;
+  if (visual.avatarKey) {
+    next.avatarKey = visual.avatarKey;
+    if (isAvatarBg(visual.avatarBg)) next.avatarBg = visual.avatarBg;
+  } else if (visual.avatarEmoji) {
+    next.avatarEmoji = visual.avatarEmoji;
+  }
+  return next;
+}
+function remoteBotSummary(descriptor, visual) {
+  return {
+    key: descriptor.key,
+    ...descriptor.botId ? { botId: descriptor.botId } : {},
+    name: descriptor.name,
+    serverName: descriptor.serverName,
+    selector: descriptor.selector,
+    ...descriptor.meta ? {
+      autoAvatar: descriptor.meta.avatar ?? null,
+      autoAvatarColor: descriptor.meta.avatarColor ?? null
+    } : {},
+    ...visual.avatarKey ? { effectiveAvatarKey: visual.avatarKey } : {},
+    ...visual.avatarKey && isAvatarBg(visual.avatarBg) ? { effectiveAvatarBg: visual.avatarBg } : {},
+    ...visual.avatarEmoji ? { effectiveAvatarEmoji: visual.avatarEmoji } : {},
+    hasOverride: visual.hasOverride
+  };
+}
 var BOT_CHAT_PANE_PATTERN = /^structured-agent-session-([0-9a-f-]{36}):/i;
 function botChatIdFromPane(item, paneKey) {
   const candidates = [
@@ -7504,6 +7935,29 @@ function matchBotRecordForAgentItem(item, workspacePath, snapshot) {
   }
   return void 0;
 }
+function buildPanelPushState(state, maxBytes = PANEL_POST_MAX_BYTES_BUDGET) {
+  const pushState = { ...state };
+  const catalogMascotKeys = /* @__PURE__ */ new Set();
+  if (Array.isArray(state.availableMascots)) {
+    for (const mascot of state.availableMascots) {
+      if (mascot && typeof mascot.key === "string" && mascot.key.startsWith("mascot:")) {
+        catalogMascotKeys.add(mascot.key);
+      }
+    }
+  }
+  delete pushState.availableMascots;
+  if (state.avatars && typeof state.avatars === "object" && !Array.isArray(state.avatars)) {
+    const avatars = { ...state.avatars };
+    for (const key of Object.keys(avatars)) {
+      if (key.startsWith("mascot:") && catalogMascotKeys.has(key)) delete avatars[key];
+    }
+    pushState.avatars = avatars;
+  }
+  if (Buffer.byteLength(JSON.stringify(pushState), "utf8") > maxBytes) {
+    delete pushState.avatars;
+  }
+  return pushState;
+}
 function panelStateSignature(state) {
   const items = state.items.map((item) => {
     const terminal = item.state === "done" || item.state === "failed";
@@ -7523,6 +7977,8 @@ function panelStateSignature(state) {
       lastOkAt: void 0
     }))
   } : void 0;
+  const remoteBots = state.remoteBots ?? [];
+  const availableMascots = (state.availableMascots ?? []).map((mascot) => mascot.key).sort();
   return JSON.stringify({
     settings: state.settings,
     islandVisible: state.islandVisible,
@@ -7531,6 +7987,8 @@ function panelStateSignature(state) {
     helper: state.helper,
     botMonitor,
     remoteMonitor,
+    remoteBots,
+    availableMascots,
     degraded: state.degraded,
     degradedReason: state.degradedReason,
     protocolVersion: state.protocolVersion,
@@ -7596,6 +8054,7 @@ function mergedAgentBotChat(agent, botChat) {
   };
 }
 function withBrandAvatarFallback(item) {
+  if (item.kind === "bot") return item;
   if (item.avatarKey || item.avatarEmoji) return item;
   const brand = agentBrandIconFor(item.agent);
   if (!brand || brand.kind !== "png") return item;
@@ -7849,6 +8308,7 @@ var AgentIslandRuntime = class {
   adaptiveChanged = false;
   settings = { ...DEFAULT_SETTINGS };
   customPosition = null;
+  remoteBotAvatars = {};
   islandVisible = true;
   helperEnabled = false;
   theme = "dark";
@@ -7906,6 +8366,7 @@ var AgentIslandRuntime = class {
       ...overrides.homeDir !== void 0 ? { homeDir: overrides.homeDir } : {},
       ...overrides.env ? { env: overrides.env } : {},
       ...overrides.nodePlatform ? { platform: overrides.nodePlatform } : {},
+      ...overrides.avatarAssetsDir !== void 0 ? { orcaAssetsDir: overrides.avatarAssetsDir } : {},
       log: (message) => log(message)
     });
     const cliBridge = {
@@ -8113,6 +8574,34 @@ var AgentIslandRuntime = class {
       this.customPosition = sanitizeStoredPosition(position);
     } catch (error) {
       this.log(`读取 islandPosition 失败：${describeError5(error)}`);
+    }
+    try {
+      const remoteBotAvatars = await this.orca.storage.get(REMOTE_BOT_AVATARS_STORAGE_KEY);
+      this.remoteBotAvatars = sanitizeRemoteBotAvatars(remoteBotAvatars);
+    } catch (error) {
+      this.log(`读取 ${REMOTE_BOT_AVATARS_STORAGE_KEY} 失败：${describeError5(error)}`);
+    }
+  }
+  /** Local mascot/asset options shared by the resolver and picker cache. */
+  avatarSpecOptions() {
+    const overrides = this.overrides;
+    return {
+      ...overrides.homeDir !== void 0 ? { homeDir: overrides.homeDir } : {},
+      ...overrides.env ? { env: overrides.env } : {},
+      ...overrides.nodePlatform ? { platform: overrides.nodePlatform } : {},
+      ...overrides.avatarAssetsDir !== void 0 ? { orcaAssetsDir: overrides.avatarAssetsDir } : {}
+    };
+  }
+  async persistRemoteBotAvatars() {
+    try {
+      const safe = sanitizeRemoteBotAvatars(this.remoteBotAvatars);
+      this.remoteBotAvatars = safe;
+      await this.orca.storage.set(
+        REMOTE_BOT_AVATARS_STORAGE_KEY,
+        safe
+      );
+    } catch (error) {
+      this.log(`写入 ${REMOTE_BOT_AVATARS_STORAGE_KEY} 失败：${describeError5(error)}`);
     }
   }
   async persistPosition(position) {
@@ -8487,9 +8976,69 @@ var AgentIslandRuntime = class {
   /** Builds the state view shown in the panel. */
   getState() {
     const avatarSnapshot = this.currentAvatarSnapshot();
+    const avatarOptions = this.avatarSpecOptions();
+    const overrides = this.remoteBotAvatars;
+    const remoteBotMetas = this.botTracker.getRemoteBots();
+    const visualByKey = /* @__PURE__ */ new Map();
+    const remoteAvatarDataUris = {};
+    const summaries = /* @__PURE__ */ new Map();
+    const visualFor = (key, autoAvatar, autoAvatarColor) => {
+      const cached = visualByKey.get(key);
+      if (cached) return cached;
+      const visual = resolveRemoteBotVisual(
+        key,
+        autoAvatar,
+        autoAvatarColor,
+        overrides,
+        avatarOptions
+      );
+      visualByKey.set(key, visual);
+      if (visual.avatarKey && visual.dataUri) {
+        remoteAvatarDataUris[visual.avatarKey] = visual.dataUri;
+      }
+      return visual;
+    };
+    for (const meta of remoteBotMetas) {
+      const key = makeRemoteBotKey({
+        ...meta.id ? { botId: meta.id } : {},
+        selector: meta.selector,
+        name: meta.name,
+        hostLabel: meta.server.name || meta.selector
+      });
+      if (summaries.has(key)) continue;
+      const visual = visualFor(key, meta.avatar, meta.avatarColor);
+      summaries.set(
+        key,
+        remoteBotSummary(
+          {
+            key,
+            ...meta.id ? { botId: meta.id } : {},
+            name: meta.name,
+            serverName: (meta.server.name || meta.selector || "").trim() || meta.selector || "",
+            selector: meta.selector,
+            meta
+          },
+          visual
+        )
+      );
+    }
+    const enrichRemoteBot = (item) => {
+      if (!isRemoteBotItem(item)) return item;
+      const descriptor = describeRemoteBotItem(item, remoteBotMetas);
+      const meta = descriptor.meta;
+      const visual = visualFor(
+        descriptor.key,
+        meta ? meta.avatar : void 0,
+        meta ? meta.avatarColor : void 0
+      );
+      if (!summaries.has(descriptor.key)) {
+        summaries.set(descriptor.key, remoteBotSummary(descriptor, visual));
+      }
+      return applyRemoteBotVisual(item, visual);
+    };
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
-    const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback);
-    const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback);
+    const botItems = this.botTracker.getEntries().map(enrichRemoteBot).map(withBrandAvatarFallback);
+    const remoteItems = this.remoteTracker.getEntries().map(enrichRemoteBot).map(withBrandAvatarFallback);
     const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode);
     const counts = countItems(items);
     const referencedAvatarKeys = new Set(
@@ -8498,9 +9047,11 @@ var AgentIslandRuntime = class {
     const avatarSource = avatarSnapshot?.dataUris ?? this.botTracker.getAvatarDataUris();
     const avatars = {};
     for (const key of [...referencedAvatarKeys].sort()) {
-      const uri = brandAvatarDataUri(key) ?? avatarSource[key];
+      const uri = brandAvatarDataUri(key) ?? remoteAvatarDataUris[key] ?? avatarSource[key];
       if (typeof uri === "string" && uri.length > 0) avatars[key] = uri;
     }
+    const remoteBots = [...summaries.values()];
+    const availableMascots = listAvailableMascots(avatarOptions);
     const helper = this.helper.getStatus();
     const botMonitor = this.botTracker.getStatus();
     const remoteMonitor = this.remoteTracker.getStatus();
@@ -8518,6 +9069,8 @@ var AgentIslandRuntime = class {
       helper,
       botMonitor,
       remoteMonitor,
+      remoteBots,
+      availableMascots,
       degraded,
       degradedReason,
       protocolVersion: PROTOCOL_VERSION,
@@ -8566,7 +9119,7 @@ var AgentIslandRuntime = class {
       if (panelSignature !== this.lastPanelStateSignature) {
         this.lastPanelStateSignature = panelSignature;
         try {
-          this.orca.panels.post(PANEL_STATE_EVENT, state);
+          this.orca.panels.post(PANEL_STATE_EVENT, buildPanelPushState(state));
         } catch (error) {
           this.log(`panels.post 失败：${describeError5(error)}`);
         }
@@ -8611,7 +9164,8 @@ var AgentIslandRuntime = class {
       "island.theme.sync": (input) => this.handleThemeSyncRequest(input),
       "island.helper.download": () => this.handleHelperDownloadRequest(),
       "island.helper.restart": () => this.handleHelperRestartRequest(),
-      "island.position.reset": () => this.handlePositionResetRequest()
+      "island.position.reset": () => this.handlePositionResetRequest(),
+      "island.remoteBotAvatar.set": (input) => this.handleRemoteBotAvatarSetRequest(input)
     };
     for (const name of PANEL_REQUEST_NAMES) {
       try {
@@ -8778,6 +9332,63 @@ var AgentIslandRuntime = class {
     this.customPosition = null;
     await this.persistPosition(null);
     this.pushState("position-reset");
+    return { ok: true, state: this.getState() };
+  }
+  async handleRemoteBotAvatarSetRequest(input) {
+    if (!isRecord4(input)) {
+      return { ok: false, error: "invalid_input: 参数格式无效。", state: this.getState() };
+    }
+    const rawKey = input.key;
+    if (!isValidRemoteBotAvatarKey(rawKey)) {
+      return { ok: false, error: "invalid_key: 远程 Bot 标识无效。", state: this.getState() };
+    }
+    const key = rawKey;
+    if (!Object.prototype.hasOwnProperty.call(input, "avatar")) {
+      return { ok: false, error: "invalid_avatar: 缺少 avatar 参数。", state: this.getState() };
+    }
+    const typed = input;
+    const rawColor = typed.avatarColor;
+    let avatarColor;
+    if (rawColor !== void 0 && rawColor !== null) {
+      if (!isAvatarBg(rawColor)) {
+        return {
+          ok: false,
+          error: "invalid_avatar_color: 背景色必须为 #rrggbb 格式或 null。",
+          state: this.getState()
+        };
+      }
+      avatarColor = rawColor;
+    }
+    const rawAvatar = typed.avatar;
+    if (rawAvatar === null) {
+      if (Object.prototype.hasOwnProperty.call(this.remoteBotAvatars, key)) {
+        const next2 = { ...this.remoteBotAvatars };
+        delete next2[key];
+        this.remoteBotAvatars = next2;
+        await this.persistRemoteBotAvatars();
+        this.pushState("remote-bot-avatar");
+      }
+      return { ok: true, state: this.getState() };
+    }
+    if (!isValidRemoteBotOverrideAvatar(rawAvatar)) {
+      return {
+        ok: false,
+        error: "invalid_avatar: 头像必须为合法的本地吉祥物（mascot:<ID>）。",
+        state: this.getState()
+      };
+    }
+    if (!Object.prototype.hasOwnProperty.call(this.remoteBotAvatars, key) && Object.keys(this.remoteBotAvatars).length >= MAX_REMOTE_BOT_AVATAR_OVERRIDES) {
+      return {
+        ok: false,
+        error: `too_many_overrides: 远程 Bot 头像覆盖数量已达上限（${MAX_REMOTE_BOT_AVATAR_OVERRIDES}）。`,
+        state: this.getState()
+      };
+    }
+    const next = { ...this.remoteBotAvatars };
+    next[key] = avatarColor ? { avatar: rawAvatar, avatarColor } : { avatar: rawAvatar };
+    this.remoteBotAvatars = sanitizeRemoteBotAvatars(next);
+    await this.persistRemoteBotAvatars();
+    this.pushState("remote-bot-avatar");
     return { ok: true, state: this.getState() };
   }
   // -------------------------------------------------------------------------
@@ -8996,20 +9607,33 @@ async function deactivate() {
 export {
   AgentIslandRuntime,
   HELPER_ENABLED_STORAGE_KEY,
+  MAX_REMOTE_BOT_AVATARS_STORAGE_CHARS,
+  MAX_REMOTE_BOT_AVATAR_KEY_LENGTH,
+  MAX_REMOTE_BOT_AVATAR_OVERRIDES,
   PANEL_ID,
+  PANEL_POST_MAX_BYTES_BUDGET,
   POSITION_STORAGE_KEY,
+  REMOTE_BOT_AVATARS_STORAGE_KEY,
   STATUS_BAR_ID,
   THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
   activateWith,
   botChatIdFromPane,
+  buildPanelPushState,
   deactivate,
   dedupeBotItems,
   activate as default,
+  describeRemoteBotItem,
+  isRemoteBotItem,
+  isValidRemoteBotAvatarKey,
+  isValidRemoteBotOverrideAvatar,
+  makeRemoteBotKey,
   matchBotRecordForAgentItem,
   normalizeHelperPath,
   panelStateSignature,
+  sanitizeRemoteBotAvatars,
   sanitizeStoredPosition,
   setRuntimeOverrides,
-  toSnapshotItem
+  toSnapshotItem,
+  withBrandAvatarFallback
 };

@@ -67,7 +67,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
   - 不监听端口、无外链、无遥测；不打包 Chromium。
 - **控制台面板**：概览卡片（运行中 / 待确认 / 完工 / 失败）、条目列表（24×24 圆形真实头像、原版 Agent/Bot 品牌图标——10 个原版内联 SVG 置于 24 px 中性圆底内，图形 16 px（约 67%）；35 个内嵌 PNG 品牌标通过 `brand:<key>` data URI 以 68% 尺寸 contain 呈现、永不裁切——或 emoji/首字母、耗时、Token、消息数、提问、跳转、清除未读）、悬浮岛开关与设置（含“悬浮岛大小”滑块 + 重置、自由位置提示 + “重置居中”）、Helper 状态卡片与错误指引；跟随 Orca 的 `--orca-*` 主题变量，适配浅色 / 深色（通过 `island.theme.sync` 持久化最近主题并同步给 Helper），520px–1440px 宽度无横向溢出；采用固定分区骨架 `#slot-*`（真实 flex/块级布局盒，不使用 `display: contents`）与去抖增量更新：按稳定签名仅重绘变化分区，面板状态签名忽略 Bot 轮询时间戳 `lastPolledAt`，`slot-settings` 的 `data-relative-ts` 属性与文本统一归一化；`#slot-items` 按 `data-item-id` keyed 协调 DOM（复用/移动/增量更新 `.item`，内容更新时保留已加载头像节点、分组/排序变化时复用节点，并使用递增游标顺序协调函数避免固定 anchor 造成错排），头部计数与分组可见性原位同步，已聚焦元素跳过重复 `focus()`；耗时/相对时间由 `tick()` 原位更新属性和文本，滑块拖动时保护设置分区，避免周期性轮询导致闪烁与滚动跳动；头像内联 data URI 使用同步解码且不再懒加载；所有动态文本（含 Bot 错误与相对时间）均 HTML 转义，只有严格校验通过的 PNG/WebP base64 data URI 可进入 `<img src>`。
 - **命令**：`Agent Island: 切换悬浮岛显示`、`打开控制台`、`重新检测并重启 Helper`、`刷新状态`。
-- **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（`left` / `right` / `top` / `bottom`，默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableRemoteMonitor`（默认 `true`）、`enableNotifications`（默认 `true`）、`helperBinaryPath`（默认空）、`islandScale`（number，0.6–1.3，0.01 精度，默认 0.8）、`sortMode`（`status-recent` / `unread-first` / `recent`，默认 `status-recent`）、`capsuleHistoryWindow`（`24h` / `7d` / `all`，默认 `24h`）与 `language`（`en` / `zh-CN` / `ko` / `ja`，默认 `zh-CN`）。此外在 `storage:own` 中持久化 `islandVisible`、`helperEnabled`、`islandTheme`、`islandPosition`（自由位置 `{x,y} | null`）与 `remoteBotAvatars`。
+- **设置**：`visibility`（默认 `when-minimized`）、`dockEdge`（`left` / `right` / `top` / `bottom`，默认 `right`）、`enableBotMonitor`（默认 `true`）、`enableRemoteMonitor`（默认 `true`）、`enableNotifications`（默认 `false`；默认关闭，以免与 Orca 原生系统通知重复，并避免在通知标题中暴露当前宿主 `publisher.id` 前缀；开启时涵盖 Agent 失败 / 完工 / 待确认与 Bot 决策通知）、`helperBinaryPath`（默认空）、`islandScale`（number，0.6–1.3，0.01 精度，默认 0.8）、`sortMode`（`status-recent` / `unread-first` / `recent`，默认 `status-recent`）、`capsuleHistoryWindow`（`24h` / `7d` / `all`，默认 `24h`）与 `language`（`en` / `zh-CN` / `ko` / `ja`，默认 `zh-CN`）。此外在 `storage:own` 中持久化 `islandVisible`、`helperEnabled`、`islandTheme`、`islandPosition`（自由位置 `{x,y} | null`）与 `remoteBotAvatars`。
 
 ## 架构
 
@@ -244,7 +244,7 @@ orca plugin dev unload .
 说明：
 
 - 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；正常下载会校验 `HELPER_VERSION` 对应的内嵌摘要，`HELPER_SHA256['0.2.1']` 现为已回填的三项真实摘要（Draft Release `v0.2.1` 待 Publish），Publish 后会从 GitHub Release 下载对应平台资产、在磁盘上校验 SHA-256 通过后才启动。空或畸形清单（例如显式注入的清单）仍会在任何网络请求前以 `manifest_placeholder` 拒绝（自定义 `helperBinaryPath` 仍优先用于本地构建；已发布的 v0.2.0、v0.1.1 与 v0.1.0 三项摘要保留为历史记录）。
-- 开发验证期间不会触发真实系统通知：通知只在 Agent 状态真正发生 `→ blocked/waiting/done/failed` 转变或 Bot 首次出现新的 `Needs you` 时发送，初始快照与首次轮询保持安静。
+- 开发验证期间不会触发真实系统通知：`enableNotifications` 默认为 `false`；显式开启后，通知只在 Agent 状态真正发生 `→ blocked/waiting/done/failed` 转变或 Bot 首次出现新的 `Needs you` 时发送，初始快照与首次轮询保持安静。
 - `dist/` 已构建并提交；`.orca/`、`node_modules/`、`helper/target/` 已被 `.gitignore` 忽略，不会提交。
 - `docs/screenshots/` 中 manifest 引用的全部图片（`cover.png`、`island-dark.png`、`island-light.png`、`console-dark.png`、`console-light.png`）均由 `scripts/capture-panel-demo.mjs` 使用**虚构演示数据**（`示例项目 Alpha`、`示例项目 Beta`、`示例工作室 Gamma`、`示例 Bot` 等）无头渲染生成，不含任何真实工作区名、路径、PID 或账号信息。历史 `console-narrow-520.png` 保持原样且不列入商店 manifest。
 

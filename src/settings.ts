@@ -46,7 +46,7 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   dockEdge: 'right',
   enableBotMonitor: true,
   enableRemoteMonitor: true,
-  enableNotifications: true,
+  enableNotifications: false,
   helperBinaryPath: '',
   islandScale: DEFAULT_ISLAND_SCALE,
   sortMode: DEFAULT_SORT_MODE,

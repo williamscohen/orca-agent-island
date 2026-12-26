@@ -393,6 +393,31 @@ function basename(path: string): string {
   return parts[parts.length - 1] || trimmed
 }
 
+/** True when a title is just a directory/path label rather than a real task or
+ *  terminal title (for example the workspace name or its filesystem path). */
+function isDirectoryLikeTitle(
+  title: string,
+  workspace?: { name?: string; path?: string } | null
+): boolean {
+  const trimmed = title.trim()
+  if (!trimmed) return false
+  if (/[\\/]/.test(trimmed) || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith('~')) return true
+  const name = workspace?.name?.trim()
+  if (name && trimmed === name) return true
+  const path = workspace?.path?.trim()
+  if (path && trimmed === basename(path)) return true
+  return false
+}
+
+function subtitleFor(
+  workspaceName: string | undefined,
+  effectiveTitle: string
+): string | undefined {
+  const name = workspaceName?.trim()
+  if (!name) return undefined
+  return name !== effectiveTitle.trim() ? name : undefined
+}
+
 function parseWorkspace(raw: unknown): WorkspaceRow | null {
   if (!isRecord(raw)) return null
   const id = str(raw.id)
@@ -600,12 +625,21 @@ export class AgentTracker {
         agent.agent?.trim() ||
         session?.agent?.trim() ||
         inferAgentKind(agent.title, agent.terminalId)
-      const explicitFallback = session?.title?.trim() || workspaceName || agentName
-      const fallbackTitle =
-        explicitFallback || t(this.getLanguage(), 'tracker.terminalAgent')
-      const title = clipText(taskTitle || terminalTitle || fallbackTitle, 200)
-      const titleFallback = !(taskTitle || terminalTitle || explicitFallback)
-      const subtitle = workspaceName && workspaceName !== title ? workspaceName : undefined
+      const rawSessionTitle = session?.title?.trim() || ''
+      const sessionTitle =
+        rawSessionTitle && !isDirectoryLikeTitle(rawSessionTitle, workspace)
+          ? rawSessionTitle
+          : ''
+      const realTerminalTitle =
+        terminalTitle && !isDirectoryLikeTitle(terminalTitle, workspace) ? terminalTitle : ''
+      const realTitle = taskTitle || realTerminalTitle || sessionTitle
+      const fallbackTitle = workspaceName || agentName || ''
+      // Workspace/agent-name fallbacks stay upgradeable until a real task,
+      // session or non-directory terminal title arrives.
+      const titleFallback = !realTitle
+      const title = clipText(realTitle || fallbackTitle, 200)
+      const effectiveTitle = title || t(this.getLanguage(), 'tracker.terminalAgent')
+      const subtitle = subtitleFor(workspaceName, effectiveTitle)
       const isTerminal = isTerminalState(state)
       // Terminal entries use the true completion/activity time with a
       // deterministic fallback chain; active entries use the most recent
@@ -788,11 +822,85 @@ export class AgentTracker {
   private pendingBackfillEntries(workspaceId: string): AgentEntry[] {
     const out: AgentEntry[] = []
     for (const entry of this.entries.values()) {
-      if (entry.agent) continue
       if (entry.workspaceId !== workspaceId) continue
+      if (entry.agent && !entry.titleFallback) continue
       out.push(entry)
     }
     return out
+  }
+
+  /** Shared row matcher for snapshot/backfill lookups by terminal id, session
+   *  id, or a title that was already observed on the entry. */
+  private matchRowForEntry(entry: AgentEntry, rows: readonly AgentRow[]): AgentRow | undefined {
+    return rows.find((row) => {
+      if (row.terminalId && entry.terminalId && row.terminalId === entry.terminalId) return true
+      if (row.sessionId && entry.sessionId && row.sessionId === entry.sessionId) return true
+      const rowTitle = row.title?.trim()
+      if (!rowTitle) return false
+      return rowTitle === entry.title.trim() || rowTitle === entry.terminalTitle?.trim()
+    })
+  }
+
+  private syncEntrySubtitle(entry: AgentEntry): void {
+    const effectiveTitle = entry.title.trim() || t(this.getLanguage(), 'tracker.terminalAgent')
+    const subtitle = subtitleFor(entry.workspaceName, effectiveTitle)
+    if (subtitle) entry.subtitle = subtitle
+    else delete entry.subtitle
+  }
+
+  private setEntryTitle(entry: AgentEntry, title: string, fallback: boolean): void {
+    entry.title = clipText(title, 200)
+    if (fallback) entry.titleFallback = true
+    else delete entry.titleFallback
+    this.syncEntrySubtitle(entry)
+  }
+
+  private sessionTitleFor(entry: AgentEntry): string {
+    const session = entry.sessionId ? this.sessionsById.get(entry.sessionId) : undefined
+    const title = session?.title?.trim() || ''
+    if (!title) return ''
+    const workspace = entry.workspaceId ? this.workspaces.get(entry.workspaceId) : undefined
+    if (isDirectoryLikeTitle(title, workspace)) return ''
+    if (entry.workspaceName && title === entry.workspaceName.trim()) return ''
+    return title
+  }
+
+  /** Applies `agents.list` backfill fields (task title / terminal title) from a
+   *  matched row, refreshing `title` and `subtitle`. */
+  private applyRowTitleBackfill(
+    entry: AgentEntry,
+    match: AgentRow | undefined,
+    workspace: WorkspaceRow | undefined
+  ): boolean {
+    if (!match) return false
+    let changed = false
+    const taskTitle = match.task?.title?.trim() || ''
+    const rowTitle = match.title?.trim() || ''
+    const realRowTitle =
+      rowTitle && !isDirectoryLikeTitle(rowTitle, workspace) ? rowTitle : ''
+    if (rowTitle && entry.terminalTitle !== rowTitle) {
+      entry.terminalTitle = rowTitle
+      changed = true
+    }
+    if (taskTitle) {
+      if (entry.taskTitle !== taskTitle) {
+        entry.taskTitle = taskTitle
+        changed = true
+      }
+      if (entry.title !== taskTitle || entry.titleFallback) {
+        this.setEntryTitle(entry, taskTitle, false)
+        changed = true
+      }
+    } else if (realRowTitle) {
+      if (entry.title !== realRowTitle || entry.titleFallback) {
+        this.setEntryTitle(entry, realRowTitle, false)
+        changed = true
+      }
+    } else if (rowTitle && !entry.title) {
+      this.setEntryTitle(entry, rowTitle, true)
+      changed = true
+    }
+    return changed
   }
 
   private entriesWithBackfillBudget(workspaceId: string): AgentEntry[] {
@@ -943,25 +1051,24 @@ export class AgentTracker {
   private async backfillWorkspaceAgents(workspaceId: string): Promise<void> {
     if (this.disposed) return
     const rows = this.host.has('agents.list') ? await this.callAgents(workspaceId) : []
+    const workspace = this.workspaces.get(workspaceId)
     let changed = false
     const unresolved: AgentEntry[] = []
     for (const entry of this.entries.values()) {
-      if (entry.agent) continue
       if (entry.workspaceId !== workspaceId) continue
-      const match = rows.find((row) => {
-        if (row.terminalId && entry.terminalId && row.terminalId === entry.terminalId) return true
-        if (row.sessionId && entry.sessionId && row.sessionId === entry.sessionId) return true
-        const rowTitle = row.title?.trim()
-        if (!rowTitle) return false
-        return rowTitle === entry.title.trim() || rowTitle === entry.terminalTitle?.trim()
-      })
-      const agentName = match?.agent?.trim()
-      if (agentName) {
-        entry.agent = agentName.slice(0, 128)
-        changed = true
-      } else {
-        unresolved.push(entry)
+      const needsAgent = !entry.agent
+      const needsTitle = entry.titleFallback === true
+      if (!needsAgent && !needsTitle) continue
+      const match = this.matchRowForEntry(entry, rows)
+      if (match) {
+        const agentName = match.agent?.trim()
+        if (needsAgent && agentName) {
+          entry.agent = agentName.slice(0, 128)
+          changed = true
+        }
+        if (this.applyRowTitleBackfill(entry, match, workspace)) changed = true
       }
+      if (!entry.agent || entry.titleFallback) unresolved.push(entry)
     }
     if (unresolved.length > 0 && this.host.has('agent.listSessions')) {
       const state = this.backfillStates.get(workspaceId)
@@ -991,25 +1098,43 @@ export class AgentTracker {
             }
           }
           for (const entry of unresolved) {
-            let agentName = entry.sessionId
-              ? (bySessionId.get(entry.sessionId)?.agent.trim() ?? '')
-              : ''
-            if (!agentName) {
+            let matchedSession: SessionRow | undefined = entry.sessionId
+              ? bySessionId.get(entry.sessionId)
+              : undefined
+            let agentName = matchedSession?.agent.trim() ?? ''
+            if (!agentName || !matchedSession) {
               // Explicit unique title match only: the title must identify one
               // pending entry and one session in this workspace.
               const candidates = new Set<string>()
+              const titleSessions = new Map<string, SessionRow>()
               for (const title of entryBackfillTitles(entry)) {
                 if ((entryTitleCounts.get(title) ?? 0) !== 1) continue
                 const sessionMatches = byTitle.get(title)
                 if (!sessionMatches || sessionMatches.length !== 1) continue
-                const candidate = sessionMatches[0].agent.trim()
+                const candidateSession = sessionMatches[0]
+                titleSessions.set(candidateSession.sessionId, candidateSession)
+                const candidate = candidateSession.agent.trim()
                 if (candidate) candidates.add(candidate)
               }
-              if (candidates.size === 1) agentName = [...candidates][0]
+              if (!agentName && candidates.size === 1) agentName = [...candidates][0]
+              if (!matchedSession && titleSessions.size === 1) {
+                matchedSession = [...titleSessions.values()][0]
+              }
             }
-            if (agentName) {
+            if (agentName && !entry.agent) {
               entry.agent = agentName.slice(0, 128)
               changed = true
+            }
+            if (entry.titleFallback && matchedSession) {
+              const sessionTitle = matchedSession.title.trim()
+              if (
+                sessionTitle &&
+                !isDirectoryLikeTitle(sessionTitle, workspace) &&
+                sessionTitle !== entry.workspaceName?.trim()
+              ) {
+                this.setEntryTitle(entry, sessionTitle, false)
+                changed = true
+              }
             }
           }
         } catch (error) {
@@ -1018,6 +1143,51 @@ export class AgentTracker {
       }
     }
     if (changed) this.emitChange('agent-backfill')
+  }
+
+  /** True while the entry still shows a workspace/agent/placeholder fallback
+   *  title that a real task, session or terminal title can replace. */
+  hasTitleFallback(id: string): boolean {
+    return this.entries.get(id)?.titleFallback === true
+  }
+
+  /** Best-effort, bounded title backfill used right before a terminal
+   *  notification. Never throws and never delays longer than `timeoutMs`. */
+  async resolveTitleForNotification(
+    id: string,
+    timeoutMs = 500
+  ): Promise<IslandItemView | undefined> {
+    const entry = this.entries.get(id)
+    if (!entry || !entry.titleFallback) return undefined
+    try {
+      const sessionTitle = this.sessionTitleFor(entry)
+      if (sessionTitle) {
+        this.setEntryTitle(entry, sessionTitle, false)
+        this.emitChange('agent-backfill')
+        return this.view(entry)
+      }
+      if (!entry.workspaceId || !this.host.has('agents.list')) return undefined
+      const workspace = this.workspaces.get(entry.workspaceId)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(0, timeoutMs))
+        const handle = timer as unknown as { unref?: () => void }
+        if (typeof handle.unref === 'function') handle.unref()
+      })
+      try {
+        const rows = await Promise.race([this.callAgents(entry.workspaceId), timeout])
+        if (!rows) return entry.titleFallback ? undefined : this.view(entry)
+        const match = this.matchRowForEntry(entry, rows)
+        if (!match) return entry.titleFallback ? undefined : this.view(entry)
+        const changed = this.applyRowTitleBackfill(entry, match, workspace)
+        if (changed) this.emitChange('agent-backfill')
+        return entry.titleFallback ? undefined : this.view(entry)
+      } finally {
+        if (timer) clearTimeout(timer)
+      }
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -1067,11 +1237,24 @@ export class AgentTracker {
 
     if (!entry) {
       const workspaceName = workspace?.name
-      const explicitTitle = payload.title?.trim() || workspaceName || payload.sessionId
-      const title = clipText(
-        explicitTitle || t(this.getLanguage(), 'tracker.terminalAgent'),
-        200
-      )
+      const payloadTitle = payload.title?.trim() || ''
+      const realPayloadTitle =
+        payloadTitle && !isDirectoryLikeTitle(payloadTitle, workspace) ? payloadTitle : ''
+      const cachedSession = payload.sessionId
+        ? this.sessionsById.get(payload.sessionId)
+        : undefined
+      const cachedSessionTitle = cachedSession?.title?.trim() || ''
+      const realSessionTitle =
+        cachedSessionTitle &&
+        !isDirectoryLikeTitle(cachedSessionTitle, workspace) &&
+        cachedSessionTitle !== workspaceName?.trim()
+          ? cachedSessionTitle
+          : ''
+      const realTitle = realPayloadTitle || realSessionTitle
+      const fallbackTitle = workspaceName || payloadTitle || payload.sessionId || ''
+      const title = clipText(realTitle || fallbackTitle, 200)
+      const effectiveTitle = title || t(this.getLanguage(), 'tracker.terminalAgent')
+      const subtitle = subtitleFor(workspaceName, effectiveTitle)
       entry = {
         id: entryId,
         kind: 'agent',
@@ -1079,18 +1262,19 @@ export class AgentTracker {
         state: nextState,
         unread: false,
         title,
-        ...(explicitTitle ? {} : { titleFallback: true }),
+        ...(realTitle ? {} : { titleFallback: true }),
         startedAt:
           payload.mainAgent?.stateStartedAt && payload.mainAgent.stateStartedAt > 0
             ? payload.mainAgent.stateStartedAt
             : receivedAt,
         updatedAt: receivedAt,
-        ...(workspaceName ? { workspaceName, subtitle: workspaceName } : {}),
+        ...(workspaceName ? { workspaceName } : {}),
+        ...(subtitle ? { subtitle } : {}),
         ...(wsId ? { workspaceId: wsId, ...(workspace?.path ? { workspacePath: workspace.path } : {}) } : {}),
         ...(eventAgent ? { agent: eventAgent } : {}),
         ...(payload.terminalId ? { terminalId: payload.terminalId } : {}),
         ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
-        ...(payload.title ? { terminalTitle: payload.title } : {}),
+        ...(payloadTitle ? { terminalTitle: payloadTitle } : {}),
         paneKey: payload.paneKey
       }
       this.entries.set(entry.id, entry)
@@ -1101,10 +1285,7 @@ export class AgentTracker {
       entry.paneKey = payload.paneKey
       if (!entry.agent && eventAgent) entry.agent = eventAgent
       if (wsId) entry.workspaceId = wsId
-      if (workspace?.name) {
-        entry.workspaceName = workspace.name
-        if (!entry.subtitle) entry.subtitle = workspace.name
-      }
+      if (workspace?.name) entry.workspaceName = workspace.name
       if (workspace?.path) entry.workspacePath = workspace.path
       if (payload.terminalId) {
         const previousTerminalId = entry.terminalId
@@ -1122,7 +1303,8 @@ export class AgentTracker {
         }
       }
       if (payload.sessionId) entry.sessionId = payload.sessionId
-      if (payload.title && !entry.taskTitle) entry.terminalTitle = payload.title
+      const payloadTitle = payload.title?.trim() || ''
+      if (payloadTitle && !entry.taskTitle) entry.terminalTitle = payloadTitle
       if (stateChanged) {
         const startedAt = payload.mainAgent?.stateStartedAt
         entry.startedAt = startedAt && startedAt > 0 ? startedAt : receivedAt
@@ -1132,13 +1314,27 @@ export class AgentTracker {
       } else {
         delete entry.finishedAt
       }
-      const explicitTitle = payload.title?.trim() || workspace?.name
-      if (explicitTitle && (!entry.title || entry.titleFallback)) {
-        entry.title = clipText(explicitTitle, 200)
-        delete entry.titleFallback
-      } else if (!entry.title) {
-        entry.title = clipText(t(this.getLanguage(), 'tracker.terminalAgent'), 200)
-        entry.titleFallback = true
+      const realPayloadTitle =
+        payloadTitle && !isDirectoryLikeTitle(payloadTitle, workspace) ? payloadTitle : ''
+      const realCandidate =
+        entry.taskTitle?.trim() || realPayloadTitle || this.sessionTitleFor(entry)
+      if (entry.titleFallback) {
+        if (realCandidate) {
+          this.setEntryTitle(entry, realCandidate, false)
+        } else {
+          const fallbackTitle = workspace?.name || payloadTitle || entry.sessionId || entry.title
+          if (fallbackTitle && entry.title !== fallbackTitle) {
+            this.setEntryTitle(entry, fallbackTitle, true)
+          } else {
+            this.syncEntrySubtitle(entry)
+          }
+        }
+      } else if (!entry.title.trim()) {
+        const fallbackTitle = workspace?.name || payloadTitle || entry.sessionId || ''
+        if (fallbackTitle) this.setEntryTitle(entry, fallbackTitle, true)
+        else this.syncEntrySubtitle(entry)
+      } else {
+        this.syncEntrySubtitle(entry)
       }
     }
 
@@ -1158,10 +1354,11 @@ export class AgentTracker {
         entry.target = { type: 'workspace', workspaceId: entry.workspaceId }
       }
     }
-    if (!entry.agent && entry.workspaceId) {
+    if ((!entry.agent || entry.titleFallback) && entry.workspaceId) {
       // Not limited to brand-new entries: the first event can race ahead of
       // agents.list detection, and later events (e.g. a state change) retry
-      // within the bounded per-entry attempt budget.
+      // within the bounded per-entry attempt budget. Title fallbacks also
+      // schedule a bounded backfill until a real title arrives.
       this.scheduleAgentBackfill(entry.workspaceId)
     }
 
@@ -1355,16 +1552,19 @@ export class AgentTracker {
     const isTerminal = isTerminalState(entry.state)
     const end = isTerminal ? (entry.finishedAt ?? entry.updatedAt) : now
     const elapsedMs = Math.max(0, end - entry.startedAt)
+    const displayTitle = entry.title.trim() || t(this.getLanguage(), 'tracker.terminalAgent')
+    const subtitle =
+      entry.subtitle && entry.subtitle.trim() && entry.subtitle.trim() !== displayTitle
+        ? entry.subtitle
+        : undefined
     return {
       id: entry.id,
       kind: entry.kind,
       source: entry.source,
       state: entry.state,
       unread: entry.unread,
-      title: entry.titleFallback
-        ? t(this.getLanguage(), 'tracker.terminalAgent')
-        : entry.title,
-      ...(entry.subtitle ? { subtitle: entry.subtitle } : {}),
+      title: displayTitle,
+      ...(subtitle ? { subtitle } : {}),
       ...(entry.agent ? { agent: entry.agent } : {}),
       ...(entry.workspaceId ? { workspaceId: entry.workspaceId } : {}),
       ...(entry.workspaceName ? { workspaceName: entry.workspaceName } : {}),

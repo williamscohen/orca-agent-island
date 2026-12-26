@@ -24,12 +24,17 @@ import {
   makeRemoteBotKey,
   matchBotRecordForAgentItem,
   panelStateSignature,
+  pruneNotifyCache,
   sanitizeRemoteBotAvatars,
   toSnapshotItem,
   withBrandAvatarFallback,
+  NOTIFY_BURST_WINDOW_MS,
+  NOTIFY_CACHE_LIMIT,
+  NOTIFY_CACHE_TTL_MS,
   type AgentIslandRuntime,
   type RuntimeOverrides
 } from '../src/main'
+import { t } from '../src/i18n'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
 import {
   DEFAULT_MASCOT_BG,
@@ -340,7 +345,7 @@ describe('activation — snapshot and degraded mode', () => {
       dockEdge: 'right',
       enableBotMonitor: true,
       enableRemoteMonitor: true,
-      enableNotifications: true,
+      enableNotifications: false,
       helperBinaryPath: '',
       islandScale: 0.8,
       sortMode: 'status-recent',
@@ -414,7 +419,7 @@ describe('activation — snapshot and degraded mode', () => {
 
 describe('agent events, unread marks and notifications', () => {
   it('tracks working → blocked → done transitions, unread badges and notifications', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock)
     const runtime = await boot(mock, createFakeCli())
 
@@ -453,7 +458,7 @@ describe('agent events, unread marks and notifications', () => {
   })
 
   it('treats state=done with outcome=failure as failed and notifies with the failure title', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock)
     const runtime = await boot(mock, createFakeCli())
     await mock.emit(
@@ -470,7 +475,7 @@ describe('agent events, unread marks and notifications', () => {
   })
 
   it('notifies for waiting and working→done transitions and respects notification cooldown', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
     const runtime = await boot(mock, createFakeCli())
 
@@ -496,7 +501,7 @@ describe('agent events, unread marks and notifications', () => {
   })
 
   it('briefly collapses a working event that carries mainAgent.state = done', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
     const runtime = await boot(mock, createFakeCli())
     await mock.emit(
@@ -525,7 +530,7 @@ describe('agent events, unread marks and notifications', () => {
   })
 
   it('does not throw when the host lacks notifications.show', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock)
     mock.host.methods.delete('notifications.show')
     const runtime = await boot(mock, createFakeCli())
@@ -715,7 +720,7 @@ describe('panel requests', () => {
   })
 
   it('island.settings.update persists via settings.set, applies side effects and validates input', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock)
     mock.host.on('settings.set', (params) => {
       const { key, value } = params as { key: string; value: never }
@@ -866,7 +871,7 @@ describe('bot monitor integration', () => {
   })
 
   it('notifies once for a newly arrived Needs you item after the first poll', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
     let items: OrcaCliItem[] = []
     const cli = createFakeCli({
@@ -4867,7 +4872,7 @@ describe('remote Bot avatars, overrides and dedicated fallback', () => {
 
 describe('UI language setting and end-to-end localization', () => {
   it('persists language updates, localizes status bar text and desktop notifications', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock)
     mock.host.on('settings.set', (params) => {
       const { key, value } = params as { key: string; value: never }
@@ -4989,7 +4994,7 @@ describe('Needs-you notification body localization and runJump language', () => 
     ['ja', 'Orca Bot「reviewer」の確認が必要 #4', 'reviewer の項目 #4']
   ] as const) {
     it(`sends a localized fallback title as the notification body in ${language}`, async () => {
-      const mock = createMockOrca({ settings: { language } })
+      const mock = createMockOrca({ settings: { language, enableNotifications: true } })
       addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
       let items: OrcaCliItem[] = []
       const cli = createFakeCli({
@@ -5035,5 +5040,263 @@ describe('Needs-you notification body localization and runJump language', () => 
       'This version of Orca does not support terminal.focus, and the target has no workspace to open.'
     )
     expect(result.steps[1]?.detail).toBe('This version of Orca does not provide terminal.focus')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Issue #33: notification defaults, title backfill and dedupe
+// ---------------------------------------------------------------------------
+
+describe('Issue #33 notification defaults, title backfill and dedupe', () => {
+  function fallbackWorkspace(): Record<string, unknown> {
+    return {
+      id: 'w1',
+      kind: 'worktree',
+      name: 'my-workspace',
+      path: '/work/my-workspace',
+      branch: 'main',
+      status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: clock.t }
+    }
+  }
+
+  it('defaults notifications off and keeps an explicitly saved true value', async () => {
+    const offMock = createMockOrca()
+    addSnapshotHost(offMock)
+    const offRuntime = await boot(offMock, createFakeCli())
+    expect(offRuntime.getState().settings.enableNotifications).toBe(false)
+    await offMock.emit(
+      'agent.status.changed',
+      agentEvent({ state: 'done', receivedAt: clock.t + 100 })
+    )
+    expect(offMock.host.callsOf('notifications.show')).toEqual([])
+
+    const onMock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(onMock)
+    const onRuntime = await boot(onMock, createFakeCli())
+    expect(onRuntime.getState().settings.enableNotifications).toBe(true)
+    await onMock.emit(
+      'agent.status.changed',
+      agentEvent({ state: 'done', receivedAt: clock.t + 100 })
+    )
+    await waitFor(() => onMock.host.callsOf('notifications.show').length === 1)
+  })
+
+  it('never repeats the workspace fallback title in the notification body across four languages', async () => {
+    for (const language of ['zh-CN', 'en', 'ko', 'ja'] as const) {
+      const mock = createMockOrca({ settings: { enableNotifications: true, language } })
+      addSnapshotHost(mock, {
+        workspaces: [fallbackWorkspace()],
+        agents: { w1: [] },
+        sessions: []
+      })
+      await boot(mock, createFakeCli())
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w1',
+          paneKey: `pane-${language}`,
+          terminalId: `t-${language}`,
+          title: undefined,
+          state: 'done',
+          receivedAt: clock.t + 100
+        })
+      )
+      await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+      const shown = mock.host.callsOf('notifications.show')[0] as { title: string; body: string }
+      expect(shown.title, language).toBe(
+        t(language, 'notify.agentDoneTitle', { title: 'my-workspace' })
+      )
+      expect(shown.body, language).toBe(t(language, 'notify.agentDoneBody'))
+      expect(shown.body, language).not.toContain('my-workspace')
+    }
+  })
+
+  it('localizes the generic terminal-agent fallback title in notifications across four languages', async () => {
+    for (const language of ['zh-CN', 'en', 'ko', 'ja'] as const) {
+      const mock = createMockOrca({ settings: { enableNotifications: true, language } })
+      addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+      await boot(mock, createFakeCli())
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: null,
+          paneKey: `pane-fallback-${language}`,
+          terminalId: undefined,
+          title: undefined,
+          state: 'done',
+          receivedAt: clock.t + 100
+        })
+      )
+      await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+      const shown = mock.host.callsOf('notifications.show')[0] as { title: string; body: string }
+      const fallback = t(language, 'tracker.terminalAgent')
+      expect(shown.title, language).toBe(t(language, 'notify.agentDoneTitle', { title: fallback }))
+      expect(shown.body, language).toBe(t(language, 'notify.agentDoneBody'))
+    }
+  })
+
+  it('backfills a real task title before sending a terminal notification', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, {
+      workspaces: [fallbackWorkspace()],
+      agents: { w1: [] },
+      sessions: []
+    })
+    let rows: Record<string, unknown>[] = []
+    mock.host.on('agents.list', (params) => {
+      const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+      if (workspaceId !== 'w1') return { agents: [] }
+      return { agents: rows }
+    })
+    await boot(mock, createFakeCli())
+    rows = [
+      {
+        terminalId: 't-real',
+        title: 'Terminal 1',
+        agent: 'claude',
+        state: 'done',
+        stateStartedAt: clock.t,
+        sessionId: null,
+        task: { title: 'Ship notification fix' }
+      }
+    ]
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-real',
+        terminalId: 't-real',
+        title: undefined,
+        state: 'done',
+        receivedAt: clock.t + 100
+      })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    const shown = mock.host.callsOf('notifications.show')[0] as { title: string; body: string }
+    expect(shown.title).toBe('Agent 完工：Ship notification fix')
+    expect(shown.body).toBe('my-workspace')
+    expect(shown.body).not.toBe('Ship notification fix')
+  })
+
+  it('still sends the terminal notification when title backfill fails', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, {
+      workspaces: [fallbackWorkspace()],
+      agents: { w1: [] },
+      sessions: []
+    })
+    mock.host.on('agents.list', () => {
+      throw new Error('agents.list unavailable')
+    })
+    await boot(mock, createFakeCli())
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-fail',
+        terminalId: 't-fail',
+        title: undefined,
+        state: 'done',
+        receivedAt: clock.t + 100
+      })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    const shown = mock.host.callsOf('notifications.show')[0] as { title: string; body: string }
+    expect(shown.title).toBe('Agent 完工：my-workspace')
+    expect(shown.body).toBe(t('zh-CN', 'notify.agentDoneBody'))
+    expect(shown.body).not.toContain('my-workspace')
+  })
+
+  it('suppresses duplicate burst notifications for the same workspace, state and title across panes', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, {
+      workspaces: [fallbackWorkspace()],
+      agents: { w1: [] },
+      sessions: []
+    })
+    await boot(mock, createFakeCli())
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-burst-a',
+        terminalId: 't-burst-a',
+        title: undefined,
+        state: 'done',
+        receivedAt: clock.t + 10
+      })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-burst-b',
+        terminalId: 't-burst-b',
+        title: undefined,
+        state: 'done',
+        receivedAt: clock.t + 20
+      })
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(1)
+
+    clock.t += NOTIFY_BURST_WINDOW_MS + 1000
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-burst-c',
+        terminalId: 't-burst-c',
+        title: undefined,
+        state: 'done',
+        receivedAt: clock.t + 30
+      })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
+  })
+
+  it('deduplicates terminal notifications by finishedAt/state signature', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    await boot(mock, createFakeCli())
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({ paneKey: 'pane-sig', state: 'working', receivedAt: clock.t + 10 })
+    )
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({ paneKey: 'pane-sig', state: 'done', receivedAt: clock.t + 100 })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+
+    // Long after the cooldown, a replay with the same finishedAt signature stays deduped.
+    clock.t += 10_000
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({ paneKey: 'pane-sig', state: 'working', receivedAt: clock.t })
+    )
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({ paneKey: 'pane-sig', state: 'done', receivedAt: clock.t - 9_900 })
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(1)
+  })
+
+  it('prunes expired and oldest cooldown entries instead of clearing the whole cache', () => {
+    const map = new Map<string, number>()
+    const now = 1_700_000_000_000
+    map.set('expired', now - NOTIFY_CACHE_TTL_MS - 1)
+    for (let index = 0; index < NOTIFY_CACHE_LIMIT; index += 1) {
+      map.set(`key-${index}`, now - index)
+    }
+    map.set('newest', now)
+    pruneNotifyCache(map, now)
+    expect(map.size).toBeLessThan(NOTIFY_CACHE_LIMIT)
+    expect(map.has('expired')).toBe(false)
+    expect(map.has('newest')).toBe(true)
+    expect(map.has('key-0')).toBe(true)
+    expect(map.has(`key-${NOTIFY_CACHE_LIMIT - 1}`)).toBe(false)
   })
 })

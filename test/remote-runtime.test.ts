@@ -282,7 +282,7 @@ describe('remote server runtime integration', () => {
   })
 
   it('tracks remote completion unread state, notifies once and clears on dismiss', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addBaseHost(mock)
     const backend = createFakeBackend()
     backend.state.environments = [{ id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }]
@@ -337,7 +337,7 @@ describe('remote server runtime integration', () => {
   })
 
   it('surfaces a remote done+failure outcome as failed and notifies as a failure', async () => {
-    const mock = createMockOrca()
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
     addBaseHost(mock)
     const backend = createFakeBackend()
     backend.state.environments = [{ id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }]

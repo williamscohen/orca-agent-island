@@ -1747,3 +1747,288 @@ describe('agent tracker localization fallbacks', () => {
     expect(fallbackTitle()).toBe('终端 Agent')
   })
 })
+
+describe('notification title backfill and subtitle deduplication', () => {
+  const workspace = {
+    id: 'ws-1',
+    kind: 'worktree' as const,
+    name: 'my-workspace',
+    path: '/work/my-workspace',
+    branch: 'main',
+    hostId: 'local',
+    status: { state: 'active' as const, unread: false, terminalCount: 1, lastActivityAt: T0 }
+  }
+
+  function hostWith(rows: () => Record<string, unknown>[], sessions: Record<string, unknown>[] = []) {
+    const host = new MockHost()
+    host
+      .on('workspace.list', () => ({ workspaces: [workspace] }))
+      .on('agents.list', () => ({ agents: rows() }))
+      .on('agent.listSessions', () => ({ sessions }))
+    return host
+  }
+
+  it('keeps workspace fallback titles upgradeable and never duplicates subtitle', async () => {
+    const host = hostWith(() => [
+      {
+        terminalId: 't-ws',
+        title: 'my-workspace',
+        agent: 'claude',
+        state: 'working',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ])
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => T0,
+      backfillRetryDelaysMs: []
+    })
+    await tracker.init()
+    const initial = tracker.getEntry('agent:ws-1:t-ws')!
+    expect(initial.title).toBe('my-workspace')
+    expect(initial.subtitle).toBeUndefined()
+    expect(tracker.hasTitleFallback('agent:ws-1:t-ws')).toBe(true)
+
+    const upgraded = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-1',
+      terminalId: 't-ws',
+      title: 'Implement login page',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    expect(upgraded.entry.title).toBe('Implement login page')
+    expect(upgraded.entry.subtitle).toBe('my-workspace')
+    expect(upgraded.entry.subtitle).not.toBe(upgraded.entry.title)
+    expect(tracker.hasTitleFallback('agent:ws-1:t-ws')).toBe(false)
+    tracker.dispose()
+  })
+
+  it('backfills task.title and terminal titles for workspace fallback entries', async () => {
+    let rows: Record<string, unknown>[] = [
+      {
+        terminalId: 't-task',
+        title: 'my-workspace',
+        agent: 'claude',
+        state: 'working',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      },
+      {
+        terminalId: 't-terminal',
+        title: 'my-workspace',
+        agent: 'codex',
+        state: 'working',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ]
+    const host = hostWith(() => rows)
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => T0,
+      backfillRetryDelaysMs: []
+    })
+    await tracker.init()
+    expect(tracker.getEntry('agent:ws-1:t-task')?.title).toBe('my-workspace')
+    expect(tracker.getEntry('agent:ws-1:t-terminal')?.title).toBe('my-workspace')
+
+    rows = [
+      {
+        terminalId: 't-task',
+        title: 'Terminal 1',
+        agent: 'claude',
+        state: 'done',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: { title: 'Ship notification fix' }
+      },
+      {
+        terminalId: 't-terminal',
+        title: 'Real terminal title',
+        agent: 'codex',
+        state: 'done',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ]
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-task',
+      terminalId: 't-task',
+      state: 'done',
+      receivedAt: T0 + 10
+    })
+    tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-terminal',
+      terminalId: 't-terminal',
+      state: 'done',
+      receivedAt: T0 + 20
+    })
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+
+    const taskEntry = tracker.getEntry('agent:ws-1:t-task')!
+    expect(taskEntry.title).toBe('Ship notification fix')
+    expect(taskEntry.subtitle).toBe('my-workspace')
+    expect(tracker.hasTitleFallback('agent:ws-1:t-task')).toBe(false)
+    const terminalEntry = tracker.getEntry('agent:ws-1:t-terminal')!
+    expect(terminalEntry.title).toBe('Real terminal title')
+    expect(terminalEntry.subtitle).toBe('my-workspace')
+    expect(tracker.hasTitleFallback('agent:ws-1:t-terminal')).toBe(false)
+    tracker.dispose()
+  })
+
+  it('never sets subtitle equal to title on event create, update, or title upgrade paths', async () => {
+    const host = hostWith(() => [], [
+      {
+        sessionId: 's-real',
+        agent: 'claude',
+        title: 'Session task title',
+        workspaceId: 'ws-1',
+        updatedAt: T0,
+        messageCount: 1,
+        totalTokens: 10,
+        running: true
+      }
+    ])
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => T0,
+      backfillRetryDelaysMs: []
+    })
+    await tracker.init()
+
+    // Event create with no title and no session: workspace fallback, no subtitle.
+    const created = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-a',
+      terminalId: 't-a',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    expect(created.entry.title).toBe('my-workspace')
+    expect(created.entry.subtitle).toBeUndefined()
+
+    // Directory-like payload title is still fallback and not duplicated.
+    const directory = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-a',
+      terminalId: 't-a',
+      title: 'my-workspace',
+      state: 'working',
+      receivedAt: T0 + 20
+    })
+    expect(directory.entry.title).toBe('my-workspace')
+    expect(directory.entry.subtitle).toBeUndefined()
+
+    // Real payload title upgrades and moves the workspace name to subtitle.
+    const upgraded = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-a',
+      terminalId: 't-a',
+      title: 'Fix notification duplication',
+      state: 'done',
+      receivedAt: T0 + 30
+    })
+    expect(upgraded.entry.title).toBe('Fix notification duplication')
+    expect(upgraded.entry.subtitle).toBe('my-workspace')
+    expect(upgraded.entry.subtitle).not.toBe(upgraded.entry.title)
+
+    // Cached session title upgrades a workspace fallback when an event arrives.
+    const sessionFallback = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-s',
+      terminalId: 't-s',
+      sessionId: 's-real',
+      state: 'working',
+      receivedAt: T0 + 40
+    })
+    expect(sessionFallback.entry.title).toBe('Session task title')
+    expect(sessionFallback.entry.subtitle).toBe('my-workspace')
+    expect(sessionFallback.entry.subtitle).not.toBe(sessionFallback.entry.title)
+
+    // Snapshot-style rename back to the workspace name clears the old subtitle.
+    const snapshotOnly = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-b',
+      terminalId: 't-b',
+      title: undefined,
+      state: 'working',
+      receivedAt: T0 + 50
+    })
+    expect(snapshotOnly.entry.subtitle).toBeUndefined()
+    tracker.dispose()
+  })
+
+  it('resolves a real task title with a bounded best-effort lookup before notifying', async () => {
+    const host = hostWith(() => [
+      {
+        terminalId: 't-notify',
+        title: 'my-workspace',
+        agent: 'claude',
+        state: 'working',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ])
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const id = 'agent:ws-1:t-notify'
+    expect(tracker.hasTitleFallback(id)).toBe(true)
+    host.on('agents.list', () => ({
+      agents: [
+        {
+          terminalId: 't-notify',
+          title: 'Terminal 1',
+          agent: 'claude',
+          state: 'done',
+          stateStartedAt: T0,
+          sessionId: null,
+          task: { title: 'Real task title' }
+        }
+      ]
+    }))
+    const resolved = await tracker.resolveTitleForNotification(id, 100)
+    expect(resolved?.title).toBe('Real task title')
+    expect(resolved?.subtitle).toBe('my-workspace')
+    expect(tracker.hasTitleFallback(id)).toBe(false)
+    tracker.dispose()
+  })
+
+  it('degrades safely when notification title backfill fails or times out', async () => {
+    const host = hostWith(() => [
+      {
+        terminalId: 't-fail',
+        title: 'my-workspace',
+        agent: 'claude',
+        state: 'working',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ])
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const id = 'agent:ws-1:t-fail'
+
+    host.on('agents.list', () => new Promise(() => {}))
+    const timedOut = await tracker.resolveTitleForNotification(id, 10)
+    expect(timedOut).toBeUndefined()
+    expect(tracker.getEntry(id)?.title).toBe('my-workspace')
+
+    host.on('agents.list', () => {
+      throw new Error('boom')
+    })
+    const failed = await tracker.resolveTitleForNotification(id, 50)
+    expect(failed).toBeUndefined()
+    expect(tracker.getEntry(id)?.title).toBe('my-workspace')
+    tracker.dispose()
+  })
+})

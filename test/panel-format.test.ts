@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CAPSULE_HISTORY_WINDOW_LABELS,
   DOCK_LABELS,
   PHASE_LABELS,
+  SORT_MODE_LABELS,
   STATE_LABELS,
   VISIBILITY_LABELS,
   botHint,
@@ -169,6 +171,16 @@ describe('labels and tones', () => {
     expect(VISIBILITY_LABELS['when-unfocused']).toBe('Orca 失去焦点时')
     expect(VISIBILITY_LABELS.always).toBe('始终显示')
     expect(DOCK_LABELS).toEqual({ left: '左侧', right: '右侧', top: '顶部', bottom: '底部' })
+    expect(SORT_MODE_LABELS).toEqual({
+      'status-recent': '按状态与最近活跃',
+      'unread-first': '未读优先',
+      recent: '仅按最近活跃'
+    })
+    expect(CAPSULE_HISTORY_WINDOW_LABELS).toEqual({
+      '24h': '最近 24 小时',
+      '7d': '最近 7 天',
+      all: '全部历史'
+    })
     expect(platformLabel('win32-x64')).toContain('Windows')
     expect(platformLabel('darwin-arm64')).toContain('Apple Silicon')
     expect(platformLabel('darwin-x64')).toContain('Intel')

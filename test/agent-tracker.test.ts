@@ -172,16 +172,95 @@ describe('pure state helpers', () => {
     expect(nextUnreadFlag({ state: 'failed', unread: true }, 'failed', false)).toBe(true)
   })
 
-  it('ranks needs-you above unread finished above working above read finished', () => {
-    expect(itemSortRank({ state: 'blocked', unread: false })).toBeLessThan(itemSortRank({ state: 'done', unread: true }))
-    expect(itemSortRank({ state: 'done', unread: true })).toBeLessThan(itemSortRank({ state: 'failed', unread: true }))
-    expect(itemSortRank({ state: 'failed', unread: true })).toBeLessThan(itemSortRank({ state: 'working', unread: false }))
-    expect(itemSortRank({ state: 'working', unread: false })).toBeLessThan(itemSortRank({ state: 'waiting', unread: false }))
-    expect(itemSortRank({ state: 'waiting', unread: false })).toBeLessThan(itemSortRank({ state: 'failed', unread: false }))
-    expect(itemSortRank({ state: 'failed', unread: false })).toBeLessThan(itemSortRank({ state: 'done', unread: false }))
+  it('ranks tiers for status-recent (default), unread-first and recent', () => {
+    // status-recent: needs you > working > unread finished > read finished.
+    expect(itemSortRank({ state: 'blocked', unread: false })).toBe(0)
+    expect(itemSortRank({ state: 'waiting', unread: false })).toBe(0)
+    expect(itemSortRank({ state: 'working', unread: false })).toBe(1)
+    expect(itemSortRank({ state: 'done', unread: true })).toBe(2)
+    expect(itemSortRank({ state: 'failed', unread: true })).toBe(2)
+    expect(itemSortRank({ state: 'done', unread: false })).toBe(3)
+    expect(itemSortRank({ state: 'failed', unread: false })).toBe(3)
+
+    // unread-first: needs you > unread finished > working > read finished.
+    expect(itemSortRank({ state: 'blocked', unread: false }, 'unread-first')).toBe(0)
+    expect(itemSortRank({ state: 'waiting', unread: false }, 'unread-first')).toBe(0)
+    expect(itemSortRank({ state: 'done', unread: true }, 'unread-first')).toBe(1)
+    expect(itemSortRank({ state: 'failed', unread: true }, 'unread-first')).toBe(1)
+    expect(itemSortRank({ state: 'working', unread: false }, 'unread-first')).toBe(2)
+    expect(itemSortRank({ state: 'done', unread: false }, 'unread-first')).toBe(3)
+    expect(itemSortRank({ state: 'failed', unread: false }, 'unread-first')).toBe(3)
+
+    // recent: needs you > everything else (no inner tiers).
+    expect(itemSortRank({ state: 'blocked', unread: false }, 'recent')).toBe(0)
+    expect(itemSortRank({ state: 'waiting', unread: false }, 'recent')).toBe(0)
+    for (const state of ['working', 'done', 'failed'] as const) {
+      for (const unread of [false, true]) {
+        expect(itemSortRank({ state, unread }, 'recent')).toBe(1)
+      }
+    }
   })
 
-  it('sorts deterministically and counts groups', () => {
+  it('sorts deterministically by mode with updatedAt descending and id tie-breaks', () => {
+    const items = [
+      item({ id: 'read-failed-old', state: 'failed', unread: false, updatedAt: 1 }),
+      item({ id: 'read-done-new', state: 'done', unread: false, updatedAt: 60 }),
+      item({ id: 'unread-failed', state: 'failed', unread: true, updatedAt: 20 }),
+      item({ id: 'unread-done', state: 'done', unread: true, updatedAt: 50 }),
+      item({ id: 'working-new', state: 'working', unread: false, updatedAt: 70 }),
+      item({ id: 'working-old', state: 'working', unread: false, updatedAt: 10 }),
+      item({ id: 'waiting-mid', state: 'waiting', unread: false, updatedAt: 30 }),
+      item({ id: 'blocked-old', state: 'blocked', unread: false, updatedAt: 5 }),
+      item({ id: 'tie-a', state: 'working', unread: false, updatedAt: 70 }),
+      item({ id: 'tie-b', state: 'working', unread: false, updatedAt: 70 })
+    ]
+    const originalIds = items.map((entry) => entry.id)
+
+    // Default is status-recent.
+    expect(sortItems(items).map((entry) => entry.id)).toEqual([
+      'waiting-mid',
+      'blocked-old',
+      'tie-a',
+      'tie-b',
+      'working-new',
+      'working-old',
+      'unread-done',
+      'unread-failed',
+      'read-done-new',
+      'read-failed-old'
+    ])
+    expect(sortItems(items, 'status-recent').map((entry) => entry.id)).toEqual(
+      sortItems(items).map((entry) => entry.id)
+    )
+    expect(sortItems(items, 'unread-first').map((entry) => entry.id)).toEqual([
+      'waiting-mid',
+      'blocked-old',
+      'unread-done',
+      'unread-failed',
+      'tie-a',
+      'tie-b',
+      'working-new',
+      'working-old',
+      'read-done-new',
+      'read-failed-old'
+    ])
+    expect(sortItems(items, 'recent').map((entry) => entry.id)).toEqual([
+      'waiting-mid',
+      'blocked-old',
+      'tie-a',
+      'tie-b',
+      'working-new',
+      'read-done-new',
+      'unread-done',
+      'unread-failed',
+      'working-old',
+      'read-failed-old'
+    ])
+    // Sorting returns a new array and leaves the input order untouched.
+    expect(items.map((entry) => entry.id)).toEqual(originalIds)
+  })
+
+  it('keeps tied updatedAt entries stable by id and counts groups', () => {
     const items = [
       item({ id: 'd1', state: 'done', unread: false, updatedAt: 5 }),
       item({ id: 'w1', state: 'working', unread: false, updatedAt: 3 }),
@@ -189,19 +268,31 @@ describe('pure state helpers', () => {
       item({ id: 'done-unread', state: 'done', unread: true, updatedAt: 2 }),
       item({ id: 'done-unread2', state: 'done', unread: true, updatedAt: 9 }),
       item({ id: 'f1', state: 'failed', unread: true, updatedAt: 4 }),
-      item({ id: 'w2', state: 'waiting', unread: false, updatedAt: 8 })
+      item({ id: 'w2', state: 'waiting', unread: false, updatedAt: 8 }),
+      item({ id: 'tie-z', state: 'working', unread: false, updatedAt: 3 }),
+      item({ id: 'tie-a', state: 'working', unread: false, updatedAt: 3 })
     ]
     const sorted = sortItems(items)
-    expect(sorted.map((i) => i.id)).toEqual(['b1', 'done-unread2', 'done-unread', 'f1', 'w1', 'w2', 'd1'])
+    expect(sorted.map((i) => i.id)).toEqual([
+      'w2',
+      'b1',
+      'tie-a',
+      'tie-z',
+      'w1',
+      'done-unread2',
+      'f1',
+      'done-unread',
+      'd1'
+    ])
     expect(countItems(items)).toEqual({
-      working: 1,
+      working: 3,
       blocked: 1,
       waiting: 1,
       done: 3,
       failed: 1,
       unreadDone: 3,
       needsYou: 2,
-      total: 7
+      total: 9
     })
   })
 })
@@ -218,8 +309,8 @@ describe('AgentTracker snapshot', () => {
     expect(logs).toEqual([])
 
     const items = tracker.getEntries()
-    // Sorted by the shared rank: unread done, working, read done.
-    expect(items.map((i) => i.id)).toEqual(['agent:ws-1:t2', 'agent:ws-1:t1', 'agent:ws-2:t3'])
+    // Sorted by status-recent: working, unread done, read done.
+    expect(items.map((i) => i.id)).toEqual(['agent:ws-1:t1', 'agent:ws-1:t2', 'agent:ws-2:t3'])
 
     const working = tracker.getEntry('agent:ws-1:t1')!
     const done1 = tracker.getEntry('agent:ws-1:t2')!
@@ -300,6 +391,179 @@ describe('AgentTracker snapshot', () => {
     expect(tracker.getEntry('agent:ws-1:t1')?.state).toBe('done')
     expect(tracker.getEntry('agent:ws-1:t1')?.unread).toBe(true)
     expect(tracker.getEntry('agent:ws-1:t2')?.unread).toBe(false)
+  })
+
+  it('reloadSnapshot uses real activity timestamps for terminal and active entries', async () => {
+    const host = new MockHost()
+    const workspace = (id: string, lastActivityAt: number | null, unread = false) => ({
+      id,
+      kind: 'worktree',
+      name: id,
+      path: `/work/${id}`,
+      branch: 'main',
+      hostId: 'local',
+      status: { state: 'done', unread, terminalCount: 1, lastActivityAt }
+    })
+    const agent = (
+      terminalId: string,
+      state: 'working' | 'done',
+      stateStartedAt: number,
+      sessionId: string | null
+    ) => ({
+      terminalId,
+      title: terminalId,
+      agent: 'claude',
+      state,
+      stateStartedAt,
+      sessionId,
+      task: null
+    })
+    const agentsByWorkspace: Record<string, Record<string, unknown>[]> = {
+      'ws-session': [agent('t-session', 'done', T0 - 90_000, 's-terminal')],
+      'ws-workspace': [agent('t-workspace', 'done', T0 - 100_000, null)],
+      'ws-state': [agent('t-state', 'done', T0 - 70_000, null)],
+      'ws-invalid': [agent('t-invalid', 'done', 0, null)],
+      'ws-active': [agent('a-session', 'working', T0 - 80_000, 's-active')],
+      'ws-active2': [agent('a-workspace', 'working', T0 - 60_000, null)],
+      'ws-active3': [agent('a-state', 'working', T0 - 25_000, null)],
+      'ws-active-invalid': [agent('a-invalid', 'working', 0, null)]
+    }
+    host
+      .on('workspace.list', () => ({
+        workspaces: [
+          workspace('ws-session', T0 - 50_000),
+          workspace('ws-workspace', T0 - 40_000),
+          workspace('ws-state', null),
+          workspace('ws-invalid', 0),
+          workspace('ws-active', T0 - 20_000),
+          workspace('ws-active2', T0 - 15_000),
+          workspace('ws-active3', null),
+          workspace('ws-active-invalid', 0)
+        ]
+      }))
+      .on('agents.list', (params) => {
+        const id = String((params as { workspaceId?: string } | undefined)?.workspaceId ?? '')
+        return { agents: agentsByWorkspace[id] ?? [] }
+      })
+      .on('agent.listSessions', () => ({
+        sessions: [
+          {
+            sessionId: 's-terminal',
+            agent: 'claude',
+            title: 's',
+            workspaceId: 'ws-session',
+            updatedAt: T0 - 10_000,
+            messageCount: 1,
+            totalTokens: 1,
+            running: false
+          },
+          {
+            sessionId: 's-active',
+            agent: 'claude',
+            title: 's',
+            workspaceId: 'ws-active',
+            updatedAt: T0 - 5_000,
+            messageCount: 1,
+            totalTokens: 1,
+            running: true
+          }
+        ]
+      }))
+    const { tracker } = makeTracker(host, { value: T0 })
+    await tracker.init()
+
+    // Terminal: session.updatedAt > workspace.lastActivityAt > stateStartedAt > now.
+    expect(tracker.getEntry('agent:ws-session:t-session')).toMatchObject({
+      updatedAt: T0 - 10_000,
+      finishedAt: T0 - 10_000,
+      elapsedMs: 80_000
+    })
+    expect(tracker.getEntry('agent:ws-workspace:t-workspace')).toMatchObject({
+      updatedAt: T0 - 40_000,
+      finishedAt: T0 - 40_000,
+      elapsedMs: 60_000
+    })
+    expect(tracker.getEntry('agent:ws-state:t-state')).toMatchObject({
+      updatedAt: T0 - 70_000,
+      finishedAt: T0 - 70_000,
+      elapsedMs: 0
+    })
+    expect(tracker.getEntry('agent:ws-invalid:t-invalid')).toMatchObject({
+      updatedAt: T0,
+      finishedAt: T0,
+      elapsedMs: 0
+    })
+
+    // Active: max of every valid activity signal, falling back to now only
+    // when every signal is absent/zero.
+    expect(tracker.getEntry('agent:ws-active:a-session')?.updatedAt).toBe(T0 - 5_000)
+    expect(tracker.getEntry('agent:ws-active2:a-workspace')?.updatedAt).toBe(T0 - 15_000)
+    expect(tracker.getEntry('agent:ws-active3:a-state')?.updatedAt).toBe(T0 - 25_000)
+    expect(tracker.getEntry('agent:ws-active-invalid:a-invalid')?.updatedAt).toBe(T0)
+  })
+
+  it('reloadSnapshot falls back to prior.updatedAt and keeps terminal elapsed non-negative', async () => {
+    const host = new MockHost()
+    const nowRef = { value: T0 }
+    let lastActivityAt: number | null = 0
+    let stateStartedAt = 0
+    host
+      .on('workspace.list', () => ({
+        workspaces: [
+          {
+            id: 'ws-1',
+            kind: 'worktree',
+            name: 'repo-a',
+            path: '/work/repo-a',
+            branch: 'main',
+            hostId: 'local',
+            status: { state: 'done', unread: false, terminalCount: 1, lastActivityAt }
+          }
+        ]
+      }))
+      .on('agents.list', () => ({
+        agents: [
+          { terminalId: 't-done', title: 'done', agent: 'claude', state: 'done', stateStartedAt, sessionId: null, task: null },
+          { terminalId: 't-work', title: 'work', agent: 'claude', state: 'working', stateStartedAt, sessionId: null, task: null }
+        ]
+      }))
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const { tracker } = makeTracker(host, nowRef)
+    await tracker.init()
+
+    // All signals invalid on the first load → now.
+    expect(tracker.getEntry('agent:ws-1:t-done')).toMatchObject({ updatedAt: T0, finishedAt: T0 })
+    expect(tracker.getEntry('agent:ws-1:t-work')?.updatedAt).toBe(T0)
+
+    // Refresh at a later clock with still no signals: output timestamps stay at
+    // prior.updatedAt instead of being overwritten by the poll time.
+    nowRef.value = T0 + 5_000
+    await tracker.refresh()
+    expect(tracker.getEntry('agent:ws-1:t-done')).toMatchObject({
+      updatedAt: T0,
+      finishedAt: T0,
+      elapsedMs: 0
+    })
+    expect(tracker.getEntry('agent:ws-1:t-work')?.updatedAt).toBe(T0)
+
+    // Active entries keep the max of prior.updatedAt and other valid signals.
+    lastActivityAt = T0 - 1_000
+    stateStartedAt = T0 - 2_000
+    nowRef.value = T0 + 10_000
+    await tracker.refresh()
+    expect(tracker.getEntry('agent:ws-1:t-work')?.updatedAt).toBe(T0)
+    expect(tracker.getEntry('agent:ws-1:t-done')?.updatedAt).toBe(T0 - 1_000)
+
+    // A terminal row whose new stateStartedAt is later than its kept
+    // prior.finishedAt yields elapsedMs 0 instead of a negative gap.
+    lastActivityAt = null
+    stateStartedAt = T0 + 20_000
+    nowRef.value = T0 + 20_000
+    await tracker.refresh()
+    const done = tracker.getEntry('agent:ws-1:t-done')!
+    expect(done.finishedAt).toBe(T0)
+    expect(done.elapsedMs).toBe(0)
+    expect(done.elapsedMs).toBeGreaterThanOrEqual(0)
   })
 
   it('degrades gracefully when the host lacks every method', async () => {

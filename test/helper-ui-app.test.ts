@@ -484,6 +484,31 @@ describe('helper app.js elapsed refresh (production script)', () => {
 })
 
 
+describe('helper app.js worker ordering (production script)', () => {
+  it('preserves the worker snapshot order verbatim instead of re-sorting by priority', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('done-read', { state: 'done', unread: false }),
+      makeItem('working-1', { state: 'working' }),
+      makeItem('waiting-1', { state: 'waiting' }),
+      makeItem('blocked-1', { state: 'blocked' }),
+      makeItem('unread-done', { state: 'done', unread: true })
+    ]
+    const base = makePayload(app, { expanded: true })
+    const snapshot = { ...(base.snapshot as Record<string, unknown>), items }
+    app.applyState({ ...base, snapshot })
+
+    const expectedOrder = ['done-read', 'working-1', 'waiting-1', 'blocked-1', 'unread-done']
+    const slots = app.capsule.querySelectorAll('.slot').map((slot) => slot.getAttribute('data-id'))
+    expect(slots).toEqual(expectedOrder)
+    const rows = app.card.querySelectorAll('.row')
+    expect(rows.map((row) => row.getAttribute('data-id'))).toEqual(expectedOrder)
+
+    // priorityOf still drives visual styling metadata only.
+    expect(rows.map((row) => row.getAttribute('data-priority'))).toEqual(['3', '2', '0', '0', '1'])
+  })
+})
+
 const SAFE_PNG_URI = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x33]).toString('base64')}`
 const SAFE_WEBP_URI = `data:image/webp;base64,${Buffer.from('RIFF\x10\x00\x00\x00WEBPVP8 ').toString('base64')}`
 
@@ -1539,11 +1564,12 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     expect(rowFor(app, 'c')).toBe(rowC)
     expect(list.scrollTop).toBe(300)
 
-    // Priority sorting still determines order and keeps unchanged nodes.
+    // The worker owns ordering (PR #17): the helper keeps snapshot order
+    // verbatim, even when a high-priority item arrives last.
     const blocked = makeItem('urgent', { state: 'blocked', title: '需要你' })
     const afterPriority = [d, aUpdated, c, blocked]
     app.applyState(itemsPayload(app, afterPriority, { expanded: true }))
-    expect(rowIds(app)).toEqual(['urgent', 'd', 'a', 'c'])
+    expect(rowIds(app)).toEqual(['d', 'a', 'c', 'urgent'])
     expect(rowFor(app, 'c')).toBe(rowC)
     expect(list.scrollTop).toBe(300)
   })

@@ -20,10 +20,12 @@
 // call degrades to fewer fields instead of failing activation.
 
 import {
+  DEFAULT_SORT_MODE,
   type AgentState,
   type IslandCounts,
   type IslandItemView,
-  type JumpTarget
+  type JumpTarget,
+  type SortMode
 } from './types'
 import {
   AGENT_BRAND_ALIASES,
@@ -306,22 +308,36 @@ export function nextUnreadFlag(
   return previous.unread
 }
 
-/** Sort rank used by the panel and the helper hover card:
- *  Needs you/blocked > unread done > unread failed > working > waiting >
- *  failed (read) > done (read). */
-export function itemSortRank(item: Pick<IslandItemView, 'state' | 'unread'>): number {
-  if (item.state === 'blocked') return 0
-  if (item.state === 'done') return item.unread ? 1 : 6
-  if (item.state === 'failed') return item.unread ? 2 : 5
-  if (item.state === 'working') return 3
-  return 4 // waiting
+/** Sort tier shared by the panel, BotTracker and the helper snapshot.
+ *  - `status-recent` (default): needs you (`blocked`/`waiting`) > `working` >
+ *    unread `done`/`failed` > read `done`/`failed`.
+ *  - `unread-first`: needs you > unread `done`/`failed` > `working` > read
+ *    `done`/`failed`.
+ *  - `recent`: needs you > everything else.
+ *  Within a tier `sortItems` orders by `updatedAt` descending. */
+export function itemSortRank(
+  item: Pick<IslandItemView, 'state' | 'unread'>,
+  mode: SortMode = DEFAULT_SORT_MODE
+): number {
+  if (item.state === 'blocked' || item.state === 'waiting') return 0
+  const unreadFinished = item.unread && (item.state === 'done' || item.state === 'failed')
+  if (mode === 'recent') return 1
+  if (mode === 'unread-first') {
+    if (unreadFinished) return 1
+    if (item.state === 'working') return 2
+    return 3
+  }
+  if (item.state === 'working') return 1
+  if (unreadFinished) return 2
+  return 3
 }
 
 export function sortItems<T extends Pick<IslandItemView, 'state' | 'unread' | 'updatedAt' | 'id'>>(
-  items: readonly T[]
+  items: readonly T[],
+  mode: SortMode = DEFAULT_SORT_MODE
 ): T[] {
   return [...items].sort((a, b) => {
-    const rank = itemSortRank(a) - itemSortRank(b)
+    const rank = itemSortRank(a, mode) - itemSortRank(b, mode)
     if (rank !== 0) return rank
     if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
@@ -357,6 +373,11 @@ function str(value: unknown, max = 512): string {
 
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function positiveNum(value: unknown): number | null {
+  const valueNum = num(value)
+  return valueNum !== null && valueNum > 0 ? valueNum : null
 }
 
 function basename(path: string): string {
@@ -557,8 +578,12 @@ export class AgentTracker {
       const key = this.entryIdForSnapshot(workspace?.id, agent)
       const prior = previous.get(key) ?? null
       const now = this.now()
-      const startedAt = agent.stateStartedAt > 0 ? agent.stateStartedAt : now
+      const startedAt = positiveNum(agent.stateStartedAt) ?? now
       const session = agent.sessionId ? sessions.get(agent.sessionId) : null
+      const sessionUpdatedAt = positiveNum(session?.updatedAt)
+      const workspaceActivityAt = positiveNum(workspace?.status?.lastActivityAt)
+      const stateStartedAt = positiveNum(agent.stateStartedAt)
+      const priorUpdatedAt = positiveNum(prior?.updatedAt)
       const workspaceName = workspace?.name
       const taskTitle = agent.task?.title?.trim() || ''
       const terminalTitle = agent.title?.trim() || ''
@@ -570,6 +595,26 @@ export class AgentTracker {
       const title = clipText(taskTitle || terminalTitle || fallbackTitle, 200)
       const subtitle = workspaceName && workspaceName !== title ? workspaceName : undefined
       const isTerminal = isTerminalState(state)
+      // Terminal entries use the true completion/activity time with a
+      // deterministic fallback chain; active entries use the most recent
+      // signal observed for the row (never a stale `now` overwrite).
+      let updatedAt: number
+      if (isTerminal) {
+        updatedAt =
+          sessionUpdatedAt ??
+          workspaceActivityAt ??
+          stateStartedAt ??
+          priorUpdatedAt ??
+          now
+      } else {
+        const activityCandidates = [
+          sessionUpdatedAt,
+          workspaceActivityAt,
+          stateStartedAt,
+          priorUpdatedAt
+        ].filter((value): value is number => value !== null)
+        updatedAt = activityCandidates.length > 0 ? Math.max(...activityCandidates) : now
+      }
       let unread: boolean
       if (prior) {
         const sameState = prior.state === state
@@ -588,7 +633,7 @@ export class AgentTracker {
         unread,
         title,
         startedAt,
-        updatedAt: now,
+        updatedAt,
         terminalTitle: terminalTitle || undefined,
         taskTitle: taskTitle || undefined,
         ...(subtitle ? { subtitle } : {}),
@@ -600,7 +645,7 @@ export class AgentTracker {
         ...(agent.sessionId ? { sessionId: agent.sessionId } : {}),
         ...(session ? { tokens: session.totalTokens, messageCount: session.messageCount } : {}),
         ...(prior?.paneKey ? { paneKey: prior.paneKey } : {}),
-        ...(isTerminal ? { finishedAt: prior?.finishedAt ?? now } : {}),
+        ...(isTerminal ? { finishedAt: prior?.finishedAt ?? updatedAt } : {}),
         ...(this.targetFor(workspace?.id, agent.terminalId, agent.sessionId)
           ? { target: this.targetFor(workspace?.id, agent.terminalId, agent.sessionId) }
           : {})

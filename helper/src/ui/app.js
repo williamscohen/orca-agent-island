@@ -416,21 +416,11 @@
     return 3;
   }
 
-  /* Stable sort by priority; ties keep worker order. */
+  /* The worker is the single source of truth for ordering (sortMode is
+   * resolved in the worker). Keep the snapshot order verbatim; priorityOf()
+   * is only used to mark rows for visual styling. */
   function sortedItems(items) {
-    var indexed = [];
-    for (var i = 0; i < items.length; i += 1) {
-      indexed.push({ item: items[i], index: i, priority: priorityOf(items[i]) });
-    }
-    indexed.sort(function (a, b) {
-      if (a.priority !== b.priority) {
-        return a.priority - b.priority;
-      }
-      return a.index - b.index;
-    });
-    return indexed.map(function (entry) {
-      return entry.item;
-    });
+    return items.slice();
   }
 
   function formatElapsed(ms) {

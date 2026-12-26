@@ -65,6 +65,7 @@ import {
   validateSettingsPatch
 } from './settings'
 import {
+  CAPSULE_HISTORY_WINDOW_MS,
   isAvatarBg,
   isAvatarEmoji,
   isAvatarKey,
@@ -1151,7 +1152,7 @@ export class AgentIslandRuntime {
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
     const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback)
-    const items = sortItems(dedupeBotItems(agentItems, botItems))
+    const items = sortItems(dedupeBotItems(agentItems, botItems), this.settings.sortMode)
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(
       items
@@ -1197,13 +1198,24 @@ export class AgentIslandRuntime {
     if (this.disposed) return
     try {
       const state = this.getState()
-      const items = state.items.slice(0, MAX_SNAPSHOT_ITEMS).map(toSnapshotItem)
+      const historyWindowMs =
+        CAPSULE_HISTORY_WINDOW_MS[this.settings.capsuleHistoryWindow] ??
+        CAPSULE_HISTORY_WINDOW_MS['24h']
+      const helperItems = state.items
+        .filter((item) => {
+          const active =
+            item.state === 'working' || item.state === 'blocked' || item.state === 'waiting'
+          if (active || item.unread) return true
+          if (!Number.isFinite(historyWindowMs)) return true
+          return state.generatedAt - item.updatedAt <= historyWindowMs
+        })
+        .slice(0, MAX_SNAPSHOT_ITEMS)
       const candidate: SnapshotMessage = {
         type: 'snapshot',
         seq: ++this.snapshotSeq,
         generatedAt: state.generatedAt,
-        counts: state.counts,
-        items
+        counts: countItems(helperItems),
+        items: helperItems.map(toSnapshotItem)
       }
       const snapshot = fitSnapshotMessage(candidate)
       this.helper.setConfig({

@@ -168,6 +168,40 @@
         "default": 0.8,
         "minimum": 0.6,
         "maximum": 1.3
+      },
+      {
+        "key": "sortMode",
+        "title": "列表排序规则",
+        "description": "控制控制台与悬浮岛的条目排序：按状态与最近活跃 / 未读优先 / 仅按最近活跃。",
+        "type": "string",
+        "default": "status-recent",
+        "enum": [
+          "status-recent",
+          "unread-first",
+          "recent"
+        ],
+        "enumLabels": [
+          "按状态与最近活跃",
+          "未读优先",
+          "仅按最近活跃"
+        ]
+      },
+      {
+        "key": "capsuleHistoryWindow",
+        "title": "悬浮岛胶囊历史范围",
+        "description": "悬浮岛胶囊中保留多久以前的已读完工/失败记录（活跃与未读条目始终保留）；控制台始终显示完整历史。",
+        "type": "string",
+        "default": "24h",
+        "enum": [
+          "24h",
+          "7d",
+          "all"
+        ],
+        "enumLabels": [
+          "最近 24 小时",
+          "最近 7 天",
+          "全部历史"
+        ]
       }
     ]
   },

@@ -28,6 +28,7 @@ import {
   allElements,
   byClass,
   byId,
+  byTag,
   parseHtml,
   textAndAttrs,
   textOf,
@@ -144,7 +145,9 @@ function evilState(): IslandStateView {
       enableBotMonitor: true,
       enableNotifications: true,
       helperBinaryPath: xss('helperPath'),
-      islandScale: 1.15
+      islandScale: 1.15,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
     },
     customPosition: null,
     botMonitor: {
@@ -633,6 +636,79 @@ describe('panel Bot avatars, custom position and island scale', () => {
       expect(textOf(byId(invalidDoc, 'setting-islandScale-value')!)).toBe('80%')
       expect(allElements(invalidDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
     }
+  })
+
+  it('renders sortMode and capsuleHistoryWindow controls with Chinese labels and pending states', () => {
+    const optionsOf = (doc: DomNode, id: string) =>
+      byTag(byId(doc, id)!, 'option').map((option) => ({
+        value: option.attrs.value,
+        selected: 'selected' in option.attrs,
+        label: textOf(option)
+      }))
+
+    const defaultHtml = renderView(stateWithItems([botRow({})]), { now: NOW })
+    const defaultDoc = parseHtml(defaultHtml)
+    assertSafeDom(defaultDoc, defaultHtml)
+    const sort = byId(defaultDoc, 'setting-sortMode')!
+    expect(sort.tag).toBe('select')
+    expect(sort.attrs).toMatchObject({
+      class: 'select',
+      'data-setting': 'sortMode',
+      'aria-label': '默认排序规则'
+    })
+    expect(optionsOf(defaultDoc, 'setting-sortMode')).toEqual([
+      { value: 'status-recent', selected: true, label: '按状态与最近活跃' },
+      { value: 'unread-first', selected: false, label: '未读优先' },
+      { value: 'recent', selected: false, label: '仅按最近活跃' }
+    ])
+    const history = byId(defaultDoc, 'setting-capsuleHistoryWindow')!
+    expect(history.tag).toBe('select')
+    expect(history.attrs).toMatchObject({
+      class: 'select',
+      'data-setting': 'capsuleHistoryWindow',
+      'aria-label': '悬浮岛胶囊历史范围'
+    })
+    expect(optionsOf(defaultDoc, 'setting-capsuleHistoryWindow')).toEqual([
+      { value: '24h', selected: true, label: '最近 24 小时' },
+      { value: '7d', selected: false, label: '最近 7 天' },
+      { value: 'all', selected: false, label: '全部历史' }
+    ])
+    expect(byClass(defaultDoc, 'setting-label').map(textOf)).toEqual(
+      expect.arrayContaining(['默认排序规则', '悬浮岛胶囊历史范围'])
+    )
+
+    const customHtml = renderView(
+      stateWithItems([botRow({})], {
+        settings: { ...evilState().settings, sortMode: 'recent', capsuleHistoryWindow: 'all' }
+      }),
+      { now: NOW }
+    )
+    const customDoc = parseHtml(customHtml)
+    assertSafeDom(customDoc, customHtml)
+    expect(optionsOf(customDoc, 'setting-sortMode').find((option) => option.selected)?.value).toBe('recent')
+    expect(
+      optionsOf(customDoc, 'setting-capsuleHistoryWindow').find((option) => option.selected)?.value
+    ).toBe('all')
+    const customHints = byClass(customDoc, 'setting-hint').map(textOf).join('\n')
+    expect(customHints).toContain('需要你优先，其余条目统一按最近活跃倒序')
+    expect(customHints).toContain('显示全部已读历史')
+
+    const pendingHtml = renderView(
+      stateWithItems([botRow({})], {
+        settings: { ...evilState().settings, sortMode: 'unread-first', capsuleHistoryWindow: '7d' }
+      }),
+      { now: NOW, pending: new Set(['sortMode', 'capsuleHistoryWindow']) }
+    )
+    const pendingDoc = parseHtml(pendingHtml)
+    assertSafeDom(pendingDoc, pendingHtml)
+    expect('disabled' in byId(pendingDoc, 'setting-sortMode')!.attrs).toBe(true)
+    expect('disabled' in byId(pendingDoc, 'setting-capsuleHistoryWindow')!.attrs).toBe(true)
+    expect(optionsOf(pendingDoc, 'setting-sortMode').find((option) => option.selected)?.value).toBe(
+      'unread-first'
+    )
+    expect(
+      optionsOf(pendingDoc, 'setting-capsuleHistoryWindow').find((option) => option.selected)?.value
+    ).toBe('7d')
   })
 })
 

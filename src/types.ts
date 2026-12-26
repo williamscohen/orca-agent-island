@@ -10,6 +10,12 @@ export type DockEdge = 'left' | 'right' | 'top' | 'bottom'
 /** When the floating island is shown while the helper is running. */
 export type VisibilityMode = 'when-minimized' | 'when-unfocused' | 'always'
 
+/** Ordering rule shared by the panel and the floating-island helper snapshot. */
+export type SortMode = 'status-recent' | 'unread-first' | 'recent'
+
+/** Age window for read finished entries forwarded to the floating capsule. */
+export type CapsuleHistoryWindow = '24h' | '7d' | 'all'
+
 /** Color scheme shared by the Orca panel and the floating-island helper. */
 export type ThemeMode = 'light' | 'dark'
 
@@ -90,6 +96,10 @@ export interface IslandSettings {
   helperBinaryPath: string
   /** Floating-island display scale, 0.6..1.3 (default 0.8). */
   islandScale: number
+  /** Ordering rule for merged Agent/Bot items (default `status-recent`). */
+  sortMode: SortMode
+  /** How far back read finished entries stay in the floating capsule (default `24h`). */
+  capsuleHistoryWindow: CapsuleHistoryWindow
 }
 
 export type HelperPhase =
@@ -275,6 +285,19 @@ export const VISIBILITY_MODES: readonly VisibilityMode[] = [
 ]
 
 export const DOCK_EDGES: readonly DockEdge[] = ['left', 'right', 'top', 'bottom']
+
+export const SORT_MODES: readonly SortMode[] = ['status-recent', 'unread-first', 'recent']
+export const DEFAULT_SORT_MODE: SortMode = 'status-recent'
+
+export const CAPSULE_HISTORY_WINDOWS: readonly CapsuleHistoryWindow[] = ['24h', '7d', 'all']
+export const DEFAULT_CAPSULE_HISTORY_WINDOW: CapsuleHistoryWindow = '24h'
+
+/** Milliseconds for each capsule history window; `all` never filters. */
+export const CAPSULE_HISTORY_WINDOW_MS: Readonly<Record<CapsuleHistoryWindow, number>> = {
+  '24h': 86_400_000,
+  '7d': 604_800_000,
+  all: Number.POSITIVE_INFINITY
+}
 
 export const HELPER_PLATFORMS: readonly HelperPlatform[] = [
   'win32-x64',

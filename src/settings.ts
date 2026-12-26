@@ -3,14 +3,20 @@
 // both defend against stale or hand-edited values with the same rules.
 
 import {
+  CAPSULE_HISTORY_WINDOWS,
+  DEFAULT_CAPSULE_HISTORY_WINDOW,
   DEFAULT_ISLAND_SCALE,
+  DEFAULT_SORT_MODE,
   DOCK_EDGES,
   MAX_HELPER_PATH_LENGTH,
   MAX_ISLAND_SCALE,
   MIN_ISLAND_SCALE,
+  SORT_MODES,
   VISIBILITY_MODES,
+  type CapsuleHistoryWindow,
   type DockEdge,
   type IslandSettings,
+  type SortMode,
   type VisibilityMode
 } from './types'
 
@@ -20,7 +26,9 @@ export const SETTING_KEYS = [
   'enableBotMonitor',
   'enableNotifications',
   'helperBinaryPath',
-  'islandScale'
+  'islandScale',
+  'sortMode',
+  'capsuleHistoryWindow'
 ] as const
 
 export type SettingKey = (typeof SETTING_KEYS)[number]
@@ -31,7 +39,9 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   enableBotMonitor: true,
   enableNotifications: true,
   helperBinaryPath: '',
-  islandScale: DEFAULT_ISLAND_SCALE
+  islandScale: DEFAULT_ISLAND_SCALE,
+  sortMode: DEFAULT_SORT_MODE,
+  capsuleHistoryWindow: DEFAULT_CAPSULE_HISTORY_WINDOW
 }
 
 export function isVisibilityMode(value: unknown): value is VisibilityMode {
@@ -40,6 +50,16 @@ export function isVisibilityMode(value: unknown): value is VisibilityMode {
 
 export function isDockEdge(value: unknown): value is DockEdge {
   return typeof value === 'string' && (DOCK_EDGES as readonly string[]).includes(value)
+}
+
+export function isSortMode(value: unknown): value is SortMode {
+  return typeof value === 'string' && (SORT_MODES as readonly string[]).includes(value)
+}
+
+export function isCapsuleHistoryWindow(value: unknown): value is CapsuleHistoryWindow {
+  return (
+    typeof value === 'string' && (CAPSULE_HISTORY_WINDOWS as readonly string[]).includes(value)
+  )
 }
 
 /** Rounds a floating-island scale to two decimals. */
@@ -90,7 +110,11 @@ export function parseSettings(raw: unknown): IslandSettings {
     helperBinaryPath: normalizeHelperPath(record.helperBinaryPath),
     islandScale: isIslandScale(record.islandScale)
       ? roundIslandScale(record.islandScale)
-      : DEFAULT_SETTINGS.islandScale
+      : DEFAULT_SETTINGS.islandScale,
+    sortMode: isSortMode(record.sortMode) ? record.sortMode : DEFAULT_SETTINGS.sortMode,
+    capsuleHistoryWindow: isCapsuleHistoryWindow(record.capsuleHistoryWindow)
+      ? record.capsuleHistoryWindow
+      : DEFAULT_SETTINGS.capsuleHistoryWindow
   }
 }
 
@@ -155,6 +179,20 @@ export function validateSettingsPatch(input: unknown): SettingsPatchResult {
         patch.islandScale = roundIslandScale(value)
         count++
         break
+      case 'sortMode':
+        if (!isSortMode(value)) {
+          return { ok: false, error: '排序规则只能是 status-recent、unread-first 或 recent。' }
+        }
+        patch.sortMode = value
+        count++
+        break
+      case 'capsuleHistoryWindow':
+        if (!isCapsuleHistoryWindow(value)) {
+          return { ok: false, error: '悬浮岛胶囊历史范围只能是 24h、7d 或 all。' }
+        }
+        patch.capsuleHistoryWindow = value
+        count++
+        break
     }
   }
   if (count === 0) return { ok: false, error: '没有需要更新的设置项。' }
@@ -177,7 +215,12 @@ export function applySettingsPatch(
     islandScale:
       patch.islandScale !== undefined && isIslandScale(patch.islandScale)
         ? roundIslandScale(patch.islandScale)
-        : current.islandScale
+        : current.islandScale,
+    sortMode: patch.sortMode !== undefined && isSortMode(patch.sortMode) ? patch.sortMode : current.sortMode,
+    capsuleHistoryWindow:
+      patch.capsuleHistoryWindow !== undefined && isCapsuleHistoryWindow(patch.capsuleHistoryWindow)
+        ? patch.capsuleHistoryWindow
+        : current.capsuleHistoryWindow
   }
 }
 
@@ -188,6 +231,8 @@ export function settingsEqual(a: IslandSettings, b: IslandSettings): boolean {
     a.enableBotMonitor === b.enableBotMonitor &&
     a.enableNotifications === b.enableNotifications &&
     a.helperBinaryPath === b.helperBinaryPath &&
-    a.islandScale === b.islandScale
+    a.islandScale === b.islandScale &&
+    a.sortMode === b.sortMode &&
+    a.capsuleHistoryWindow === b.capsuleHistoryWindow
   )
 }

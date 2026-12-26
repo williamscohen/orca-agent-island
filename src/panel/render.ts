@@ -21,7 +21,9 @@ import {
   type IslandStateView
 } from '../types'
 import {
+  CAPSULE_HISTORY_WINDOW_LABELS,
   DOCK_LABELS,
+  SORT_MODE_LABELS,
   VISIBILITY_LABELS,
   botHint,
   escapeHtml,
@@ -210,6 +212,30 @@ function dockHint(edge: IslandSettings['dockEdge'], custom: { x: number; y: numb
       return '悬浮岛吸附在屏幕顶部居中位置。'
     case 'bottom':
       return '悬浮岛吸附在屏幕底部居中位置。'
+  }
+}
+
+function sortModeHint(mode: IslandSettings['sortMode']): string {
+  switch (mode) {
+    case 'unread-first':
+      return '需要你 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。'
+    case 'recent':
+      return '需要你优先，其余条目统一按最近活跃倒序。'
+    case 'status-recent':
+    default:
+      return '需要你（待确认/等待）> 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。'
+  }
+}
+
+function capsuleHistoryWindowHint(window: IslandSettings['capsuleHistoryWindow']): string {
+  switch (window) {
+    case '7d':
+      return '悬浮岛胶囊隐藏超过 7 天的已读完工/失败记录；活跃与未读条目始终保留。'
+    case 'all':
+      return '悬浮岛胶囊显示全部已读历史；活跃与未读条目始终保留。'
+    case '24h':
+    default:
+      return '悬浮岛胶囊隐藏超过 24 小时的已读完工/失败记录；活跃与未读条目始终保留。'
   }
 }
 
@@ -519,6 +545,8 @@ export function renderSettings(
   const toggleDisabled = pending.has('toggle')
   const visibilityDisabled = pending.has('visibility')
   const dockDisabled = pending.has('dockEdge')
+  const sortDisabled = pending.has('sortMode')
+  const capsuleWindowDisabled = pending.has('capsuleHistoryWindow')
   const botDisabled = pending.has('botMonitor')
   const notifyDisabled = pending.has('notifications')
   const visibilityOptions = (Object.keys(VISIBILITY_LABELS) as IslandSettings['visibility'][])
@@ -531,6 +559,20 @@ export function renderSettings(
     .map(
       (edge) =>
         `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? ' selected' : ''}>${escapeHtml(DOCK_LABELS[edge])}</option>`
+    )
+    .join('')
+  const sortOptions = (Object.keys(SORT_MODE_LABELS) as IslandSettings['sortMode'][])
+    .map(
+      (mode) =>
+        `<option value="${escapeHtml(mode)}"${s.sortMode === mode ? ' selected' : ''}>${escapeHtml(SORT_MODE_LABELS[mode])}</option>`
+    )
+    .join('')
+  const capsuleWindowOptions = (
+    Object.keys(CAPSULE_HISTORY_WINDOW_LABELS) as IslandSettings['capsuleHistoryWindow'][]
+  )
+    .map(
+      (range) =>
+        `<option value="${escapeHtml(range)}"${s.capsuleHistoryWindow === range ? ' selected' : ''}>${escapeHtml(CAPSULE_HISTORY_WINDOW_LABELS[range])}</option>`
     )
     .join('')
   const customPosition = state.customPosition ?? null
@@ -596,6 +638,24 @@ export function renderSettings(
               : `<button class="btn btn-sm btn-ghost" type="button" data-action="reset-scale">重置</button>`
           }
         </div>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">默认排序规则</div>
+        <div class="setting-hint">${escapeHtml(sortModeHint(s.sortMode))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select" id="setting-sortMode" data-setting="sortMode" aria-label="默认排序规则" ${sortDisabled ? 'disabled' : ''}>${sortOptions}</select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">悬浮岛胶囊历史范围</div>
+        <div class="setting-hint">${escapeHtml(capsuleHistoryWindowHint(s.capsuleHistoryWindow))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select" id="setting-capsuleHistoryWindow" data-setting="capsuleHistoryWindow" aria-label="悬浮岛胶囊历史范围" ${capsuleWindowDisabled ? 'disabled' : ''}>${capsuleWindowOptions}</select>
       </div>
     </div>
     <div class="setting-row">

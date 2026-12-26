@@ -15,7 +15,9 @@ import {
   type JumpResponse
 } from '../types'
 import {
+  CAPSULE_HISTORY_WINDOW_LABELS,
   DOCK_LABELS,
+  SORT_MODE_LABELS,
   VISIBILITY_LABELS,
   currentElapsed,
   formatElapsed,
@@ -460,6 +462,8 @@ type SettingsPatch = {
   enableNotifications?: boolean
   helperBinaryPath?: string
   islandScale?: number
+  sortMode?: IslandSettings['sortMode']
+  capsuleHistoryWindow?: IslandSettings['capsuleHistoryWindow']
 }
 
 async function updateSettings(
@@ -762,18 +766,34 @@ function onChange(event: Event): void {
   }
   if (target instanceof HTMLSelectElement) {
     const setting = target.dataset.setting
-    if (setting === 'visibility' || setting === 'dockEdge') {
+    if (setting === 'visibility') {
       const value = target.value
-      const key = setting === 'visibility' ? 'visibility' : 'dockEdge'
-      const okText =
-        setting === 'visibility'
-          ? `显示时机已设为“${VISIBILITY_LABELS[value as IslandSettings['visibility']] ?? value}”。`
-          : `停靠位置已设为“${DOCK_LABELS[value as IslandSettings['dockEdge']] ?? value}”。`
-      const patch: SettingsPatch =
-        setting === 'visibility'
-          ? { visibility: value as IslandSettings['visibility'] }
-          : { dockEdge: value as IslandSettings['dockEdge'] }
-      void updateSettings(key, patch, okText)
+      void updateSettings(
+        'visibility',
+        { visibility: value as IslandSettings['visibility'] },
+        `显示时机已设为“${VISIBILITY_LABELS[value as IslandSettings['visibility']] ?? value}”。`
+      )
+    } else if (setting === 'dockEdge') {
+      const value = target.value
+      void updateSettings(
+        'dockEdge',
+        { dockEdge: value as IslandSettings['dockEdge'] },
+        `停靠位置已设为“${DOCK_LABELS[value as IslandSettings['dockEdge']] ?? value}”。`
+      )
+    } else if (setting === 'sortMode') {
+      const value = target.value
+      void updateSettings(
+        'sortMode',
+        { sortMode: value as IslandSettings['sortMode'] },
+        `排序规则已设为“${SORT_MODE_LABELS[value as IslandSettings['sortMode']] ?? value}”。`
+      )
+    } else if (setting === 'capsuleHistoryWindow') {
+      const value = target.value
+      void updateSettings(
+        'capsuleHistoryWindow',
+        { capsuleHistoryWindow: value as IslandSettings['capsuleHistoryWindow'] },
+        `悬浮岛胶囊历史范围已设为“${CAPSULE_HISTORY_WINDOW_LABELS[value as IslandSettings['capsuleHistoryWindow']] ?? value}”。`
+      )
     }
   }
 }

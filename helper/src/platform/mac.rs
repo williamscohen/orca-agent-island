@@ -282,6 +282,9 @@ impl MacApp {
             let ui_scale = self.engine.state.config.scale;
             let placement = place_detailed(edge, expanded, items, work, 1.0, ui_scale, position);
             self.engine.set_card_side(placement.card_side);
+            self.engine.set_edge_pads(placement.pads);
+            self.engine
+                .set_capsule_offsets(placement.capsule_offset_x, placement.capsule_offset_y);
             let rect = placement.rect;
             let changed = self.last_rect != Some(rect) || !self.shown;
             if changed {
@@ -432,6 +435,7 @@ impl MacApp {
         // Smart free-drag settle: top/bottom zone becomes horizontal, the
         // screen half picks left/right, and the released anchor is preserved
         // (no snap back to centre) inside the owning screen work area.
+        let current_pads = self.engine.effective_edge_pads();
         let (edge, position) = settle_free_drag(
             rect,
             work,
@@ -439,6 +443,7 @@ impl MacApp {
             current_edge,
             item_count,
             self.engine.state.config.scale,
+            current_pads,
         );
         self.engine.state.set_dock_edge(edge);
         self.engine.state.set_position(Some(position));

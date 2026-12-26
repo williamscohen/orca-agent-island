@@ -453,6 +453,9 @@ impl WinApp {
             let ui_scale = self.engine.state.config.scale;
             let placement = place_detailed(edge, expanded, items, work, scale, ui_scale, position);
             self.engine.set_card_side(placement.card_side);
+            self.engine.set_edge_pads(placement.pads);
+            self.engine
+                .set_capsule_offsets(placement.capsule_offset_x, placement.capsule_offset_y);
             let rect = placement.rect;
             let changed = self.last_rect != Some(rect) || !self.shown;
             if changed {
@@ -619,6 +622,7 @@ impl WinApp {
         // Smart free-drag settle: near top/bottom becomes a horizontal capsule,
         // elsewhere the screen half picks a vertical edge, while preserving the
         // released position/centre instead of snapping back to the centre.
+        let current_pads = self.engine.effective_edge_pads();
         let (edge, position) = settle_free_drag(
             rect,
             work,
@@ -626,6 +630,7 @@ impl WinApp {
             current_edge,
             item_count,
             self.engine.state.config.scale,
+            current_pads,
         );
         let mut fx = Effects::default();
         if self.engine.state.set_dock_edge(edge) {

@@ -194,6 +194,10 @@
     idleSlot: 30,
     badge: 13,
     shadowPad: 16,
+    padTop: 16,
+    padRight: 16,
+    padBottom: 16,
+    padLeft: 16,
     cardGap: 6,
     edgeMargin: 8,
     cardWidth: 286,
@@ -735,6 +739,34 @@
     }
   }
 
+  function setShellFlag(name, enabled) {
+    if (!shell) {
+      return;
+    }
+    if (
+      shell.classList &&
+      typeof shell.classList.add === 'function' &&
+      typeof shell.classList.remove === 'function'
+    ) {
+      if (enabled) {
+        shell.classList.add(name);
+      } else {
+        shell.classList.remove(name);
+      }
+      return;
+    }
+    if (typeof shell.className === 'string') {
+      var parts = shell.className.split(/\s+/).filter(Boolean);
+      var index = parts.indexOf(name);
+      if (enabled && index === -1) {
+        parts.push(name);
+      } else if (!enabled && index !== -1) {
+        parts.splice(index, 1);
+      }
+      shell.className = parts.join(' ');
+    }
+  }
+
   function metricNumber(metrics, names, fallback) {
     for (var i = 0; i < names.length; i += 1) {
       if (hasOwn(metrics, names[i])) {
@@ -747,6 +779,34 @@
     return fallback;
   }
 
+  function metricNonNegative(metrics, names, fallback) {
+    for (var i = 0; i < names.length; i += 1) {
+      if (hasOwn(metrics, names[i])) {
+        var value = metrics[names[i]];
+        if (typeof value === 'number' && isFinite(value) && value >= 0 && value <= 4000) {
+          return value;
+        }
+      }
+    }
+    return fallback;
+  }
+
+  function metricOptionalNonNegative(metrics, names) {
+    var missing = -1;
+    var value = metricNonNegative(metrics, names, missing);
+    return value === missing ? null : value;
+  }
+
+  function applyCapsuleOffset(cssVar, flag, value) {
+    if (value === null) {
+      setCssVar(cssVar, '');
+      setShellFlag(flag, false);
+      return;
+    }
+    setCssVar(cssVar, value + 'px');
+    setShellFlag(flag, true);
+  }
+
   function applyMetrics(payload) {
     var metrics = isObject(payload.metrics) ? payload.metrics : {};
     var thickness = metricNumber(metrics, ['capsuleThickness', 'capsule_thickness'], DEFAULT_METRICS.capsuleThickness);
@@ -756,6 +816,12 @@
     var idleSlot = metricNumber(metrics, ['idleSlot', 'idle_slot'], DEFAULT_METRICS.idleSlot);
     var badge = metricNumber(metrics, ['badge', 'badgeSize', 'badge_size'], DEFAULT_METRICS.badge);
     var shadowPad = metricNumber(metrics, ['shadowPad', 'shadow_pad'], DEFAULT_METRICS.shadowPad);
+    var padTop = metricNonNegative(metrics, ['padTop', 'pad_top'], shadowPad);
+    var padRight = metricNonNegative(metrics, ['padRight', 'pad_right'], shadowPad);
+    var padBottom = metricNonNegative(metrics, ['padBottom', 'pad_bottom'], shadowPad);
+    var padLeft = metricNonNegative(metrics, ['padLeft', 'pad_left'], shadowPad);
+    var capsuleOffsetX = metricOptionalNonNegative(metrics, ['capsuleOffsetX', 'capsule_offset_x']);
+    var capsuleOffsetY = metricOptionalNonNegative(metrics, ['capsuleOffsetY', 'capsule_offset_y']);
     var cardGap = metricNumber(metrics, ['cardGap', 'card_gap'], DEFAULT_METRICS.cardGap);
     var edgeMargin = metricNumber(metrics, ['edgeMargin', 'edge_margin'], DEFAULT_METRICS.edgeMargin);
     var cardWidth = metricNumber(metrics, ['cardWidth', 'card_width'], DEFAULT_METRICS.cardWidth);
@@ -768,6 +834,12 @@
     setCssVar('--idle-slot', idleSlot + 'px');
     setCssVar('--badge-size', badge + 'px');
     setCssVar('--shadow-pad', shadowPad + 'px');
+    setCssVar('--pad-top', padTop + 'px');
+    setCssVar('--pad-right', padRight + 'px');
+    setCssVar('--pad-bottom', padBottom + 'px');
+    setCssVar('--pad-left', padLeft + 'px');
+    applyCapsuleOffset('--capsule-offset-x', 'has-capsule-offset-x', capsuleOffsetX);
+    applyCapsuleOffset('--capsule-offset-y', 'has-capsule-offset-y', capsuleOffsetY);
     setCssVar('--card-gap', cardGap + 'px');
     setCssVar('--edge-margin', edgeMargin + 'px');
     setCssVar('--card-width', cardWidth + 'px');

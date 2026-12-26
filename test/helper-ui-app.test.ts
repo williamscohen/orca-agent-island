@@ -864,6 +864,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
         idle_slot: 49,
         badge: 21,
         shadow_pad: 16,
+        pad_top: 0,
+        pad_right: 16,
+        pad_bottom: 16,
+        pad_left: 16,
         card_gap: 6,
         edge_margin: 13,
         card_width: 386,
@@ -879,6 +883,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--idle-slot': '49px',
       '--badge-size': '21px',
       '--shadow-pad': '16px',
+      '--pad-top': '0px',
+      '--pad-right': '16px',
+      '--pad-bottom': '16px',
+      '--pad-left': '16px',
       '--card-gap': '6px',
       '--edge-margin': '13px',
       '--card-width': '386px',
@@ -898,6 +906,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
         idleSlot: 30,
         badgeSize: 13,
         shadowPad: 16,
+        padTop: 0,
+        padRight: 0,
+        padBottom: 16,
+        padLeft: -3,
         cardGap: 6,
         edgeMargin: 8,
         cardWidth: 286,
@@ -913,6 +925,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--idle-slot': '30px',
       '--badge-size': '13px',
       '--shadow-pad': '16px',
+      '--pad-top': '0px',
+      '--pad-right': '0px',
+      '--pad-bottom': '16px',
+      '--pad-left': '16px',
       '--card-gap': '6px',
       '--edge-margin': '8px',
       '--card-width': '286px',
@@ -920,14 +936,98 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--card-scale': '0.85'
     })
 
-    // No metrics payload still sets the 0.8 reference variables.
+    // No metrics payload still sets the 0.8 reference variables, including
+    // backward-compatible 16px padding on all four sides.
     const defaults = bootApp()
     defaults.applyState(makePayload(defaults))
     expect(defaults.shell.style['--capsule-thickness']).toBe('48px')
     expect(defaults.shell.style['--slot-size']).toBe('36px')
     expect(defaults.shell.style['--card-width']).toBe('286px')
     expect(defaults.shell.style['--shadow-pad']).toBe('16px')
+    expect(defaults.shell.style['--pad-top']).toBe('16px')
+    expect(defaults.shell.style['--pad-right']).toBe('16px')
+    expect(defaults.shell.style['--pad-bottom']).toBe('16px')
+    expect(defaults.shell.style['--pad-left']).toBe('16px')
     expect(defaults.shell.style['--card-gap']).toBe('6px')
+    expect(defaults.shell.style['--capsule-offset-x']).toBe('')
+    expect(defaults.shell.style['--capsule-offset-y']).toBe('')
+    expect(defaults.shell.classList.contains('has-capsule-offset-x')).toBe(false)
+    expect(defaults.shell.classList.contains('has-capsule-offset-y')).toBe(false)
+  })
+
+  it('syncs optional capsule offsets and strictly rejects invalid pad and offset metrics', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, {
+      expanded: true,
+      metrics: {
+        capsuleOffsetX: 118,
+        capsule_offset_x: 118,
+        capsuleOffsetY: 0,
+        capsule_offset_y: 0
+      }
+    }))
+    expect(app.shell.style['--capsule-offset-x']).toBe('118px')
+    expect(app.shell.style['--capsule-offset-y']).toBe('0px')
+    expect(app.shell.classList.contains('has-capsule-offset-x')).toBe(true)
+    expect(app.shell.classList.contains('has-capsule-offset-y')).toBe(true)
+
+    // snake_case aliases are accepted and fractional offsets stay intact.
+    const snake = bootApp()
+    snake.applyState(makePayload(snake, {
+      metrics: {
+        capsule_offset_x: 12.5,
+        capsule_offset_y: 7
+      }
+    }))
+    expect(snake.shell.style['--capsule-offset-x']).toBe('12.5px')
+    expect(snake.shell.style['--capsule-offset-y']).toBe('7px')
+    expect(snake.shell.classList.contains('has-capsule-offset-x')).toBe(true)
+    expect(snake.shell.classList.contains('has-capsule-offset-y')).toBe(true)
+
+    // Invalid values for metricNonNegative / optional offsets: strings, NaN,
+    // Infinity, negatives and values above the 4000 upper bound. Pads fall
+    // back to 16px and capsule offsets/classes are cleared.
+    const invalidValues: unknown[] = ['16', Number.NaN, Number.POSITIVE_INFINITY, -1, 4001]
+    for (const bad of invalidValues) {
+      const invalid = bootApp()
+      invalid.applyState(makePayload(invalid, {
+        expanded: true,
+        metrics: {
+          capsuleOffsetX: 30,
+          capsuleOffsetY: 12,
+          padTop: 0
+        }
+      }))
+      expect(invalid.shell.classList.contains('has-capsule-offset-x')).toBe(true)
+      expect(invalid.shell.classList.contains('has-capsule-offset-y')).toBe(true)
+      invalid.applyState(makePayload(invalid, {
+        expanded: true,
+        metrics: {
+          capsuleOffsetX: bad,
+          capsuleOffsetY: bad,
+          padTop: bad,
+          padRight: bad,
+          padBottom: bad,
+          padLeft: bad
+        }
+      }))
+      expect(invalid.shell.style['--capsule-offset-x']).toBe('')
+      expect(invalid.shell.style['--capsule-offset-y']).toBe('')
+      expect(invalid.shell.classList.contains('has-capsule-offset-x')).toBe(false)
+      expect(invalid.shell.classList.contains('has-capsule-offset-y')).toBe(false)
+      expect(invalid.shell.style['--pad-top']).toBe('16px')
+      expect(invalid.shell.style['--pad-right']).toBe('16px')
+      expect(invalid.shell.style['--pad-bottom']).toBe('16px')
+      expect(invalid.shell.style['--pad-left']).toBe('16px')
+    }
+
+    // Missing or null offsets (e.g. collapsed payloads / older helpers) also
+    // clear the variables and flags.
+    app.applyState(makePayload(app, { expanded: false, metrics: {} }))
+    expect(app.shell.style['--capsule-offset-x']).toBe('')
+    expect(app.shell.style['--capsule-offset-y']).toBe('')
+    expect(app.shell.classList.contains('has-capsule-offset-x')).toBe(false)
+    expect(app.shell.classList.contains('has-capsule-offset-y')).toBe(false)
   })
 
   it('sets data-card-side from explicit cardSide or the dock edge without moving the capsule on hover', () => {

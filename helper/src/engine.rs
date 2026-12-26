@@ -7,13 +7,14 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::ipc::{parse_ipc, IpcCommand};
-use crate::layout::CardSide;
+use crate::layout::{CardSide, EdgePads};
 use crate::protocol::{HelperMessage, WorkerMessage};
 use crate::state::{
     dismiss_all_message, dismiss_message_for_item, jump_message_for_item, SessionState,
 };
 use crate::ui::{
-    apply_state_script_with_card_side, build_state_payload_with_card_side, set_avatar_script,
+    apply_state_script_with_layout_offsets, build_state_payload_with_layout_offsets,
+    set_avatar_script,
 };
 
 /// First retry delay after a webview failure.
@@ -71,6 +72,14 @@ pub struct Engine {
     /// Platform-provided card direction (depends on monitor work area for free
     /// positions); defaults to the dock edge's natural side when unset.
     card_side_override: Option<CardSide>,
+    /// Outer padding chosen by the platform placement for the current monitor
+    /// and flush/snap state; mirrored into UI metrics when unset falls back to
+    /// the dock-edge defaults.
+    edge_pads: Option<EdgePads>,
+    /// Optional cross-axis capsule offsets from the expanded free placement;
+    /// mirrored into UI metrics so `.shell` keeps the capsule anchored.
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
     /// Avatars already injected into the current webview lifetime.
     sent_avatars: BTreeMap<String, String>,
 }
@@ -94,6 +103,9 @@ impl Engine {
             last_ui_seq: None,
             last_ui_signature: None,
             card_side_override: None,
+            edge_pads: None,
+            capsule_offset_x: None,
+            capsule_offset_y: None,
             sent_avatars: BTreeMap::new(),
         }
     }
@@ -103,6 +115,44 @@ impl Engine {
     pub fn set_card_side(&mut self, card_side: CardSide) {
         if self.card_side_override != Some(card_side) {
             self.card_side_override = Some(card_side);
+            self.last_ui_signature = None;
+        }
+    }
+
+    /// Record the outer padding chosen by platform layout for the current
+    /// flush/snap state, mirrored into the `applyState` metrics payload.
+    pub fn set_edge_pads(&mut self, pads: EdgePads) {
+        if self.edge_pads != Some(pads) {
+            self.edge_pads = Some(pads);
+            self.last_ui_signature = None;
+        }
+    }
+
+    /// Outer padding currently in effect: the last platform placement, or the
+    /// dock-edge defaults before the first sync.
+    pub fn effective_edge_pads(&self) -> EdgePads {
+        self.edge_pads.unwrap_or_else(|| {
+            crate::layout::default_pads_for(
+                self.state.config.dock_edge,
+                self.state.config.position,
+                self.state.config.scale,
+            )
+        })
+    }
+
+    /// Record the optional cross-axis capsule offsets chosen by platform
+    /// layout for an expanded free placement.
+    pub fn set_capsule_offsets(&mut self, offset_x: Option<f64>, offset_y: Option<f64>) {
+        let sanitize = |value: Option<f64>| {
+            value
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.max(0.0))
+        };
+        let offset_x = sanitize(offset_x);
+        let offset_y = sanitize(offset_y);
+        if self.capsule_offset_x != offset_x || self.capsule_offset_y != offset_y {
+            self.capsule_offset_x = offset_x;
+            self.capsule_offset_y = offset_y;
             self.last_ui_signature = None;
         }
     }
@@ -154,11 +204,15 @@ impl Engine {
             .card_side_override
             .unwrap_or_else(|| crate::layout::default_card_side(self.state.config.dock_edge));
         let island_visible = self.state.should_show();
-        let payload = build_state_payload_with_card_side(
+        let pads = self.effective_edge_pads();
+        let payload = build_state_payload_with_layout_offsets(
             &self.state,
             island_visible,
             self.snapshot_received_at_ms,
             card_side,
+            pads,
+            self.capsule_offset_x,
+            self.capsule_offset_y,
         );
         let signature = visible_state_signature(&payload);
         if let (Some(last), Some(current)) =
@@ -168,11 +222,14 @@ impl Engine {
                 return None;
             }
         }
-        let script = apply_state_script_with_card_side(
+        let script = apply_state_script_with_layout_offsets(
             &self.state,
             island_visible,
             self.snapshot_received_at_ms,
             card_side,
+            pads,
+            self.capsule_offset_x,
+            self.capsule_offset_y,
         );
         // `None` means the payload could not be serialized for comparison; it
         // is never cached, so the next call also pushes unconditionally.
@@ -1062,5 +1119,60 @@ mod tests {
 
         volatile["snapshot"]["items"][1]["elapsedMs"] = serde_json::json!(20.0);
         assert_ne!(visible_state_signature(&volatile), Some(signature));
+    }
+
+    #[test]
+    fn edge_pad_override_is_reflected_in_state_script() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.note_webview_created(0.0);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        // Docked right by default: only the docked side collapses to 0.
+        let first = engine.ui_script(10.0).unwrap();
+        assert!(first.contains("\"pad_right\":0"));
+        assert!(first.contains("\"pad_left\":16"));
+        // A platform placement snapped flush to the top overrides the pads and
+        // invalidates the cached script.
+        engine.set_edge_pads(EdgePads {
+            top: 0,
+            right: 16,
+            bottom: 16,
+            left: 16,
+        });
+        let second = engine.ui_script(10.0).unwrap();
+        assert!(second.contains("\"pad_top\":0"));
+        assert!(second.contains("\"pad_right\":16"));
+        // Repeating the same pads keeps the deduplicated script cached.
+        engine.set_edge_pads(EdgePads {
+            top: 0,
+            right: 16,
+            bottom: 16,
+            left: 16,
+        });
+        assert!(engine.ui_script(20.0).is_none());
+    }
+
+    #[test]
+    fn capsule_offset_override_is_reflected_in_state_script() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.state.expanded = true;
+        engine.note_webview_created(0.0);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        let first = engine.ui_script(10.0).unwrap();
+        assert!(first.contains("\"capsuleOffsetX\":null"));
+        engine.set_capsule_offsets(Some(118.0), None);
+        let second = engine.ui_script(10.0).unwrap();
+        assert!(second.contains("\"capsuleOffsetX\":118.0"));
+        assert!(second.contains("\"capsule_offset_x\":118.0"));
+        assert!(engine.ui_script(20.0).is_none());
+        engine.set_capsule_offsets(None, None);
+        let third = engine.ui_script(20.0).unwrap();
+        assert!(third.contains("\"capsuleOffsetX\":null"));
+        // Negative/non-finite values are sanitized away without dirtying state.
+        engine.set_capsule_offsets(Some(-5.0), Some(f64::NAN));
+        assert!(engine.ui_script(20.0).is_none());
     }
 }

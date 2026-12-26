@@ -394,7 +394,7 @@ describe('enableRemoteMonitor setting', () => {
     expect(setting).toMatchObject({ key: 'enableRemoteMonitor', type: 'boolean', default: true })
     expect(typeof setting?.title).toBe('string')
     expect(typeof setting?.description).toBe('string')
-    expect(manifest.version).toBe('0.2.0')
+    expect(manifest.version).toBe('0.2.1')
     expect(manifest.capabilities.map((capability) => capability.kind)).toEqual([
       'agent:read',
       'workspace:read',

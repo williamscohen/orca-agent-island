@@ -300,7 +300,7 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 {
   "type": "ready",
   "protocol": 1,
-  "helperVersion": "0.2.0",
+  "helperVersion": "0.2.1",
   "platform": "win32-x64",
   "capabilities": ["dock", "focus", "dismiss", "visibility", "webview"]
 }

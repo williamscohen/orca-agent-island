@@ -1259,13 +1259,13 @@ mod tests {
         let value: Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(value["type"], "ready");
         assert_eq!(value["protocol"], 1);
-        assert_eq!(value["helperVersion"], "0.2.0");
+        assert_eq!(value["helperVersion"], "0.2.1");
         assert_eq!(value["platform"], "win32-x64");
         assert!(value["capabilities"].as_array().unwrap().len() <= MAX_CAPABILITIES);
         // Field order matches docs/protocol.md (serde_json::Value sorts keys,
         // so assert against the raw serialized line).
         assert!(line.starts_with(
-            r#"{"type":"ready","protocol":1,"helperVersion":"0.2.0","platform":"win32-x64","capabilities":["#
+            r#"{"type":"ready","protocol":1,"helperVersion":"0.2.1","platform":"win32-x64","capabilities":["#
         ));
     }
 

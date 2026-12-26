@@ -284,10 +284,12 @@ describe('panel state cache merge (trimmed push compatibility)', () => {
     completeMissingAvatarFetch(gate)
     clearMissingAvatarFetchAttempts(gate)
 
-    // An explicit (even empty) avatars map never triggers the omitted-avatars path.
+    // An explicit (even empty) avatars map never reports missing non-mascot
+    // keys; while the mascot catalog is still uninitialized, only unresolved
+    // mascot:* references remain reportable (Stage-2 trimmed pushes).
     expect(
       mergePanelState(cache, baseState({ items, remoteBots: bots, avatars: {} })).missingAvatarKeys
-    ).toEqual([])
+    ).toEqual(['mascot:A1'])
     expect(missingAvatarSignature(['b', 'a', 'b', ''])).toBe('a\nb')
 
     // A full-state refetch with the missing upload URI fills the cache and
@@ -468,6 +470,53 @@ describe('panel state cache merge (trimmed push compatibility)', () => {
     )
     expect(resolved.missingAvatarKeys).toEqual([])
     expect(resolved.state.avatars).toEqual({ 'mascot:A1': PNG_URI, 'mascot:B2': WEBP_URI })
+  })
+
+  it('reports unresolved mascot keys on Stage-2 pushes before the catalog is initialized', () => {
+    const cache = createPanelStateCache()
+    expect(cache.mascotsInitialized).toBe(false)
+    // Normal Stage-2 trimmed push: availableMascots is omitted while avatars
+    // remains an object with only non-catalog keys such as brand:*.
+    const stage2Push = baseState({
+      items: [
+        item('item-brand', { avatarKey: 'brand:claude' }),
+        item('item-b1', { avatarKey: 'mascot:B1' }),
+        item('item-upload', { avatarKey: 'upload:missing' })
+      ],
+      avatars: { 'brand:claude': PNG_URI }
+    })
+    const first = mergePanelState(cache, stage2Push)
+    expect(cache.mascotsInitialized).toBe(false)
+    expect(first.state.availableMascots).toBeUndefined()
+    expect(first.state.avatars).toEqual({ 'brand:claude': PNG_URI })
+    // Only the unresolved mascot key is reported; the missing non-mascot key
+    // is not because this push carried an explicit avatars object.
+    expect(first.missingAvatarKeys).toEqual(['mascot:B1'])
+    const gate = createMissingAvatarFetchGate()
+    expect(beginMissingAvatarFetch(gate, first.missingAvatarKeys)).toBe('mascot:B1')
+    completeMissingAvatarFetch(gate)
+
+    // A full getState initializes the mascot catalog; the same Stage-2 push
+    // then reports no missing keys and triggers no refetch.
+    const full = mergePanelState(
+      cache,
+      baseState({
+        availableMascots: [...MASCOTS, { id: 'B1', key: 'mascot:B1', dataUri: PNG_ALT_URI }],
+        avatars: { 'brand:claude': PNG_URI, 'mascot:B1': PNG_ALT_URI }
+      })
+    )
+    expect(cache.mascotsInitialized).toBe(true)
+    expect(full.missingAvatarKeys).toEqual([])
+    const second = mergePanelState(cache, stage2Push)
+    expect(second.missingAvatarKeys).toEqual([])
+    expect(second.state.availableMascots?.map((mascot) => mascot.key)).toContain('mascot:B1')
+    expect(beginMissingAvatarFetch(gate, second.missingAvatarKeys)).toBeNull()
+
+    // An explicit empty catalog is also authoritative for Stage-2 pushes.
+    const emptyCatalog = createPanelStateCache()
+    mergePanelState(emptyCatalog, baseState({ availableMascots: [] }))
+    expect(emptyCatalog.mascotsInitialized).toBe(true)
+    expect(mergePanelState(emptyCatalog, stage2Push).missingAvatarKeys).toEqual([])
   })
 
   it('stays authoritative once the mascot catalog is initialized (even explicitly empty)', () => {

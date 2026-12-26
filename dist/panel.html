@@ -5283,11 +5283,13 @@ html.light .brand-mark {
       if (Object.prototype.hasOwnProperty.call(backfilled, key)) mergedAvatars[key] = backfilled[key];
     }
     const missingAvatarKeys = [];
-    if (rawAvatars === void 0) {
-      const mascotCatalogReady = availableMascots !== void 0;
+    const mascotCatalogReady = availableMascots !== void 0;
+    if (rawAvatars === void 0 || !mascotCatalogReady) {
       const mascotKeys = new Set((availableMascots ?? []).map((mascot) => mascot.key));
       for (const key of referenced) {
-        if (key.startsWith("mascot:") && mascotCatalogReady) continue;
+        const isMascotKey = key.startsWith("mascot:");
+        if (isMascotKey && mascotCatalogReady) continue;
+        if (!isMascotKey && rawAvatars !== void 0) continue;
         if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue;
         if (mascotKeys.has(key)) continue;
         if (isSafePanelAvatarUri(cache.avatars.get(key))) continue;

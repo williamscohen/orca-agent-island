@@ -372,6 +372,7 @@
   var dragging = false;
   var dragStarted = false;
   var dragPointerId = null;
+  var capturedPointerId = null;
   var dragStartX = 0;
   var dragStartY = 0;
   var dragStartEdge = null;
@@ -1828,6 +1829,14 @@
   }
 
   function clearDragState() {
+    if (capturedPointerId !== null && typeof capsule.releasePointerCapture === 'function') {
+      try {
+        capsule.releasePointerCapture(capturedPointerId);
+      } catch (err) {
+        void err;
+      }
+    }
+    capturedPointerId = null;
     dragging = false;
     dragStarted = false;
     dragPointerId = null;
@@ -1865,6 +1874,14 @@
     if (dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX) {
       dragStarted = true;
       suppressNextClick = true;
+      if (dragPointerId !== null && typeof capsule.setPointerCapture === 'function') {
+        try {
+          capsule.setPointerCapture(dragPointerId);
+          capturedPointerId = dragPointerId;
+        } catch (err) {
+          void err;
+        }
+      }
       // Collapse the expanded card only once the press becomes a real drag,
       // immediately before asking the native side to start tracking.
       send({ type: 'hover', hovered: false });
@@ -1884,7 +1901,11 @@
     ) {
       return;
     }
+    var notifyEnd = dragStarted;
     clearDragState();
+    if (notifyEnd) {
+      send({ type: 'drag_end' });
+    }
   }
 
   function bindEvents() {
@@ -1911,7 +1932,11 @@
     window.addEventListener('pointercancel', endDrag);
     window.addEventListener('blur', function () {
       /* Drag can end outside the window; make sure hover state is clean. */
+      var notifyEnd = dragStarted;
       clearDragState();
+      if (notifyEnd) {
+        send({ type: 'drag_end' });
+      }
     });
   }
 

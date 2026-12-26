@@ -37,7 +37,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
-use crate::drag::{drag_should_finish, drag_window_rect, DragTickScheduler};
+use crate::drag::{
+    drag_end_should_finish, drag_should_finish, drag_window_rect, DragTickScheduler,
+};
 use crate::engine::{Effects, Engine};
 use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
 use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
@@ -683,6 +685,12 @@ impl WinApp {
                     }
                     self.start_drag();
                 }
+                if fx.drag_end && drag_end_should_finish(left_button_down()) {
+                    // WebView2 can emit pointercancel while the window is being
+                    // moved; only honor drag_end once the physical left button
+                    // is actually released.
+                    self.finish_drag(now);
+                }
                 self.sync_window(now);
             }
             UserEvent::PollOrca => {
@@ -697,6 +705,11 @@ impl WinApp {
                 if fx.rebuild {
                     self.rebuild_webview(now);
                 }
+                self.sync_window(now);
+            }
+            UserEvent::HoverPoll => {}
+            UserEvent::ScreenChanged => {
+                self.last_rect = None;
                 self.sync_window(now);
             }
             UserEvent::WebViewFailed(message) => {

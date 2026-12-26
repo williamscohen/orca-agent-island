@@ -16,6 +16,7 @@ pub enum IpcCommand {
     Heartbeat,
     Hover(bool),
     DragStart,
+    DragEnd,
     Jump(String),
     Dismiss(String),
     DismissAll,
@@ -52,6 +53,7 @@ pub fn parse_ipc(raw: &str) -> IpcCommand {
             None => IpcCommand::Ignore,
         },
         "drag_start" => IpcCommand::DragStart,
+        "drag_end" => IpcCommand::DragEnd,
         "jump" => match valid_id(map.get("id")) {
             Some(id) => IpcCommand::Jump(id),
             None => IpcCommand::Ignore,
@@ -85,6 +87,7 @@ mod tests {
             IpcCommand::Hover(false)
         );
         assert_eq!(parse_ipc(r#"{"type":"drag_start"}"#), IpcCommand::DragStart);
+        assert_eq!(parse_ipc(r#"{"type":"drag_end"}"#), IpcCommand::DragEnd);
         assert_eq!(
             parse_ipc(r#"{"type":"jump","id":"item-1"}"#),
             IpcCommand::Jump("item-1".into())

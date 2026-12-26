@@ -35,6 +35,7 @@ pub struct Effects {
     pub layout: bool,
     pub exit: bool,
     pub drag_start: bool,
+    pub drag_end: bool,
     pub page_ready: bool,
     pub rebuild: bool,
 }
@@ -46,6 +47,7 @@ impl Effects {
         self.layout |= other.layout;
         self.exit |= other.exit;
         self.drag_start |= other.drag_start;
+        self.drag_end |= other.drag_end;
         self.page_ready |= other.page_ready;
         self.rebuild |= other.rebuild;
     }
@@ -285,6 +287,9 @@ impl Engine {
                     fx.layout = true;
                 }
                 fx.drag_start = true;
+            }
+            IpcCommand::DragEnd => {
+                fx.drag_end = true;
             }
             IpcCommand::Jump(id) => {
                 if let Some(item) = self.state.find_item(&id) {
@@ -557,6 +562,26 @@ mod tests {
         let fx = engine.handle_ipc(r#"{"type":"drag_start"}"#, 0.0);
         assert!(fx.drag_start && fx.ui && fx.layout);
         assert!(!engine.state.expanded);
+    }
+
+    #[test]
+    fn drag_end_sets_effect_without_touching_ui_state() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        let fx = engine.handle_ipc(r#"{"type":"drag_end"}"#, 10.0);
+        assert_eq!(
+            fx,
+            Effects {
+                drag_end: true,
+                ..Effects::default()
+            }
+        );
+        assert!(!engine.state.expanded);
+
+        let mut merged = Effects::default();
+        merged.merge(fx);
+        assert!(merged.drag_end);
     }
 
     #[test]

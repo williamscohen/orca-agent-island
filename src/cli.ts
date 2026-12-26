@@ -9,8 +9,11 @@
 //   * Commands run with an args array and `shell: false`; values are never
 //     interpolated into a shell string (except the documented `.cmd` path).
 //   * Resolution order: ORCA_CLI_COMMAND, the CLI bundled beside the running
-//     packaged app (Orca.exe -> <app>/resources/bin/orca.exe), `where`/`which`,
-//     then the Windows install directory.
+//     packaged app (Windows: Orca.exe -> <app>/resources/bin/orca.exe; macOS:
+//     Electron resourcesPath -> <resources>/bin/orca, then
+//     <Orca.app>/Contents/Resources/bin/orca derived from execPath),
+//     `where`/`which`, then the Windows install directory or the standard
+//     macOS app, Homebrew and user-local paths.
 //   * A `.cmd`/`.bat` launcher runs through `cmd.exe /d /s /c`, so every
 //     argument goes through `quoteCmdArgument` first because cmd.exe expands
 //     `%VAR%` even inside double quotes.
@@ -18,7 +21,7 @@
 //   * Failures are classified into stable codes for the panel and tests.
 import { execFile, spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { win32 as winPath } from 'node:path'
+import { posix as posixPath, win32 as winPath } from 'node:path'
 import { t, type MessageKey, type MessageVars } from './i18n'
 import { DEFAULT_UI_LANGUAGE, type UiLanguage } from './types'
 
@@ -297,6 +300,8 @@ export interface ResolveOptions {
   exists?: (path: string) => boolean
   /** The executable running this process; defaults to process.execPath. */
   execPath?: string
+  /** Electron's `process.resourcesPath` (injectable; `null` skips probing). */
+  resourcesPath?: string | null
 }
 
 function normalizePath(path: string): string {
@@ -307,6 +312,27 @@ function normalizePath(path: string): string {
 function bundledCliBesideApp(execPath: string, exists: (path: string) => boolean): string | null {
   if (winPath.basename(execPath).toLowerCase() !== 'orca.exe') return null
   const candidate = winPath.join(winPath.dirname(execPath), 'resources', 'bin', 'orca.exe')
+  return exists(candidate) ? candidate : null
+}
+
+/**
+ * The CLI shipped inside a packaged macOS Electron app:
+ * `<resources>/bin/orca`. Electron exposes `<app>/Contents/Resources` as
+ * `process.resourcesPath`; helper processes reach the main bundle only through
+ * `execPath`, so both probes are tried in order.
+ */
+function bundledCliBesideMacApp(
+  resourcesPath: unknown,
+  execPath: string,
+  exists: (path: string) => boolean
+): string | null {
+  if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
+    const candidate = posixPath.join(resourcesPath, 'bin', 'orca')
+    if (exists(candidate)) return candidate
+  }
+  const match = execPath.match(/^(.+?\.app)\/Contents(?:\/|$)/)
+  if (!match) return null
+  const candidate = posixPath.join(match[1], 'Contents', 'Resources', 'bin', 'orca')
   return exists(candidate) ? candidate : null
 }
 
@@ -354,12 +380,19 @@ export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedComman
   const which = options.which ?? defaultWhich
   const exists = options.exists ?? existsSync
   const execPath = options.execPath ?? process.execPath
+  const runtimeResourcesPath = (process as NodeJS.Process & { resourcesPath?: unknown })
+    .resourcesPath
+  const resourcesPath =
+    options.resourcesPath !== undefined ? options.resourcesPath : runtimeResourcesPath
 
   const fromEnv = (env.ORCA_CLI_COMMAND ?? '').trim()
   if (fromEnv) return describeCommand(fromEnv, platform)
 
   if (platform === 'win32') {
     const bundled = bundledCliBesideApp(execPath, exists)
+    if (bundled) return { command: bundled, kind: 'exe' }
+  } else if (platform === 'darwin') {
+    const bundled = bundledCliBesideMacApp(resourcesPath, execPath, exists)
     if (bundled) return { command: bundled, kind: 'exe' }
   }
 
@@ -383,6 +416,23 @@ export function resolveOrcaCommand(options: ResolveOptions = {}): ResolvedComman
       ? winPath.join(localAppData, 'Programs', 'orca', 'resources', 'bin', 'orca.exe')
       : ''
     if (fallback && exists(fallback)) return { command: fallback, kind: 'exe' }
+  } else if (platform === 'darwin') {
+    // GUI apps launched from Finder/Dock inherit a minimal PATH
+    // (/usr/bin:/bin:/usr/sbin:/sbin), so probe the standard install spots.
+    const home = (env.HOME ?? '').trim()
+    const homeIsAbsolute = home.length > 0 && posixPath.isAbsolute(home)
+    const fallbacks = [
+      '/Applications/Orca.app/Contents/Resources/bin/orca',
+      ...(homeIsAbsolute
+        ? [posixPath.join(home, 'Applications', 'Orca.app', 'Contents', 'Resources', 'bin', 'orca')]
+        : []),
+      '/opt/homebrew/bin/orca',
+      '/usr/local/bin/orca',
+      ...(homeIsAbsolute ? [posixPath.join(home, '.local', 'bin', 'orca')] : [])
+    ]
+    for (const fallback of fallbacks) {
+      if (exists(fallback)) return { command: fallback, kind: 'exe' }
+    }
   }
 
   throw localizedError('cli_not_found', 'cli.error.notFound')
@@ -774,6 +824,7 @@ export interface OrcaCliOptions {
   which?: (name: string) => string | null
   exists?: (path: string) => boolean
   execPath?: string
+  resourcesPath?: string | null
 }
 
 /** Maps any exec rejection (including from a test seam) to a classified CLI error. */
@@ -858,7 +909,8 @@ export class OrcaCli {
               platform: this.platform,
               which: options.which,
               exists: options.exists,
-              execPath: options.execPath
+              execPath: options.execPath,
+              resourcesPath: options.resourcesPath
             })
     this.env = options.env ?? process.env
     this.timeoutMs = options.timeoutMs ?? 15_000

@@ -333,6 +333,22 @@ function bootApp(): BootedApp {
   }
 }
 
+function installCaptureSpies(app: BootedApp): { captured: number[]; released: number[] } {
+  const captured: number[] = []
+  const released: number[] = []
+  const capsule = app.capsule as FakeElement & {
+    setPointerCapture?: (pointerId: number) => void
+    releasePointerCapture?: (pointerId: number) => void
+  }
+  capsule.setPointerCapture = (pointerId: number): void => {
+    captured.push(pointerId)
+  }
+  capsule.releasePointerCapture = (pointerId: number): void => {
+    released.push(pointerId)
+  }
+  return { captured, released }
+}
+
 function makeItem(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id,
@@ -422,20 +438,22 @@ describe('helper app.js drag lifecycle (production script)', () => {
     expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
   })
 
-  it('clears drag state on pointerup, pointercancel and blur', () => {
+  it('clears drag state and emits drag_end on pointerup, pointercancel and blur', () => {
     for (const variant of ['pointerup', 'pointercancel', 'blur'] as const) {
       const app = bootApp()
       app.applyState(makePayload(app, { expanded: true }))
       app.sent.length = 0
 
-      // Pending press (< threshold): ending the gesture stops a later drag.
+      // Pending press (< threshold): ending the gesture stops a later drag and
+      // never emits drag_end.
       app.pointerDown()
       app.pointerMove(11, 10)
       app.windowEvent(variant, { pointerId: 1 })
       app.pointerMove(100, 100)
       expect(app.sent, `${variant} pending`).toEqual([])
 
-      // Started drag: ending the gesture clears it so moves do not re-fire.
+      // Started drag: ending the gesture clears it so moves do not re-fire,
+      // then notifies the native side once via drag_end.
       app.pointerDown()
       app.pointerMove(15, 10)
       expect(app.sent, `${variant} started`).toEqual([
@@ -445,8 +463,85 @@ describe('helper app.js drag lifecycle (production script)', () => {
       app.sent.length = 0
       app.windowEvent(variant, { pointerId: 1 })
       app.pointerMove(120, 120)
-      expect(app.sent, `${variant} cleared`).toEqual([])
+      expect(app.sent, `${variant} cleared`).toEqual([{ type: 'drag_end' }])
     }
+  })
+
+  it('does not capture the pointer for a short press and keeps child clicks working', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    const { captured, released } = installCaptureSpies(app)
+    app.sent.length = 0
+    const slot = app.capsule.querySelector('.slot')!
+
+    app.pointerDown(slot)
+    app.pointerMove(12, 11)
+    app.pointerUp()
+    expect(captured).toEqual([])
+    expect(released).toEqual([])
+    expect(app.sent).toEqual([])
+
+    const click = { value: false }
+    slot.dispatch('click', slotEvent(click))
+    expect(click.value).toBe(false)
+    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+  })
+
+  it('captures the pointer only after crossing the drag threshold and releases it on every drag end path', () => {
+    for (const variant of ['pointerup', 'pointercancel', 'blur'] as const) {
+      const app = bootApp()
+      app.applyState(makePayload(app, { expanded: true }))
+      const { captured, released } = installCaptureSpies(app)
+      app.sent.length = 0
+
+      app.pointerDown()
+      expect(captured).toEqual([])
+      app.pointerMove(13, 10)
+      expect(captured).toEqual([])
+      expect(app.sent).toEqual([])
+
+      app.pointerMove(14, 10)
+      expect(captured, `${variant} capture`).toEqual([1])
+      expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+
+      app.pointerMove(40, 10)
+      expect(captured, `${variant} capture once`).toEqual([1])
+
+      app.sent.length = 0
+      app.windowEvent(variant, { pointerId: 1 })
+      expect(released, `${variant} release`).toEqual([1])
+      expect(app.sent, `${variant} drag_end`).toEqual([{ type: 'drag_end' }])
+
+      // A second drag starts from a clean capture state.
+      app.sent.length = 0
+      app.pointerDown()
+      app.pointerMove(20, 10)
+      expect(captured, `${variant} recapture`).toEqual([1, 1])
+      app.pointerUp()
+      expect(released, `${variant} rerelease`).toEqual([1, 1])
+    }
+  })
+
+  it('tolerates setPointerCapture and releasePointerCapture exceptions', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    const capsule = app.capsule as FakeElement & {
+      setPointerCapture?: (pointerId: number) => void
+      releasePointerCapture?: (pointerId: number) => void
+    }
+    capsule.setPointerCapture = (): void => {
+      throw new Error('capture failed')
+    }
+    capsule.releasePointerCapture = (): void => {
+      throw new Error('release failed')
+    }
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    app.sent.length = 0
+    app.pointerUp()
+    expect(app.sent).toEqual([{ type: 'drag_end' }])
   })
 })
 
@@ -839,7 +934,11 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     app.pointerDown(slot)
     app.pointerMove(14, 10)
     app.pointerUp()
-    expect(app.sent).toHaveLength(2)
+    expect(app.sent).toEqual([
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' },
+      { type: 'drag_end' }
+    ])
     app.sent.length = 0
     app.pointerDown(slot)
     app.pointerMove(11, 10)

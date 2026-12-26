@@ -204,7 +204,13 @@ function isPlaceholderBotChatTitle(title: string | undefined, botName: string | 
 function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): IslandItemView {
   const botName = agent.botName ?? botChat.botName
   const title = isPlaceholderBotChatTitle(botChat.title, botName) ? agent.title : botChat.title
-  const agentHasAvatar = Boolean(agent.avatarKey || agent.avatarEmoji)
+  // An SVG brand mark is rendered inline from the live Agent's own kind, so
+  // it counts as that row's own avatar and takes priority over an inherited
+  // Bot chat avatar (local or PNG brand mark). PNG brand marks arrive as
+  // `avatarKey` on the Agent row and are covered by `agent.avatarKey`.
+  const agentHasOwnAvatar = Boolean(
+    agent.avatarKey || agent.avatarEmoji || agentBrandIconFor(agent.agent)?.kind === 'svg'
+  )
   return {
     ...agent,
     title,
@@ -212,8 +218,8 @@ function mergedAgentBotChat(agent: IslandItemView, botChat: IslandItemView): Isl
     ...(agent.agent ? {} : botChat.agent ? { agent: botChat.agent } : {}),
     ...(agent.botName ? {} : botChat.botName ? { botName: botChat.botName } : {}),
     // The live Agent row keeps its own avatar fields; only an Agent without any
-    // avatar inherits the Bot chat's resolved avatar (local or PNG brand mark).
-    ...(agentHasAvatar
+    // avatar or SVG brand inherits the Bot chat's resolved avatar.
+    ...(agentHasOwnAvatar
       ? {}
       : {
           ...(botChat.avatarKey ? { avatarKey: botChat.avatarKey } : {}),
@@ -671,6 +677,7 @@ export class AgentIslandRuntime {
     if (this.disposed) return
     this.disposed = true
     this.botTracker.stop()
+    this.tracker.dispose()
     for (const disposable of this.disposables.splice(0)) {
       try {
         disposable.dispose()

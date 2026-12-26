@@ -5,9 +5,12 @@ the same recognizable mark Orca displays for it.
 
 ## Source and license
 
-- The 35 PNG files in this directory are **unmodified originals** copied from
-  the MIT-licensed [`stablyai/orca`](https://github.com/stablyai/orca) repository
-  at `src/shared/agent-icons/`.
+- The 35 PNG files in this directory originate from the MIT-licensed
+  [`stablyai/orca`](https://github.com/stablyai/orca) repository at
+  `src/shared/agent-icons/`. 34 are unmodified originals; `hermes.png` is cropped
+  by 1px on each edge (64×64 → 62×62) to remove its baked-in dark outer frame so
+  the artwork blends cleanly into the circular full-bleed avatar container. The
+  illustration itself is unchanged.
 - The ten inline SVG glyphs embedded in `src/agent-brand-data.json` (and mirrored
   in `helper/src/ui/app.js`) are extracted from Orca's MIT-licensed icon
   components (`src/renderer/src/components/status-bar/accounts/provider-icons.tsx`
@@ -24,7 +27,7 @@ their respective owners. They are included here solely to identify the
 corresponding Coding Agent that may be running inside Orca. Agent Island is not
 affiliated with, sponsored by, or endorsed by any of these brands.
 
-## Bundled PNG originals (35 files, unmodified)
+## Bundled PNG brand marks (35 files; `hermes.png` cropped 1px per edge)
 
 | File | Brand / agent key |
 | --- | --- |
@@ -45,7 +48,7 @@ affiliated with, sponsored by, or endorsed by any of these brands.
 | `freebuff.png` | Freebuff (`freebuff`) |
 | `gemini.png` | Gemini (`gemini`) |
 | `goose.png` | Goose (`goose`) |
-| `hermes.png` | Hermes (`hermes`) |
+| `hermes.png` | Hermes (`hermes`) — 1px dark outer frame cropped (62×62) |
 | `jcode.png` | JCode (`jcode`) |
 | `kimi.png` | Kimi (`kimi`) |
 | `kiro.png` | Kiro (`kiro`) |

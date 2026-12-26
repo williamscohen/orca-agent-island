@@ -46,46 +46,57 @@
       "lightBackdrop": false
     },
     "ante": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "antigravity": {
       "lightBackdrop": false
     },
     "aug": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "autohand": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "cline": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "codebuddy": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "codebuff": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "command-code": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "continue": {
       "lightBackdrop": true
     },
     "crush": {
-      "lightBackdrop": false
+      "lightBackdrop": false,
+      "fullBleed": true
     },
     "cursor": {
-      "lightBackdrop": false
+      "lightBackdrop": false,
+      "fullBleed": true
     },
     "devin": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "dsh": {
       "lightBackdrop": false
     },
     "freebuff": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "gemini": {
       "lightBackdrop": false
@@ -94,22 +105,28 @@
       "lightBackdrop": true
     },
     "hermes": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "jcode": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "kimi": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "kiro": {
-      "lightBackdrop": false
+      "lightBackdrop": false,
+      "fullBleed": true
     },
     "mimo-code": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "minimax-code": {
-      "lightBackdrop": false
+      "lightBackdrop": false,
+      "fullBleed": true
     },
     "mistral-vibe": {
       "lightBackdrop": false
@@ -124,13 +141,16 @@
       "lightBackdrop": false
     },
     "prime-agent": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "qoder": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "qoder-cn": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "qwen-code": {
       "lightBackdrop": false
@@ -142,10 +162,12 @@
       "lightBackdrop": false
     },
     "trae": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     },
     "zcode": {
-      "lightBackdrop": true
+      "lightBackdrop": true,
+      "fullBleed": true
     }
   },
   "aliases": {
@@ -177,6 +199,7 @@
     "pidev": "pi",
     "omp": "omp",
     "ompsh": "omp",
+    "ohmypi": "omp",
     "kilo": "kilo",
     "kilocode": "kilo",
     "kilocli": "kilo",
@@ -189,6 +212,7 @@
     "deepseek": "dsh",
     "deepseekharness": "dsh",
     "dshtui": "dsh",
+    "dst": "dsh",
     "cursor": "cursor",
     "cursoragent": "cursor",
     "cursorcli": "cursor",
@@ -240,6 +264,7 @@
     "minimaxcode": "minimax-code",
     "minimax": "minimax-code",
     "minimaxai": "minimax-code",
+    "mcode": "minimax-code",
     "continue": "continue",
     "continuecli": "continue",
     "continuedev": "continue",

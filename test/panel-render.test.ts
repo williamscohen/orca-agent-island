@@ -11,12 +11,14 @@ import {
   planKeyedItemRows,
   planPanelSlotUpdates,
   renderAgentBrandSvg,
+  renderBrandMark,
   renderFatalNoOrca,
   renderFooter,
   renderHelper,
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
+  renderTopbar,
   renderView,
   type PanelNotice
 } from '../src/panel/render'
@@ -1139,6 +1141,9 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(panelStyles).toContain('object-fit: contain;')
     expect(panelStyles).toContain('width: 68%;')
     expect(panelStyles).toContain('height: 68%;')
+    expect(panelStyles).toContain('.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img')
+    expect(panelStyles).toContain('width: 100%;')
+    expect(panelStyles).toContain('height: 100%;')
     // The full HTML uses no external URLs or lazy-loaded data images.
     expect(html).not.toContain('loading="lazy"')
     const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
@@ -1195,6 +1200,12 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(brandImages).toHaveLength(2)
     expect(brandImages[0].attrs.style).toBeUndefined()
     expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
+    // Opaque/framed square tiles (Hermes) render full-bleed as a circle;
+    // transparent marks (Antigravity) keep the 68% contained treatment.
+    expect(brandImages[0].attrs.class).toBe('item-avatar item-avatar-brand-img')
+    expect(brandImages[1].attrs.class).toBe(
+      'item-avatar item-avatar-brand-img item-avatar-brand-fullbleed'
+    )
     for (const avatar of brandImages) {
       const img = allElements(avatar).find((el) => el.tag === 'img')!
       expect(img.attrs.class).toBe('item-avatar-img')
@@ -1258,6 +1269,10 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     assertSafeAvatarDom(doc, html)
     const brandImages = byClass(doc, 'item-avatar-brand-img')
     expect(brandImages).toHaveLength(2)
+    expect(brandImages[0].attrs.class).toBe('item-avatar item-avatar-brand-img')
+    expect(brandImages[1].attrs.class).toBe(
+      'item-avatar item-avatar-brand-img item-avatar-brand-fullbleed'
+    )
     expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
     for (const avatar of brandImages) {
       const img = allElements(avatar).find((el) => el.tag === 'img')!
@@ -1436,5 +1451,121 @@ describe('panel keyed child-order reconciliation', () => {
     expect(detached.parent.insertCalls).toBe(1)
     expectLinked(detached.parent, ['B', 'A'])
     expectLinked(foreignParent.parent, ['X'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Control panel brand mark (Issue #15)
+// ---------------------------------------------------------------------------
+
+describe('panel brand mark', () => {
+  const LEGACY_ISLAND_PATHS = [
+    'M12 3l8 4.5-8 4.5-8-4.5L12 3z',
+    'M4 12l8 4.5 8-4.5',
+    'M4 16.5L12 21l8-4.5'
+  ]
+
+  it('renders the Agent Island card-and-capsule inline SVG brand mark with no unsafe SVG features', () => {
+    const html = renderBrandMark()
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(byClass(doc, 'brand-mark')).toHaveLength(1)
+    const svgs = allElements(doc).filter((el) => el.tag === 'svg')
+    expect(svgs).toHaveLength(1)
+    expect(svgs[0].attrs.class).toBe('brand-mark-svg')
+    expect(svgs[0].attrs.viewbox).toBe('0 0 30 30')
+    expect(svgs[0].attrs.width).toBe('30')
+    expect(svgs[0].attrs.height).toBe('30')
+
+    // Pure static vectors only: no namespace, links, scripts, event handlers,
+    // foreignObject, embedded HTML or external paint servers.
+    expect(html).not.toContain('xmlns')
+    expect(html).not.toContain('http://')
+    expect(html).not.toContain('https://')
+    expect(html.toLowerCase()).not.toContain('<script')
+    expect(html.toLowerCase()).not.toContain('<foreignobject')
+    expect(html.toLowerCase()).not.toContain('<image')
+    expect(html.toLowerCase()).not.toContain('<use')
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i)
+    expect(html).not.toContain('javascript:')
+    expect(html).not.toContain('url(')
+    expect(html).not.toContain('style=')
+    expect(allElements(doc).every((el) => el.tag === 'div' || el.tag === 'svg' || el.tag === 'rect' || el.tag === 'circle')).toBe(true)
+
+    // Product icon motifs: left task card, right tall white capsule, status dots
+    // (orange / teal ring / blue) and a green completion dot.
+    const rects = allElements(doc).filter((el) => el.tag === 'rect')
+    expect(rects.some((el) => el.attrs.x === '4.4' && el.attrs.y === '8.2' && el.attrs.fill === '#0b1f3f')).toBe(true)
+    expect(rects.some((el) => el.attrs.x === '18' && el.attrs.y === '5.6' && el.attrs.rx === '3.4' && el.attrs.fill === '#f7fbff')).toBe(true)
+    const circles = allElements(doc).filter((el) => el.tag === 'circle')
+    expect(circles.some((el) => el.attrs.fill === '#ff7a45')).toBe(true)
+    expect(circles.some((el) => el.attrs.fill === '#12b8a6')).toBe(true)
+    expect(circles.some((el) => el.attrs.fill === '#3f8cff')).toBe(true)
+    expect(circles.some((el) => el.attrs.fill === '#2bd17e')).toBe(true)
+    // The capsule status dots share one vertical axis; the completion dot sits
+    // at its top-right shoulder.
+    const capsuleDots = circles.filter((el) => el.attrs.cx === '21.4')
+    expect(capsuleDots).toHaveLength(4)
+    expect(circles.some((el) => el.attrs.cx === '25.2' && el.attrs.cy === '6.7' && el.attrs.fill === '#2bd17e')).toBe(true)
+  })
+
+  it('replaces the legacy island diamond icon in renderTopbar without touching brand text or actions', () => {
+    const state = evilState()
+    const html = renderTopbar(state)
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const marks = byClass(doc, 'brand-mark')
+    expect(marks).toHaveLength(1)
+    const markSvgs = allElements(marks[0]).filter((el) => el.tag === 'svg')
+    expect(markSvgs).toHaveLength(1)
+    expect(markSvgs[0].attrs.class).toBe('brand-mark-svg')
+    expect(markSvgs[0].attrs.viewbox).toBe('0 0 30 30')
+    for (const legacy of LEGACY_ISLAND_PATHS) {
+      expect(html).not.toContain(legacy)
+    }
+    // No generic `.icon` wrapper / three-layer diamond glyph remains in the mark.
+    expect(marks[0].children.map((child) => child.tag)).toEqual(['svg'])
+    expect(allElements(marks[0]).some((el) => el.tag === 'path')).toBe(false)
+
+    expect(textOf(byClass(doc, 'brand-title')[0])).toBe('Agent Island')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.1.1')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
+    expect(allElements(doc).some((el) => el.attrs['data-action'] === 'refresh')).toBe(true)
+
+    const viewHtml = renderView(state, { now: NOW })
+    const viewDoc = parseHtml(viewHtml)
+    assertSafeDom(viewDoc, viewHtml)
+    expect(byClass(viewDoc, 'brand-mark')).toHaveLength(1)
+    for (const legacy of LEGACY_ISLAND_PATHS) {
+      expect(viewHtml).not.toContain(legacy)
+    }
+  })
+
+  it('sizes the 30px brand mark and keeps dark/light theme contrast in panel styles', () => {
+    const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    const darkRule = /(?:^|\n)\.brand-mark\s*\{([^}]*)\}/.exec(panelStyles)
+    expect(darkRule).not.toBeNull()
+    expect(darkRule![1]).toMatch(/(?:^|\n)\s*width:\s*30px;/)
+    expect(darkRule![1]).toMatch(/(?:^|\n)\s*height:\s*30px;/)
+    expect(darkRule![1]).toContain('linear-gradient(')
+    expect(darkRule![1]).not.toContain('--orca-primary')
+    expect(darkRule![1]).not.toContain('#7c3aed')
+    expect(darkRule![1]).toContain('inset 0 0 0 1px rgba(255, 255, 255, 0.16)')
+
+    const svgRule = /(?:^|\n)\.brand-mark-svg\s*\{([^}]*)\}/.exec(panelStyles)
+    expect(svgRule).not.toBeNull()
+    expect(svgRule![1]).toMatch(/(?:^|\n)\s*width:\s*30px;/)
+    expect(svgRule![1]).toMatch(/(?:^|\n)\s*height:\s*30px;/)
+
+    const lightRule = /(?:^|\n)html\.light\s+\.brand-mark\s*\{([^}]*)\}/.exec(panelStyles)
+    expect(lightRule).not.toBeNull()
+    expect(lightRule![1]).toContain('linear-gradient(')
+    expect(lightRule![1]).toContain('inset 0 0 0 1px rgba(255, 255, 255, 0.22)')
+    expect(lightRule![1]).toContain('rgba(15, 23, 42, 0.18)')
+
+    const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
+    expect(renderSource).toContain('renderBrandMark()')
+    expect(renderSource).not.toContain("icon('island'")
+    expect(renderSource).not.toContain('M12 3l8 4.5-8 4.5-8-4.5L12 3z')
   })
 })

@@ -14,6 +14,7 @@ export interface IslandSettingsUpdateInput {
   visibility?: IslandSettings['visibility']
   dockEdge?: IslandSettings['dockEdge']
   enableBotMonitor?: boolean
+  enableRemoteMonitor?: boolean
   enableNotifications?: boolean
   helperBinaryPath?: string
   islandScale?: number

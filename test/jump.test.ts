@@ -331,3 +331,117 @@ describe('executeJump — logging and safety', () => {
     expect(result.error?.code).toBe('host_unavailable')
   })
 })
+
+describe('executeJump — remote targets', () => {
+  it('accepts optional environment on every jump target shape', () => {
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: 'remote-a' })).toBe(true)
+    expect(isJumpTarget({ type: 'workspace', workspaceId: 'w1', environment: 'remote-a' })).toBe(true)
+    expect(isJumpTarget({ type: 'bot_chat', bot: 'b', chatId: 'c', environment: 'remote-a' })).toBe(true)
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: '' })).toBe(false)
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: '  ' })).toBe(false)
+    expect(isJumpTarget({ type: 'bot_chat', bot: 'b', chatId: 'c', environment: 42 })).toBe(false)
+    // Strict selector validation is reused (no whitespace, path separators or leading -).
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: 'bad/path' })).toBe(false)
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: 'bad path' })).toBe(false)
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: '-flag' })).toBe(false)
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1', environment: 'remote-a' })).toBe(true)
+  })
+
+  it('passes the environment selector through to openBotChat for remote bot chats', async () => {
+    const h = makeHarness()
+    const calls: { chatId: string; bot: string; environment?: string }[] = []
+    const deps: JumpDeps = {
+      ...h.deps,
+      async openBotChat(chatId, bot, environment) {
+        calls.push({ chatId, bot, ...(environment !== undefined ? { environment } : {}) })
+      }
+    }
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteBot',
+      chatId: 'chat-r',
+      environment: 'remote-a'
+    }
+    const result = await executeJump(deps, target)
+    expect(result.ok).toBe(true)
+    expect(calls).toEqual([{ chatId: 'chat-r', bot: 'RemoteBot', environment: 'remote-a' }])
+    expect(h.calls).toEqual([{ name: 'focusWindow', args: [] }])
+  })
+
+  it('reports a readable remote Bot chat failure', async () => {
+    const h = makeHarness({ bot: 'fail' })
+    const result = await executeJump(h.deps, {
+      type: 'bot_chat',
+      bot: 'RemoteBot',
+      chatId: 'chat-r',
+      environment: 'remote-a'
+    })
+    expect(result.ok).toBe(false)
+    expect(result.error).toEqual({
+      code: 'bot_chat_failed:chat_not_found',
+      message: '无法打开远程 Bot 对话：chat missing'
+    })
+  })
+
+  it('degrades gracefully with a readable hint for remote terminals instead of calling host focus', async () => {
+    const h = makeHarness()
+    const target: JumpTarget = {
+      type: 'terminal',
+      terminalId: 'term_remote',
+      workspaceId: 'wt-remote',
+      environment: 'remote-a'
+    }
+    const result = await executeJump(h.deps, target)
+    expect(result.ok).toBe(false)
+    expect(result.target).toEqual(target)
+    expect(result.error?.code).toBe('remote_focus_unavailable')
+    expect(result.error?.message).toContain('远程')
+    expect(result.error?.message).toContain('remote-a')
+    expect(result.steps).toEqual([
+      { step: 'window-focus', ok: true },
+      { step: 'remote-focus', ok: false, detail: '远程服务器「remote-a」的终端不支持从本机直接聚焦' }
+    ])
+    // Only the window restore ran; no local terminal.focus / workspace.open.
+    expect(h.calls).toEqual([{ name: 'focusWindow', args: [] }])
+  })
+
+  it('degrades gracefully for remote workspace targets too', async () => {
+    const h = makeHarness()
+    const result = await executeJump(h.deps, {
+      type: 'workspace',
+      workspaceId: 'wt-remote',
+      environment: 'remote-b'
+    })
+    expect(result.ok).toBe(false)
+    expect(result.error?.code).toBe('remote_focus_unavailable')
+    expect(result.error?.message).toContain('remote-b')
+    expect(result.error?.message).toContain('手动打开')
+    expect(h.calls).toEqual([{ name: 'focusWindow', args: [] }])
+  })
+})
+
+describe('executeJump — sanitized error codes', () => {
+  it('strips ANSI/control characters and bounds error codes in bot_chat_failed', async () => {
+    const h = makeHarness()
+    h.failBot(Object.assign(new Error('chat failed'), { code: 'bad\u001b[31m\u0000\ncode: ' + 'x'.repeat(120) }))
+    const result = await executeJump(h.deps, { type: 'bot_chat', bot: 'b', chatId: 'c' })
+    expect(result.ok).toBe(false)
+    expect(result.error?.code.startsWith('bot_chat_failed:')).toBe(true)
+    expect(result.error?.code).not.toContain('\u001b')
+    expect(result.error?.code).not.toContain('\u0000')
+    expect(result.error?.code).not.toContain('\n')
+    expect(result.error?.code.length).toBeLessThanOrEqual('bot_chat_failed:'.length + 80)
+    expect(result.error?.code).toContain('bad')
+  })
+
+  it('strips ANSI/control characters in host_call_failed codes', async () => {
+    const h = makeHarness()
+    h.failHost(
+      'terminal.focus',
+      Object.assign(new Error('focus failed'), { code: 'host\u001b[1m\u0007error' })
+    )
+    const result = await executeJump(h.deps, { type: 'terminal', terminalId: 't1' })
+    expect(result.ok).toBe(false)
+    expect(result.error?.code).toBe('host_call_failed:host error')
+  })
+})

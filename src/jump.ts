@@ -7,11 +7,18 @@
 //                     `workspace.open { workspaceId }` when the terminal cannot
 //                     be focused or the host lacks the method;
 //        workspace -> host `workspace.open { workspaceId }`;
-//        bot_chat  -> `orca bot chats open <chat-id> --bot <name> --focus --json`.
+//        bot_chat  -> `orca bot chats open <chat-id> --bot <name>
+//                     [--environment <selector>] --focus --json`.
+//
+// Remote targets (`target.environment` set) cannot be focused through the
+// local host APIs (`terminal.focus` / `workspace.open`), so they degrade to a
+// clear, readable hint telling the person to switch to the remote server in
+// Orca instead of failing silently.
 //
 // Errors are classified into stable codes so the panel can show why a jump
 // did not land. Pure dependency injection keeps this unit-testable.
 
+import { isValidEnvironmentSelector } from './cli'
 import type { JumpFailure, JumpResponse, JumpTarget } from './types'
 
 export interface JumpHostMethod {
@@ -24,8 +31,8 @@ export interface JumpDeps {
   focusWindow(): Promise<void>
   hasHost(method: 'workspace.open' | 'terminal.focus'): boolean
   callHost: JumpHostMethod
-  /** `orca bot chats open <chat-id> --bot <name> --focus --json` */
-  openBotChat(chatId: string, bot: string): Promise<void>
+  /** `orca bot chats open <chat-id> --bot <name> [--environment <selector>] --focus --json` */
+  openBotChat(chatId: string, bot: string, environment?: string): Promise<void>
   log?: (message: string) => void
 }
 
@@ -35,9 +42,14 @@ interface Step {
   detail?: string
 }
 
+function hasValidEnvironment(value: unknown): boolean {
+  return value === undefined || isValidEnvironmentSelector(value)
+}
+
 export function isJumpTarget(value: unknown): value is JumpTarget {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
+  if (!hasValidEnvironment(record.environment)) return false
   if (record.type === 'terminal') {
     return typeof record.terminalId === 'string' && record.terminalId.trim() !== ''
   }
@@ -59,10 +71,25 @@ function safeLog(deps: JumpDeps, message: string): void {
   }
 }
 
+const MAX_ERROR_CODE_CHARS = 80
+
+function sanitizeErrorCode(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const cleaned = value
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return ''
+  return cleaned.length > MAX_ERROR_CODE_CHARS
+    ? `${cleaned.slice(0, MAX_ERROR_CODE_CHARS - 1)}…`
+    : cleaned
+}
+
 function asErrorCode(error: unknown, fallback: string): string {
   if (error && typeof error === 'object') {
-    const code = (error as { code?: unknown }).code
-    if (typeof code === 'string' && code.trim()) return code.trim()
+    const code = sanitizeErrorCode((error as { code?: unknown }).code)
+    if (code) return code
   }
   return fallback
 }
@@ -136,7 +163,11 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
 
   if (target.type === 'bot_chat') {
     try {
-      await deps.openBotChat(target.chatId, target.bot)
+      if (target.environment) {
+        await deps.openBotChat(target.chatId, target.bot, target.environment)
+      } else {
+        await deps.openBotChat(target.chatId, target.bot)
+      }
       steps.push({ step: 'open-bot-chat', ok: true })
       return { ok: true, target, steps }
     } catch (error) {
@@ -145,9 +176,28 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
       steps.push({ step: 'open-bot-chat', ok: false, detail: message })
       return fail({
         code: `bot_chat_failed:${code}`,
-        message: `无法打开 Bot 对话：${message}`
+        message: target.environment
+          ? `无法打开远程 Bot 对话：${message}`
+          : `无法打开 Bot 对话：${message}`
       })
     }
+  }
+
+  // Remote terminal/workspace targets: the local host APIs cannot address a
+  // paired server, so give a readable, actionable hint instead of failing
+  // silently or focusing the wrong local workspace.
+  if (target.environment) {
+    const server = target.environment
+    steps.push({
+      step: 'remote-focus',
+      ok: false,
+      detail: `远程服务器「${server}」的终端不支持从本机直接聚焦`
+    })
+    safeLog(deps, `远程目标无法直接聚焦：server=${server} type=${target.type}`)
+    return fail({
+      code: 'remote_focus_unavailable',
+      message: `无法直接聚焦远程终端：请在 Orca 中切换到远程服务器「${server}」，再手动打开对应工作区或会话。`
+    })
   }
 
   if (target.type === 'workspace') {

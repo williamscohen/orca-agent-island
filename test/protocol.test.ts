@@ -738,3 +738,94 @@ describe('bottom dock edge protocol round-trips', () => {
     expect(decodeHelperLine(JSON.stringify({ type: 'dock_moved', edge: 'diagonal' })).ok).toBe(false)
   })
 })
+
+describe('remote environment and hostLabel protocol support', () => {
+  function remoteItem(overrides: Partial<IslandItemView> = {}): IslandItemView {
+    return {
+      ...makeItem(1),
+      id: 'remote:agent:remote-a:pane-1',
+      hostLabel: 'remote-a',
+      subtitle: '远程 remote-a · app',
+      target: {
+        type: 'terminal',
+        terminalId: 'term_1',
+        workspaceId: 'wt-1',
+        environment: 'remote-a'
+      },
+      ...overrides
+    }
+  }
+
+  it('accepts optional environment and hostLabel and preserves them through snapshot sanitization', () => {
+    const item = remoteItem()
+    const snapshot: SnapshotMessage = { ...SNAPSHOT, seq: 9, items: [item] }
+    const decoded = decodeWorkerLine(JSON.stringify(snapshot))
+    expect(decoded.ok).toBe(true)
+    if (decoded.ok && decoded.message.type === 'snapshot') {
+      expect(decoded.message.items[0].hostLabel).toBe('remote-a')
+      expect(decoded.message.items[0].target).toEqual({
+        type: 'terminal',
+        terminalId: 'term_1',
+        workspaceId: 'wt-1',
+        environment: 'remote-a'
+      })
+    }
+
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, seq: 10, items: [item] })
+    expect(fitted.items[0].hostLabel).toBe('remote-a')
+    expect(fitted.items[0].target).toMatchObject({ environment: 'remote-a' })
+  })
+
+  it('clips over-long remote ids to 512 characters during snapshot fitting', () => {
+    const item = remoteItem({ id: `remote:agent:remote-a:${'x'.repeat(700)}` })
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, seq: 11, items: [item] })
+    expect(fitted.items[0].id.length).toBeLessThanOrEqual(512)
+    // The clipped id still matches the tracker-side clipped id so helper
+    // clicks resolve through findAnyEntry.
+    const decoded = decodeWorkerLine(encodeWorkerMessage(fitted))
+    expect(decoded.ok).toBe(true)
+  })
+
+  it('rejects invalid environment selectors on targets and preserves valid bot_chat ones', () => {
+    for (const environment of [
+      '',
+      'bad/path',
+      'bad path',
+      '-flag',
+      'x,--all',
+      'x;y',
+      'x=y',
+      'x!y',
+      'x(y)',
+      'x,y',
+      'x"y',
+      "x'y",
+      'x%y',
+      'a'.repeat(129),
+      42
+    ]) {
+      const bad = {
+        ...SNAPSHOT,
+        items: [remoteItem({ target: { type: 'terminal', terminalId: 't1', environment: environment as string } })]
+      }
+      const result = decodeWorkerLine(JSON.stringify(bad))
+      expect(result.ok, JSON.stringify(environment)).toBe(false)
+    }
+    const allowed = remoteItem({
+      target: { type: 'terminal', terminalId: 't1', environment: 'remote+a@hub:6768' }
+    })
+    expect(decodeWorkerLine(JSON.stringify({ ...SNAPSHOT, items: [allowed] })).ok).toBe(true)
+    const botItem = remoteItem({
+      kind: 'bot',
+      source: 'bot_item',
+      target: { type: 'bot_chat', bot: 'RemoteBot', chatId: 'chat-1', environment: 'remote-a' }
+    })
+    const fitted = fitSnapshotMessage({ ...SNAPSHOT, seq: 12, items: [botItem] })
+    expect(fitted.items[0].target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteBot',
+      chatId: 'chat-1',
+      environment: 'remote-a'
+    })
+  })
+})

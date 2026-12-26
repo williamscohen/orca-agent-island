@@ -185,6 +185,19 @@ html.light .brand-mark {
   flex-wrap: wrap;
 }
 
+.remote-hint {
+  color: var(--ai-muted-fg-f);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 4px 0 10px;
+}
+
+.remote-error {
+  color: var(--ai-danger);
+  margin-top: 4px;
+  word-break: break-word;
+}
+
 /* ---------- pills & badges ---------- */
 
 .pill {

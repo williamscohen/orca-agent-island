@@ -1,0 +1,438 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import type { OrcaCli } from '../src/cli'
+import type {
+  BotChat,
+  BotInfo,
+  OrcaCliItem,
+  OrcaEnvironment,
+  OrcaRemoteWorktree
+} from '../src/cli'
+import {
+  activateWith,
+  deactivate,
+  type AgentIslandRuntime,
+  type RuntimeOverrides
+} from '../src/main'
+import type { IslandActionResult, IslandStateView, JumpResponse } from '../src/types'
+import { createMockOrca, waitFor, type MockOrca } from './helpers/fakes'
+
+let tempRoot = ''
+const clock = { t: 1_700_000_000_000 }
+const runtimes: AgentIslandRuntime[] = []
+
+beforeEach(async () => {
+  tempRoot = await mkdtemp(path.join(os.tmpdir(), 'agent-island-remote-'))
+  clock.t = 1_700_000_000_000
+})
+
+afterEach(async () => {
+  for (const runtime of runtimes.splice(0)) {
+    try {
+      await runtime.dispose()
+    } catch {
+      // Best effort cleanup.
+    }
+  }
+  await deactivate()
+  if (tempRoot) await rm(tempRoot, { recursive: true, force: true })
+  tempRoot = ''
+})
+
+interface FakeRemoteBackend {
+  cli: OrcaCli
+  calls: {
+    listBots: number
+    listItems: { bot: string; options: unknown }[]
+    listChats: { bot: string; options: unknown }[]
+    listEnvironments: number
+    listWorktreePs: string[]
+    openBotChat: { chatId: string; bot: string; environment?: string }[]
+    focusMainWindow: number
+  }
+  state: {
+    bots: BotInfo[]
+    items: Record<string, OrcaCliItem[]>
+    chats: Record<string, BotChat[]>
+    environments: OrcaEnvironment[]
+    worktrees: Record<string, OrcaRemoteWorktree[]>
+  }
+}
+
+function createFakeBackend(): FakeRemoteBackend {
+  const state: FakeRemoteBackend['state'] = {
+    bots: [],
+    items: {},
+    chats: {},
+    environments: [],
+    worktrees: {}
+  }
+  const calls: FakeRemoteBackend['calls'] = {
+    listBots: 0,
+    listItems: [],
+    listChats: [],
+    listEnvironments: 0,
+    listWorktreePs: [],
+    openBotChat: [],
+    focusMainWindow: 0
+  }
+  const cli = {
+    async listBots() {
+      calls.listBots += 1
+      return state.bots
+    },
+    async listItems(bot: string, options?: unknown) {
+      calls.listItems.push({ bot, options })
+      return state.items[bot] ?? []
+    },
+    async listChats(bot: string, options?: unknown) {
+      calls.listChats.push({ bot, options })
+      return state.chats[bot] ?? []
+    },
+    async listEnvironments() {
+      calls.listEnvironments += 1
+      return state.environments
+    },
+    async listWorktreePs(environment: string) {
+      calls.listWorktreePs.push(environment)
+      return state.worktrees[environment] ?? []
+    },
+    async listPlugins() {
+      return []
+    },
+    async openPanel() {},
+    async focusMainWindow() {
+      calls.focusMainWindow += 1
+    },
+    async openBotChat(chatId: string, bot: string, environment?: string) {
+      calls.openBotChat.push({ chatId, bot, ...(environment !== undefined ? { environment } : {}) })
+    }
+  } as unknown as OrcaCli
+  return { cli, calls, state }
+}
+
+function remoteWorktree(partial: Partial<OrcaRemoteWorktree> = {}): OrcaRemoteWorktree {
+  return {
+    worktreeId: 'wt-1',
+    displayName: 'feature/login',
+    repo: 'app',
+    path: '/srv/app',
+    branch: 'feature/login',
+    status: 'active',
+    workspaceStatus: 'in-progress',
+    sidebarStatus: 'active',
+    unread: false,
+    lastActivityAt: clock.t,
+    liveTerminalCount: 1,
+    environment: { id: 'env-a', name: 'remote-a' },
+    agents: [
+      {
+        paneKey: 'pane-1',
+        address: 'term_1',
+        state: 'working',
+        agentType: 'antigravity',
+        displayName: null,
+        conversationName: '登录页任务',
+        taskTitle: '实现登录页',
+        orcaSessionId: 'sess-1'
+      }
+    ],
+    ...partial
+  }
+}
+
+function addBaseHost(mock: MockOrca): void {
+  mock.host
+    .on('workspace.list', () => ({ workspaces: [] }))
+    .on('agents.list', () => ({ agents: [] }))
+    .on('agent.listSessions', () => ({ sessions: [], truncated: false }))
+    .on('statusBar.update', () => ({ ok: true }))
+    .on('notifications.show', () => ({ delivered: true }))
+}
+
+async function boot(mock: MockOrca, backend: FakeRemoteBackend, overrides: RuntimeOverrides = {}) {
+  const runtime = await activateWith(mock.orca, {
+    platform: 'win32-x64',
+    nodePlatform: 'win32',
+    env: { LOCALAPPDATA: tempRoot, HOME: tempRoot, USERPROFILE: tempRoot },
+    homeDir: tempRoot,
+    now: () => clock.t,
+    skipSnapshot: true,
+    botPollIntervalMs: 600_000,
+    botThrottledIntervalMs: 600_000,
+    remotePollIntervalMs: 600_000,
+    remoteThrottledIntervalMs: 600_000,
+    helperReadyTimeoutMs: 100,
+    helperStopTimeoutMs: 20,
+    cli: backend.cli,
+    ...overrides
+  })
+  runtimes.push(runtime)
+  return runtime
+}
+
+function item(number: number, overrides: Record<string, unknown> = {}): OrcaCliItem {
+  return {
+    uid: `uid-${number}`,
+    number,
+    owner: { name: 'RemoteBot' },
+    title: `远程事项 ${number}`,
+    description: null,
+    status: 'needs_you',
+    rawStatus: 'needs_you',
+    chat: { id: `chat-${number}`, title: `会话 ${number}` },
+    question: '是否继续？',
+    createdAt: clock.t - 60_000,
+    updatedAt: clock.t - 10_000,
+    ...overrides
+  } as OrcaCliItem
+}
+
+describe('remote server runtime integration', () => {
+  it('monitors remote worktrees and remote bots, labels rows and falls back on remote jump', async () => {
+    const mock = createMockOrca()
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    backend.state.environments = [{ id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }]
+    backend.state.worktrees = { 'remote-a': [remoteWorktree()] }
+    backend.state.bots = [
+      {
+        id: 'bot-remote',
+        name: 'RemoteBot',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      },
+      { id: 'bot-local', name: 'LocalBot', agent: 'claude', paused: false, remote: false }
+    ]
+    backend.state.items = { RemoteBot: [item(3)], LocalBot: [] }
+    backend.state.chats = { RemoteBot: [], LocalBot: [] }
+
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() => runtime.getState().remoteMonitor?.servers === 1)
+
+    const state = runtime.getState()
+    expect(state.remoteMonitor).toMatchObject({
+      enabled: true,
+      ok: true,
+      servers: 1,
+      online: 1,
+      backoff: 0,
+      agents: 1,
+      bots: 1,
+      lastPolledAt: clock.t
+    })
+    const remoteAgent = state.items.find((row) => row.id === 'remote:agent:remote-a:pane-1')!
+    expect(remoteAgent).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      title: '实现登录页',
+      hostLabel: 'remote-a',
+      agent: 'antigravity',
+      workspaceId: 'wt-1',
+      workspaceName: 'feature/login',
+      terminalId: 'term_1',
+      target: {
+        type: 'terminal',
+        terminalId: 'term_1',
+        workspaceId: 'wt-1',
+        environment: 'remote-a'
+      }
+    })
+    expect(remoteAgent.subtitle).toContain('远程 remote-a')
+    // Remote agents fall back to the original Coding Agent brand mark.
+    expect(remoteAgent.avatarKey).toBe('brand:antigravity')
+    expect(state.avatars?.['brand:antigravity']).toMatch(/^data:image\/png;base64,/)
+
+    const remoteBot = state.items.find((row) => row.id === 'bot:item:remote-a:RemoteBot:3')!
+    expect(remoteBot).toMatchObject({
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'blocked',
+      hostLabel: 'remote-a',
+      botName: 'RemoteBot',
+      target: { type: 'bot_chat', bot: 'RemoteBot', chatId: 'chat-3', environment: 'remote-a' }
+    })
+    expect(remoteBot.subtitle).toContain('远程 remote-a')
+
+    // Jumping the remote bot chat passes --environment.
+    const botJump = (await mock.request('island.jump', { id: remoteBot.id })) as JumpResponse
+    expect(botJump.ok).toBe(true)
+    expect(backend.calls.openBotChat).toEqual([
+      { chatId: 'chat-3', bot: 'RemoteBot', environment: 'remote-a' }
+    ])
+
+    // Remote terminal jump degrades gracefully with a readable hint and makes
+    // no local host focus call.
+    const hostCallsBefore = mock.host.calls.length
+    const terminalJump = (await mock.request('island.jump', { id: remoteAgent.id })) as JumpResponse
+    expect(terminalJump.ok).toBe(false)
+    expect(terminalJump.error?.code).toBe('remote_focus_unavailable')
+    expect(terminalJump.error?.message).toContain('远程')
+    expect(terminalJump.error?.message).toContain('remote-a')
+    expect(mock.host.callsOf('terminal.focus')).toEqual([])
+    expect(mock.host.callsOf('workspace.open')).toEqual([])
+    const addedCalls = mock.host.calls.slice(hostCallsBefore).map((call) => call.method)
+    expect(addedCalls.every((method) => method === 'statusBar.update')).toBe(true)
+  })
+
+  it('tracks remote completion unread state, notifies once and clears on dismiss', async () => {
+    const mock = createMockOrca()
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    backend.state.environments = [{ id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }]
+    backend.state.worktrees = { 'remote-a': [remoteWorktree()] }
+
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() => runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-1'))
+    expect(mock.host.callsOf('notifications.show')).toEqual([])
+    expect(runtime.getState().items.find((row) => row.id === 'remote:agent:remote-a:pane-1')?.unread).toBe(false)
+
+    // Agent finishes in a later poll -> unread + one completion notification.
+    clock.t += 15_000
+    backend.state.worktrees = {
+      'remote-a': [
+        remoteWorktree({
+          lastActivityAt: clock.t,
+          agents: [
+            {
+              paneKey: 'pane-1',
+              address: 'term_1',
+              state: 'done',
+              agentType: 'antigravity',
+              displayName: null,
+              conversationName: '登录页任务',
+              taskTitle: '实现登录页',
+              orcaSessionId: 'sess-1'
+            }
+          ]
+        })
+      ]
+    }
+    await mock.request('island.refresh')
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    const row = runtime.getState().items.find((item) => item.id === 'remote:agent:remote-a:pane-1')!
+    expect(row).toMatchObject({ state: 'done', unread: true })
+    expect(mock.host.callsOf('notifications.show')[0]).toMatchObject({
+      title: expect.stringContaining('远程 Agent 完工（remote-a）'),
+      body: expect.stringContaining('远程 remote-a')
+    })
+
+    // Dismissing clears the unread flag and a repeated poll does not re-notify.
+    const dismissed = (await mock.request('island.dismiss', {
+      id: 'remote:agent:remote-a:pane-1'
+    })) as IslandActionResult
+    expect(dismissed.ok).toBe(true)
+    expect(runtime.getState().items.find((item) => item.id === 'remote:agent:remote-a:pane-1')?.unread).toBe(false)
+    clock.t += 15_000
+    await mock.request('island.refresh')
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(1)
+    expect(runtime.getState().items.find((item) => item.id === 'remote:agent:remote-a:pane-1')?.unread).toBe(false)
+  })
+
+  it('surfaces a remote done+failure outcome as failed and notifies as a failure', async () => {
+    const mock = createMockOrca()
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    backend.state.environments = [{ id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }]
+    backend.state.worktrees = { 'remote-a': [remoteWorktree()] }
+
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() => runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-1'))
+
+    clock.t += 15_000
+    backend.state.worktrees = {
+      'remote-a': [
+        remoteWorktree({
+          lastActivityAt: clock.t,
+          agents: [
+            {
+              paneKey: 'pane-1',
+              address: 'term_1',
+              state: 'done',
+              outcome: 'failure',
+              agentType: 'antigravity',
+              displayName: null,
+              conversationName: '登录页任务',
+              taskTitle: '实现登录页',
+              orcaSessionId: 'sess-1'
+            }
+          ]
+        })
+      ]
+    }
+    await mock.request('island.refresh')
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    const row = runtime.getState().items.find((item) => item.id === 'remote:agent:remote-a:pane-1')!
+    expect(row).toMatchObject({ state: 'failed', unread: true })
+    expect(runtime.getState().counts).toMatchObject({ failed: 1, done: 0 })
+    expect(mock.host.callsOf('notifications.show')[0]).toMatchObject({
+      title: expect.stringContaining('远程 Agent 失败（remote-a）'),
+      body: expect.stringContaining('远程 remote-a')
+    })
+  })
+
+  it('toggles enableRemoteMonitor from the panel, keeping local bots monitored and restoring remote rows', async () => {
+    const mock = createMockOrca()
+    addBaseHost(mock)
+    const backend = createFakeBackend()
+    backend.state.environments = [{ id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }]
+    backend.state.worktrees = { 'remote-a': [remoteWorktree()] }
+    backend.state.bots = [
+      {
+        id: 'bot-remote',
+        name: 'RemoteBot',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      },
+      { id: 'bot-local', name: 'LocalBot', agent: 'claude', paused: false, remote: false }
+    ]
+    backend.state.items = {
+      RemoteBot: [item(3)],
+      LocalBot: [item(1, { owner: { name: 'LocalBot' }, title: '本地事项', chat: { id: 'chat-1' } })]
+    }
+    backend.state.chats = { RemoteBot: [], LocalBot: [] }
+
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() => runtime.getState().remoteMonitor?.servers === 1)
+    expect(runtime.getState().items.some((row) => row.hostLabel === 'remote-a')).toBe(true)
+    expect(runtime.getState().items.some((row) => row.id === 'bot:item:LocalBot:1')).toBe(true)
+
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const off = (await mock.request('island.settings.update', {
+      enableRemoteMonitor: false
+    })) as IslandActionResult
+    expect(off.ok).toBe(true)
+    expect(off.state.settings.enableRemoteMonitor).toBe(false)
+    expect(runtime.getState().items.some((row) => row.hostLabel === 'remote-a')).toBe(false)
+    expect(runtime.getState().items.some((row) => row.id === 'bot:item:LocalBot:1')).toBe(true)
+    expect(runtime.getState().remoteMonitor).toMatchObject({ enabled: false, servers: 0 })
+
+    const worktreeCallsWhileOff = backend.calls.listWorktreePs.length
+    await mock.request('island.refresh')
+    expect(backend.calls.listWorktreePs).toHaveLength(worktreeCallsWhileOff)
+    expect(runtime.getState().items.some((row) => row.id === 'bot:item:LocalBot:1')).toBe(true)
+
+    const on = (await mock.request('island.settings.update', {
+      enableRemoteMonitor: true
+    })) as IslandActionResult
+    expect(on.ok).toBe(true)
+    await waitFor(() => runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-1'))
+    await waitFor(() => runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteBot:3'))
+    expect(runtime.getState().remoteMonitor).toMatchObject({ enabled: true, servers: 1 })
+  })
+})

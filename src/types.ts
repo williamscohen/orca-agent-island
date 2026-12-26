@@ -29,9 +29,9 @@ export type ItemSource = 'terminal' | 'bot_item' | 'bot_chat'
 /** A jump target the worker can execute (whether the click came from the
  *  helper, the panel, or a test). */
 export type JumpTarget =
-  | { type: 'terminal'; workspaceId?: string; terminalId: string }
-  | { type: 'workspace'; workspaceId: string }
-  | { type: 'bot_chat'; bot: string; chatId: string }
+  | { type: 'terminal'; workspaceId?: string; terminalId: string; environment?: string }
+  | { type: 'workspace'; workspaceId: string; environment?: string }
+  | { type: 'bot_chat'; bot: string; chatId: string; environment?: string }
 
 /** One tracked agent or bot row shown in the panel and sent to the helper. */
 export interface IslandItemView {
@@ -61,6 +61,8 @@ export interface IslandItemView {
   question?: string
   botName?: string
   itemNumber?: number
+  /** Remote server display name for paired Remote Orca Server entries. */
+  hostLabel?: string
   /** Stable key for a raster avatar sent separately via the `avatar` message. */
   avatarKey?: string
   /** Background colour for a transparent mascot avatar (`#rrggbb`). */
@@ -92,6 +94,8 @@ export interface IslandSettings {
   visibility: VisibilityMode
   dockEdge: DockEdge
   enableBotMonitor: boolean
+  /** Poll paired Remote Orca Servers (remote bots + remote workspaces/agents). */
+  enableRemoteMonitor: boolean
   enableNotifications: boolean
   helperBinaryPath: string
   /** Floating-island display scale, 0.6..1.3 (default 0.8). */
@@ -149,12 +153,44 @@ export interface BotMonitorView {
   enabled: boolean
   ok: boolean
   bots: number
+  /** Remote paired bots included in `bots` when remote monitoring is enabled. */
+  remoteBots?: number
   needsYou: number
   items: number
   lastPolledAt: number | null
   lastError: string | null
   pollIntervalMs: number
   throttled: boolean
+}
+
+/** Per-server remote polling health for the console panel. */
+export type RemoteServerState = 'online' | 'backoff' | 'offline'
+
+export interface RemoteServerStatusView {
+  id: string
+  name: string
+  state: RemoteServerState
+  consecutiveFailures: number
+  nextRetryAt: number | null
+  lastOkAt: number | null
+  lastError: string | null
+  agents: number
+}
+
+export interface RemoteMonitorView {
+  enabled: boolean
+  ok: boolean
+  servers: number
+  online: number
+  backoff: number
+  agents: number
+  bots: number
+  items: number
+  lastPolledAt: number | null
+  lastError: string | null
+  pollIntervalMs: number
+  throttled: boolean
+  serverList: RemoteServerStatusView[]
 }
 
 export interface IslandStateView {
@@ -165,6 +201,8 @@ export interface IslandStateView {
   items: IslandItemView[]
   helper: HelperStatusView
   botMonitor: BotMonitorView
+  /** Paired Remote Orca Server polling status (panel console). */
+  remoteMonitor?: RemoteMonitorView
   /** True when the floating island helper is not running; the plugin still
    *  works through the status bar, panel and notifications. */
   degraded: boolean

@@ -303,12 +303,12 @@ function isJumpTarget(value: unknown): value is JumpTarget {
   if (value.environment !== undefined && !isEnvironmentSelector(value.environment)) return false
   if (value.type === 'terminal') {
     return (
-      isText(value.terminalId, 1, 512) &&
-      (value.workspaceId === undefined || isText(value.workspaceId, 1, 512))
+      isBoundedSafeText(value.terminalId, 512) &&
+      (value.workspaceId === undefined || isBoundedSafeText(value.workspaceId, 512))
     )
   }
   if (value.type === 'workspace') {
-    return isText(value.workspaceId, 1, 512)
+    return isBoundedSafeText(value.workspaceId, 512)
   }
   if (value.type === 'bot_chat') {
     if (!isBoundedSafeText(value.bot, 256)) return false
@@ -861,21 +861,17 @@ function sanitizeSnapshotTarget(target: JumpTarget | undefined): JumpTarget | un
   const withEnvironment = <T extends JumpTarget>(next: T): T =>
     environment ? ({ ...next, environment } as T) : next
   if (target.type === 'terminal') {
-    const terminalId = clipRawText(target.terminalId ?? '', 512)
-    if (!terminalId.trim()) return undefined
-    const workspaceId = target.workspaceId === undefined ? undefined : clipRawText(target.workspaceId, 512)
-    if (workspaceId !== undefined) {
-      return workspaceId.trim()
-        ? withEnvironment({ type: 'terminal', terminalId, workspaceId })
-        : withEnvironment({ type: 'terminal', terminalId })
+    const terminalId = cleanSnapshotTargetId(target.terminalId, 512)
+    if (!terminalId) return undefined
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512)
+    if (workspaceId) {
+      return withEnvironment({ type: 'terminal', terminalId, workspaceId })
     }
     return withEnvironment({ type: 'terminal', terminalId })
   }
   if (target.type === 'workspace') {
-    const workspaceId = clipRawText(target.workspaceId ?? '', 512)
-    return workspaceId.trim()
-      ? withEnvironment({ type: 'workspace', workspaceId })
-      : undefined
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512)
+    return workspaceId ? withEnvironment({ type: 'workspace', workspaceId }) : undefined
   }
   if (target.type === 'bot_chat') {
     const bot = cleanSnapshotTargetId(target.bot, 256)

@@ -1,10 +1,10 @@
 # Helper 发布与 SHA-256 回填指南
 
-Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件（Rust crate，位于 `helper/`），**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、Release workflow、v0.2.0 Stage 1 准备状态与 Stage 2 待办、v0.1.1 / v0.1.0 已发布历史、校验值回填、商店资产，以及未签名二进制的用户指引。
+Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件（Rust crate，位于 `helper/`），**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、Release workflow、v0.2.0 回填状态（Stage 2 PR 待合并）与发布待办、v0.1.1 / v0.1.0 已发布历史、校验值回填、商店资产，以及未签名二进制的用户指引。
 
-> **当前状态（v0.2.0，Stage 1 已准备，待 Stage 2 回填与发布）：** 插件与 Helper 源码版本已统一升级到 `0.2.0`（`orca-plugin.json`、`package.json`、`package-lock.json` 根条目、`helper/Cargo.toml`、`helper/Cargo.lock` 本包条目、`src/helper-manifest.ts` 的 `HELPER_VERSION = '0.2.0'`、控制台顶栏四语言副标题与构建 banner）。`src/helper-manifest.ts` 中 `HELPER_SHA256['0.2.0']` 的三个平台条目当前为**空字符串占位**，等待 Stage 2 从 `helper-v0.2.0` Draft Release 的 `SHA256SUMS.txt` 回填；在回填前任何默认下载/校验都会被 `normalizeDigest()` 判为占位，并以 `manifest_placeholder` 在发起网络请求前拒绝。历史 `HELPER_SHA256['0.1.1']` 与 `HELPER_SHA256['0.1.0']` 的真实摘要原样保留且保持就绪。Stage 1 只完成版本号升级、三项评审遗留尾项（Rust `parse_target` 控制字符拒绝、吉祥物目录未初始化前的面板头像补拉、`adoptPanelState` 接线与不同 URI 断言的测试）和文档同步；**未合并、未打 `helper-v0.2.0` / `v0.2.0` tag、未创建或修改任何 Release，也未回填任何假摘要**。本地验证：22 个 Vitest 测试文件 / 672 个用例通过，135 个 Rust 单测通过，Windows `0.2.0` Helper 冒烟输出 `ready=0.2.0/win32-x64`、`shutdown` 与 EOF 两轮 `exit=0` 且无残留进程。
+> **当前状态（v0.2.0，Stage 2 回填完成，PR 待合并，尚未发布）：** PR #27（Stage 1）已以 squash 方式合入 `main`，得到 **`M1_v020 = 1ebeae0df864622f1224e143b772a31f68b47c65`**（parent `983239fa042aca57221d63d2e7e860ae7ed74988`，`M1_v020:helper` 树哈希 `677e26f68b2bbdacd632b1702f5c17bdbf2df8f5`）；annotated tag **`helper-v0.2.0`**（tag 对象 `27d4df11ed5858d7d297dd9d2d0e4871bdc1741d`，解引用 `1ebeae0d…`）触发的 Release workflow run **`51885953197`** 为 **4/4 jobs SUCCESS**，并创建 Draft Release **`v0.2.0`**（id `RE_kwDOWfmf284drn1Z`、name `Agent Island v0.2.0`、`tag_name: v0.2.0`、`isDraft: true`、`prerelease: false`、`target_commitish: main`、draft URL `https://github.com/williamscohen/orca-agent-island/releases/tag/untagged-5acc60658886d1e3a6ba`，恰 4 个资产）。Stage 2 已将四个资产重新下载到仓库外临时目录并本地实算：`SHA256SUMS.txt` 311 字节、SHA-256 `1c181a2732e655545ac46fb311770ae5c51c166137e19df1f9d2324224f43585`（3 行 LF），三平台本地摘要与 `SHA256SUMS.txt` 及 GitHub API `assets[].digest` 逐字节一致，临时目录已删除。`src/helper-manifest.ts` 的 `HELPER_SHA256['0.2.0']` 已回填三平台真实摘要（`HELPER_VERSION` 仍为 `'0.2.0'`），历史 `HELPER_SHA256['0.1.1']` 与 `HELPER_SHA256['0.1.0']` 原样保留且保持就绪。本 Stage 2 PR 仅包含摘要回填、测试更新、评审 P2-1 / P3-1 收口（Worker 侧 `terminal` / `workspace` 目标 ID 控制字符拒绝补齐与校验边界文档说明）和文档同步；**未合并、未打 `v0.2.0` tag、未 Publish 或修改 Draft Release `v0.2.0` 及其资产**。`docs/screenshots/*.png`、`.github/workflows/*` 与 `helper/` 相对 `M1_v020` 均零 diff。本地验证：22 个 Vitest 测试文件 / 677 个用例通过，135 个 Rust 单测不受影响。
 >
-> **Stage 2 待办（协调者/维护者执行）：** 合入 Stage 1 PR → 在包含 `0.2.0` 版本号的提交上推送 annotated tag `helper-v0.2.0`（触发 Release workflow 构建三平台资产、生成 `SHA256SUMS.txt` 并创建 draft Release `v0.2.0`；真实 run id / Release id 以届时 GitHub 实际返回为准，本文档不预填）→ 下载四个资产到仓库外临时目录，按 `SHA256SUMS.txt` 与 GitHub API `assets[].digest` 逐一核对 → 用真实三项摘要回填 `HELPER_SHA256['0.2.0']` 并更新测试/文档后开 PR 合入 `main` → 在发布提交上打 annotated tag `v0.2.0`（`release.yml` 仅由 `helper-v*` 触发，不会重建或覆盖 `helper-v0.2.0` 产出的资产）→ 手动 **Publish** draft Release `v0.2.0` → Publish 后核对公开下载 URL 与 `SHA256SUMS.txt`，在干净缓存下做「下载并启用桌面悬浮岛」端到端验证。
+> **发布待办（协调者/维护者执行）：** 审阅并合并本 Stage 2 PR 得到发布提交 → 在发布提交上打 annotated tag `v0.2.0`（`release.yml` 仅由 `helper-v*` 触发，不会重建或覆盖 run `51885953197` 已产出的资产）→ 手动 **Publish** draft Release `v0.2.0` → Publish 后核对公开下载 URL 与 `SHA256SUMS.txt`，并在干净缓存下完成「下载并启用桌面悬浮岛」端到端验证。本阶段不创建新 Release、不重新上传或覆盖现有资产。
 >
 > **v0.1.1 历史记录（原 Stage 1 回填完成时的状态；v0.1.1 后续已正式发布并保持不动，`v0.1.1` tag 位于 `a175b363009d58fe52a7e7edeb1ff368e7a5fdee`，发布流程已结束）：** 插件与 Helper 源码版本当时统一升级到 `0.1.1`（`orca-plugin.json`、`package.json`、`helper/Cargo.toml`、`helper/Cargo.lock` 本包条目、`src/helper-manifest.ts` 的 `HELPER_VERSION = '0.1.1'`）。`helper-v0.1.1` annotated tag（对象 `9669ccde56d0b8aa953510f6866187ca28563dd4`，message `Build Agent Island Helper v0.1.1`）推在 M1_v011 `96cb511ca6b445483a547be44504df11af96b599` 上；Release workflow run **`51750096278`** attempt 1 **4/4 SUCCESS** 构建并验证了三平台资产与 311 字节 `SHA256SUMS.txt`，四个资产已下载并在本地按 `SHA256SUMS.txt` 与 GitHub API `assets[].digest` 逐一核对一致。
 >
@@ -24,13 +24,13 @@ Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行�
 | `darwin-arm64` | macOS Apple Silicon | `aarch64-apple-darwin` | `orca-agent-island-helper-darwin-arm64` |
 | `darwin-x64` | macOS Intel | `x86_64-apple-darwin` | `orca-agent-island-helper-darwin-x64` |
 
-**v0.2.0 当前版本（Stage 1 占位，待 Stage 2 回填到 `HELPER_SHA256['0.2.0']`）：**
+**v0.2.0 当前版本（Stage 2 已回填到 `HELPER_SHA256['0.2.0']`，Draft Release 尚未发布）：**
 
 | 平台 | Release 资产 | 资产字节数 | SHA-256 |
 | --- | --- | ---: | --- |
-| `win32-x64` | `orca-agent-island-helper-win32-x64.exe` | Stage 2 构建后记录 | Stage 1 空占位（`manifest_placeholder` 拒绝） |
-| `darwin-arm64` | `orca-agent-island-helper-darwin-arm64` | Stage 2 构建后记录 | Stage 1 空占位（`manifest_placeholder` 拒绝） |
-| `darwin-x64` | `orca-agent-island-helper-darwin-x64` | Stage 2 构建后记录 | Stage 1 空占位（`manifest_placeholder` 拒绝） |
+| `win32-x64` | `orca-agent-island-helper-win32-x64.exe` | 671,232 | `e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858` |
+| `darwin-arm64` | `orca-agent-island-helper-darwin-arm64` | 908,688 | `cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04` |
+| `darwin-x64` | `orca-agent-island-helper-darwin-x64` | 928,624 | `8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3` |
 
 **v0.1.1 历史版本（已发布，保持不动；Release workflow run `51750096278`，已回填到 `HELPER_SHA256['0.1.1']`）：**
 
@@ -70,13 +70,21 @@ be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb  orca-agent-isl
 114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6  orca-agent-island-helper-darwin-x64
 ```
 
+v0.2.0 的 `SHA256SUMS.txt` 为 311 字节（SHA-256 `1c181a2732e655545ac46fb311770ae5c51c166137e19df1f9d2324224f43585`），由 Release workflow run `51885953197` 生成，内容为三行 LF、`sha256sum` 两空格格式：
+
+```text
+e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858  orca-agent-island-helper-win32-x64.exe
+cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04  orca-agent-island-helper-darwin-arm64
+8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3  orca-agent-island-helper-darwin-x64
+```
+
 Release 由维护者发布后，下载地址固定为：
 
 ```
 https://github.com/williamscohen/orca-agent-island/releases/download/v<HELPER_VERSION>/<asset>
 ```
 
-例如 v0.2.0 的 Windows 资产（Stage 2 Publish 后可用；v0.1.1 与 v0.1.0 历史地址同样保留）：
+例如 v0.2.0 的 Windows 资产（Stage 2 PR 合并并 Publish 后可用；v0.1.1 与 v0.1.0 历史地址同样保留）：
 
 ```
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.0/orca-agent-island-helper-win32-x64.exe
@@ -131,7 +139,7 @@ Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 
 Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.tags: ["helper-v*"]`），普通提交、PR、普通插件发布 tag `vX.Y.Z` 与 `ci.yml` 都不会触发它。权限遵循最小化原则：顶层 `permissions: contents: read`，仅 `release` 任务声明 `contents: write`（用于创建/更新 draft Release），三平台构建任务只读。
 
-分阶段发版流程（v0.1.1 及后续版本统一遵循；v0.1.0、v0.1.1 已按此流程完成发布；v0.2.0 目前在 Stage 1）：
+分阶段发版流程（v0.1.1 及后续版本统一遵循；v0.1.0、v0.1.1 已按此流程完成发布；v0.2.0 已完成 Stage 1 / Stage 2 回填，等待 Stage 2 PR 合并与发布）：
 
 1. **推送 `helper-vX.Y.Z`**：触发三平台构建矩阵生成 Helper 二进制；`release` 任务下载全部 artifact、生成 `SHA256SUMS.txt` 并创建 draft Release `vX.Y.Z`（v0.2.0 后续对应 `helper-v0.2.0`；v0.1.1 对应 `helper-v0.1.1`）。
 2. **PR 回填并合入**：开 PR 回填 SHA-256 摘要与商店资源并合入 `main`（得到发布提交 `M`；v0.1.0 对应 `M2`）。
@@ -179,24 +187,30 @@ Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.
        - 退出码非 0 且为其它错误（鉴权失败如 `HTTP 401: Bad credentials`、网络/DNS 错误、API 报错/空错误等）：输出 `::error::Failed to query release ${RELEASE_TAG} (exit N): <stderr>` 并 `exit 1`，不创建、不上传、不覆盖任何 Release。
 3. **不会自动公开发布**：workflow 只创建/更新 draft 且拒绝覆盖已公开 Release；维护者确认资产完整后手动点击 Publish。
 
-### v0.2.0 完成清单（Stage 1 已准备，Stage 2 待回填与发布）
+### v0.2.0 完成清单（Stage 1 与 Stage 2 回填均已完成；停在合并前，等待发布）
 
-**Stage 1 已完成（本阶段只准备，不合并、不打 tag、不创建/修改 Release）**
+**Stage 1 已完成（已通过 PR #27 squash 合入 `main` 得到 `M1_v020 = 1ebeae0df864622f1224e143b772a31f68b47c65`，parent `983239fa042aca57221d63d2e7e860ae7ed74988`；`M1_v020:helper` 树哈希 `677e26f68b2bbdacd632b1702f5c17bdbf2df8f5`）**
 
 - [x] 全部版本号升级到 `0.2.0`：`package.json`、`package-lock.json` 根条目、`orca-plugin.json`（`version` 与 `cover.alt`）、`helper/Cargo.toml`、`helper/Cargo.lock` 本包条目、`src/helper-manifest.ts` 的 `HELPER_VERSION = '0.2.0'`、控制台顶栏四语言副标题（`v0.2.0 · 协议 v{version}`）与构建 banner；无新增第三方依赖。
-- [x] `HELPER_SHA256['0.2.0']` 新增三个平台的空字符串占位；`HELPER_SHA256['0.1.0']` 与 `HELPER_SHA256['0.1.1']` 历史真实摘要原样保留且 `digestFor()` / `isDigestReady()` 仍为真。`test/helper-manifest.test.ts` 断言 `HELPER_VERSION === '0.2.0'`、`0.2.0` 占位为空/未就绪、`0.1.0` / `0.1.1` 历史摘要保持就绪；`test/helper-manager.test.ts` 与 `test/runtime.test.ts` 断言默认 `0.2.0` 占位清单在 `detect()` 时 `manifestReady: false`、在 `downloadAndEnable()` / `island.helper.download` 时以 `manifest_placeholder` 拒绝且不发起网络请求、不启动进程。
-- [x] 三项评审遗留尾项收口：`helper/src/protocol.rs` 的 `parse_target` 拒绝 `terminalId` / `workspaceId` / `bot` / `chatId` / `environment` 中的控制字符（`char::is_control`）并新增逐字段 Rust 单测；`src/panel/state-cache.ts` 在吉祥物目录未初始化（`mascotsInitialized === false`）且推送省略 `availableMascots` 时，把无法解析的 `mascot:*` key 纳入既有 `beginMissingAvatarFetch` 64 签名有界门控以触发一次后台补拉；`src/panel/state-adopt.ts` 抽出可测试的 `adoptPanelState` / `commitPanelState`，覆盖状态写入、远程 Bot 控件清理与缺失头像尝试清理的接线，并把头像回退用例改为不同 data URI 以消除同 URI 假阳性。
-- [x] 文档同步：`README.md`、`README.zh-CN.md`、`docs/protocol.md`、`docs/helper-release.md` 与 `helper/README.md` 补充 v0.2.0 能力、当前状态与 Stage 2 待办；`docs/screenshots/*.png` 保持 v0.1.1 商店截图不动（Stage 1 不重新生成）。
-- [x] 本地验证（Windows）：`orca plugin types .`、`npm run typecheck`、`npx vitest run`（22 个测试文件 / 672 个用例通过）、`node build.mjs` + `git diff --exit-code -- dist/`（空）、`node --check helper/src/ui/app.js`、`node scripts/validate-plugin.mjs`、`orca plugin validate .`、`cargo fmt --all -- --check`、`cargo test --locked`（135 个用例通过）、`cargo build --release --locked`、`node scripts/helper-smoke.mjs`（`ready=0.2.0/win32-x64`，`shutdown` 与 EOF 两轮 `exit=0`，无残留进程）、`git diff --check`。
+- [x] Stage 1 仅新增 `HELPER_SHA256['0.2.0']` 三个平台空字符串占位，保留 `HELPER_SHA256['0.1.0']` 与 `HELPER_SHA256['0.1.1']` 历史真实摘要且 `digestFor()` / `isDigestReady()` 为真；这些占位已在 Stage 2 回填为真实摘要。
+- [x] 三项评审遗留尾项收口：`helper/src/protocol.rs` 的 `parse_target` 拒绝 `terminal` 的 `terminalId` / `workspaceId`、`workspace` 的 `workspaceId` 以及 `bot_chat` 的 `bot` / `environment` / `chatId` 中的控制字符（`char::is_control`；`bot_chat` 不解析 `botId` / `environmentId` / `workspaceId`）并新增逐字段 Rust 单测；`src/panel/state-cache.ts` 在吉祥物目录未初始化（`mascotsInitialized === false`）且推送省略 `availableMascots` 时，把无法解析的 `mascot:*` key 纳入既有 `beginMissingAvatarFetch` 64 签名有界门控以触发一次后台补拉；`src/panel/state-adopt.ts` 抽出可测试的 `adoptPanelState` / `commitPanelState`，覆盖状态写入、远程 Bot 控件清理与缺失头像尝试清理的接线，并把头像回退用例改为不同 data URI 以消除同 URI 假阳性。
+- [x] 文档同步：`README.md`、`README.zh-CN.md`、`docs/protocol.md`、`docs/helper-release.md` 与 `helper/README.md` 补充 v0.2.0 能力与状态；`docs/screenshots/*.png` 保持 v0.1.1 商店截图不动。
 
-**Stage 2 待办（由协调者/维护者执行）**
+**Stage 2 已完成（本 PR：摘要回填、测试更新、P2-1 / P3-1 收口与文档同步；停在合并前）**
 
-- [ ] 审阅并合并 Stage 1 PR（分支 `release/v0.2.0-stage1-prep`，基于 `983239fa042aca57221d63d2e7e860ae7ed74988`）。
-- [ ] 在包含 `0.2.0` 版本号的提交上推送 annotated tag `helper-v0.2.0`，等待 Release workflow 构建三平台资产、生成 `SHA256SUMS.txt` 并创建 draft Release `v0.2.0`；记录真实 run id 与 Release id（本文档不预填不存在的编号）。
-- [ ] 下载四个 v0.2.0 资产到仓库外临时目录，按 `SHA256SUMS.txt` 与 GitHub API `assets[].digest` 逐一核对；取得三项真实的 64 位小写十六进制 SHA-256。
-- [ ] 开 Stage 2 PR 用真实摘要回填 `HELPER_SHA256['0.2.0']`（`0.1.0` / `0.1.1` 保持不动），同步更新 `test/helper-manifest.test.ts`、`test/helper-manager.test.ts` 与文档中的 v0.2.0 摘要/资产字节数，并重新构建 `dist/`。
-- [ ] 合入 `main` 后，在发布提交上打 annotated tag `v0.2.0`，手动 **Publish** draft Release `v0.2.0`，核对公开下载 URL 与 `SHA256SUMS.txt`，在干净缓存下完成「下载并启用桌面悬浮岛」端到端验证；如届时需要刷新商店截图，统一运行 `node scripts/capture-panel-demo.mjs` 并同步 `cover.alt`。
-- [ ] 保留已发布 `v0.1.0`、`v0.1.1` tag/Release 与 `helper-v0.1.0`、`helper-v0.1.1` tag 不可变；绝不重推/移动已公开 tag，绝不覆盖已公开 Release 资产。
+- [x] `helper-v0.2.0` annotated tag（tag 对象 `27d4df11ed5858d7d297dd9d2d0e4871bdc1741d`，解引用 `1ebeae0d…`）触发 Release workflow run **`51885953197`** **4/4 jobs SUCCESS**，并创建 Draft Release `v0.2.0`（id `RE_kwDOWfmf284drn1Z`、name `Agent Island v0.2.0`、`tag_name: v0.2.0`、`isDraft: true`、`prerelease: false`、`target_commitish: main`、draft URL `https://github.com/williamscohen/orca-agent-island/releases/tag/untagged-5acc60658886d1e3a6ba`，共 4 个资产）。
+- [x] 四个 v0.2.0 资产重新下载到仓库外临时目录核对：`SHA256SUMS.txt` 311 字节、SHA-256 `1c181a2732e655545ac46fb311770ae5c51c166137e19df1f9d2324224f43585`（3 行 LF），三平台资产字节数与 SHA-256（见第 1 节表格与第 4 节清单）与 `SHA256SUMS.txt` 及 GitHub API `assets[].digest` 逐字节一致；临时目录已删除。
+- [x] 回填 `HELPER_SHA256['0.2.0']` 三项真实摘要（`0.1.0` / `0.1.1` 原样保留），`HELPER_VERSION` 仍为 `'0.2.0'`、版本号保持 `0.2.0`；`test/helper-manifest.test.ts` 断言 `0.2.0` 三项与 `SHA256SUMS.txt` 逐字符一致且就绪、历史 `0.1.0` / `0.1.1` 摘要不变；`test/helper-manager.test.ts` 更新默认清单断言（`manifestReady: true`、真实摘要、默认下载指向 v0.2.0 Release URL、字节不匹配以 `checksum_mismatch` 拒绝且不启动进程），并保留显式注入空/畸形清单（`''`、`not-hex`、63/65 位、`sha256:` 前缀）触发 `manifest_placeholder` 且不发起网络请求/不启动进程的回归；`test/runtime.test.ts` 以显式注入占位清单继续覆盖 `manifest_placeholder` 路径。
+- [x] 评审 P2-1 / P3-1 收口（仅 TS 与文档，`helper/` 零改动）：`src/protocol.ts`（`isJumpTarget`、`sanitizeSnapshotTarget`）、`src/main.ts`（`sanitizeJumpTarget`）与 `src/jump.ts`（`isJumpTarget`）为 `terminal`（`terminalId` / `workspaceId`）与 `workspace`（`workspaceId`）补齐与 `bot_chat` 一致的控制字符拒绝；`test/protocol.test.ts`、`test/jump.test.ts`、`test/runtime.test.ts` 覆盖 `\u0000` / `\n` / `\r` / `\u2028` / `\u2029` / DEL / C1 拒绝与正常 UUID / 短 ID 放行；`docs/protocol.md` 准确区分 Worker 侧 `CONTROL_CHARS_PATTERN`（含 `U+2028` / `U+2029`）与 Rust `parse_target`（Unicode `Cc` 控制字符），并说明 Rust `bot_chat` 仅解析 `bot` / `environment` / `chatId`（不校验 `botId` / `environmentId` / `workspaceId`）。
+- [x] 文档同步：`README.md`、`README.zh-CN.md`、`docs/protocol.md` 与 `docs/helper-release.md` 更新 v0.2.0 摘要就绪、资产字节数、run `51885953197`、Draft Release 状态、Stage 2 待办与测试计数（22 个测试文件 / 677 个 Vitest 用例）。
+- [x] 本地验证（Windows）：`orca plugin types .`、`npm run typecheck`、`npx vitest run`（22 个测试文件 / 677 个用例通过）、`node build.mjs` + `git diff --exit-code -- dist/`（重建后为空）、`node --check helper/src/ui/app.js`、`node scripts/validate-plugin.mjs`、`orca plugin validate .`、`git diff --check`、变更文件 LF 检查；`git diff --exit-code 1ebeae0df864622f1224e143b772a31f68b47c65..HEAD -- helper/` exit 0；`docs/screenshots/*.png` 与 `.github/workflows/*` 零 diff。
+- [x] `docs/screenshots/*.png` 按红线保持原样不动。注意 `scripts/capture-panel-demo.mjs` 仍固定读取 `HELPER_SHA256['0.1.1']['win32-x64']` 以复现 v0.1.1 商店截图；如将来需要重绘 v0.2.0 截图，须先升级该脚本到 `0.2.0` 摘要与数据后再运行。
+
+**Stage 2 剩余待办（由协调者/维护者执行；本 PR 停在合并前）**
+
+- [ ] 审阅并合并本 Stage 2 PR（分支 `release/v0.2.0-stage2-checksums`，基于 `M1_v020`）得到发布提交。
+- [ ] 在发布提交上打 annotated tag `v0.2.0`（`release.yml` 仅由 `helper-v*` 触发，不会重建或覆盖 run `51885953197` 产出的资产），手动 **Publish** Draft Release `v0.2.0`，核对公开下载 URL 与 `SHA256SUMS.txt`，在干净缓存下完成「下载并启用桌面悬浮岛」端到端验证。
+- [ ] 保留已发布 `v0.1.0`、`v0.1.1` tag/Release 与 `helper-v0.1.0`、`helper-v0.1.1`、`helper-v0.2.0` tag 不可变；绝不重推/移动已公开 tag，绝不覆盖已公开 Release 资产。
 
 ### v0.1.1 完成清单（历史记录；Stage 1 已回填，随后已发布并保持不动）
 
@@ -226,7 +240,7 @@ Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.
 
 ## 4. SHA-256 回填位置与记录
 
-唯一回填位置是 `src/helper-manifest.ts` 的 `HELPER_SHA256`。当前文件同时保留 v0.1.0 与 v0.1.1 已发布历史真实摘要，以及 v0.2.0 Stage 1 的空占位：
+唯一回填位置是 `src/helper-manifest.ts` 的 `HELPER_SHA256`。当前文件同时保留 v0.1.0 与 v0.1.1 已发布历史真实摘要，以及 v0.2.0 回填后的真实摘要：
 
 ```ts
 export const HELPER_SHA256: ChecksumManifest = {
@@ -241,14 +255,14 @@ export const HELPER_SHA256: ChecksumManifest = {
     'darwin-x64': '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be'
   },
   '0.2.0': {
-    'win32-x64': '',
-    'darwin-arm64': '',
-    'darwin-x64': ''
+    'win32-x64': 'e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858',
+    'darwin-arm64': 'cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04',
+    'darwin-x64': '8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3'
   }
 }
 ```
 
-v0.1.0 的三项摘要为已发布历史值，永不修改；v0.1.1 的三项摘要来自 Release workflow run `51750096278` 的 `SHA256SUMS.txt`，已与下载资产的本地实算及 GitHub API `assets[].digest` 校验一致；v0.2.0 的三项为空占位，必须在 Stage 2 取得真实 `SHA256SUMS.txt` 后回填，禁止填入假摘要。回填与验证步骤（v0.1.1 起各版本统一遵循）：
+v0.1.0 的三项摘要为已发布历史值，永不修改；v0.1.1 的三项摘要来自 Release workflow run `51750096278` 的 `SHA256SUMS.txt`，已与下载资产的本地实算及 GitHub API `assets[].digest` 校验一致；v0.2.0 的三项摘要来自 Release workflow run `51885953197` 的 `SHA256SUMS.txt`，已与从 Draft Release `v0.2.0` 重新下载的四项资产的本地实算及 GitHub API `assets[].digest` 校验一致（Stage 2 PR 已回填）。回填与验证步骤（v0.1.1 起各版本统一遵循）：
 
 1. 从 draft Release 的 `SHA256SUMS.txt`（或对下载后的资产本地重算）取得三个 64 位小写十六进制值，按资产名填入 `HELPER_SHA256['<新版本>']`（v0.2.0 Stage 2 对应 `'0.2.0'`）对应平台，旧版本（如 `'0.1.0'`、`'0.1.1'`）条目保持不变；
 2. 确认是 **64 位十六进制**（`/^[0-9a-f]{64}$/`，`normalizeDigest()` 会先 trim 并转小写）；长度不对、空值或含非十六进制字符会被判为不可用（等同占位，仍会拒绝下载）；
@@ -276,14 +290,14 @@ v0.1.0 的三项摘要为已发布历史值，永不修改；v0.1.1 的三项摘
 - Helper 二进制、`helper/target/` 与下载的 Release 资产**不得**提交进仓库；CI 的 plugin 任务会检查并拒绝 `target/` 或 Helper 二进制入库。
 - 提交前检查行尾：`git ls-files --eol` 应全部为 LF（`.gitattributes` 已强制；CI 同样检查）。
 - **品牌图标素材（v0.1.1 入库，v0.2.0 继续沿用并补齐遗漏别名）：** `assets/agent-icons/` 下 35 个未修改原版 PNG（单文件 ≤16 KiB，最大 6150 B）与 `NOTICE.md` 归属声明；10 个原版 SVG 图形与别名表位于 `src/agent-brand-data.json`；运行时零扫盘、零外链。
-- **商店资产位置（v0.1.1 重新生成并入库；v0.2.0 Stage 1 保持 `docs/screenshots/*.png` 与 `assets/icon.png` 原样不动）：**
+- **商店资产位置（v0.1.1 重新生成并入库；v0.2.0 Stage 1 与 Stage 2 均保持 `docs/screenshots/*.png` 与 `assets/icon.png` 原样不动）：**
   - 插件图标：`assets/icon.png`（512×512 PNG，≤256 KB；`orca-plugin.json` 顶层 `icon`）
   - 商店封面：`docs/screenshots/cover.png`（1600×1000 PNG，≤1024 KB；`orca-plugin.json` 顶层 `cover.path` + 中文 `alt`）
   - 4 张商店截图：`docs/screenshots/island-dark.png`（dark）、`island-light.png`（light）、`console-dark.png`（dark）、`console-light.png`（light），均为 1440×900 PNG、每张 ≤1536 KB；manifest 的 `screenshots` 含中文 `alt`、`caption` 与 `theme`；`icon` + `cover` + 4 张截图合计 ≤8 MB。
   - 历史 `docs/screenshots/console-narrow-520.png` 保持原样不改不删，且不列入 manifest。
-  - 复现命令：`node scripts/capture-panel-demo.mjs [outDir]`（默认 `docs/screenshots`，同时写入 `assets/icon.png`），静态读取品牌 JSON 与 `src/helper-manifest.ts`（当前脚本仍文本解析 `HELPER_SHA256['0.1.1']['win32-x64']` 以复现 v0.1.1 商店截图，不执行代码；Stage 1 不重新生成截图），使用本地无头 Chromium 渲染真实 `dist/panel.html` / `helper/src/ui/` 与虚构演示数据，检查退出码/信号/尺寸/字节上限/PNG chunk（仅允许 `IHDR`、`IDAT`、`IEND`）后以临时文件 + `renameSync` 原子替换，不启动 Helper；`console-narrow-520.png` 保持不动。
+  - 复现命令：`node scripts/capture-panel-demo.mjs [outDir]`（默认 `docs/screenshots`，同时写入 `assets/icon.png`），静态读取品牌 JSON 与 `src/helper-manifest.ts`（当前脚本仍文本解析 `HELPER_SHA256['0.1.1']['win32-x64']` 以复现 v0.1.1 商店截图，不执行代码；如将来需要重绘 v0.2.0 截图，须先升级该脚本到 `0.2.0` 摘要与数据），使用本地无头 Chromium 渲染真实 `dist/panel.html` / `helper/src/ui/` 与虚构演示数据，检查退出码/信号/尺寸/字节上限/PNG chunk（仅允许 `IHDR`、`IDAT`、`IEND`）后以临时文件 + `renameSync` 原子替换，不启动 Helper；`console-narrow-520.png` 保持不动。
   - v0.1.1 控制台截图展示真实 0.1.1 Helper 状态（`helper.version`/`helper.helperVersion` = `0.1.1`、`manifestReady: true`、`manifestDigest` = `a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0`）；`cover.png` 内嵌重新生成的 `console-dark.png`。
-- 文档：`README.md`（英文）与 `README.zh-CN.md`（简体中文）内容对等，包含 v0.2.0 Stage 1 状态与能力说明、原版品牌图标与中性圆底说明、v0.1.1 / v0.1.0 已发布历史、资产大小/摘要与手动验收清单；`docs/protocol.md` 的测试计数同步为当前 22 个测试文件 / 672 个 Vitest 用例；Helper 侧为 135 个 Rust 用例（v0.2.0 Stage 1 仅新增 `parse_target` 控制字符拒绝与对应单测）。
+- 文档：`README.md`（英文）与 `README.zh-CN.md`（简体中文）内容对等，包含 v0.2.0 状态与能力说明、原版品牌图标与中性圆底说明、v0.1.1 / v0.1.0 已发布历史、资产大小/摘要与手动验收清单；`docs/protocol.md` 的测试计数同步为当前 22 个测试文件 / 677 个 Vitest 用例；Helper 侧为 135 个 Rust 用例（v0.2.0 Stage 1 仅新增 `parse_target` 控制字符拒绝与对应单测）。
 
 ## 6. 未签名二进制的用户指引
 

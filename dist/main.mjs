@@ -497,10 +497,10 @@ function isJumpTarget(value) {
   if (!isRecord(value)) return false;
   if (value.environment !== void 0 && !isEnvironmentSelector(value.environment)) return false;
   if (value.type === "terminal") {
-    return isText(value.terminalId, 1, 512) && (value.workspaceId === void 0 || isText(value.workspaceId, 1, 512));
+    return isBoundedSafeText(value.terminalId, 512) && (value.workspaceId === void 0 || isBoundedSafeText(value.workspaceId, 512));
   }
   if (value.type === "workspace") {
-    return isText(value.workspaceId, 1, 512);
+    return isBoundedSafeText(value.workspaceId, 512);
   }
   if (value.type === "bot_chat") {
     if (!isBoundedSafeText(value.bot, 256)) return false;
@@ -896,17 +896,17 @@ function sanitizeSnapshotTarget(target) {
   const environment = target.environment !== void 0 && isEnvironmentSelector(target.environment) ? target.environment : void 0;
   const withEnvironment = (next) => environment ? { ...next, environment } : next;
   if (target.type === "terminal") {
-    const terminalId = clipRawText(target.terminalId ?? "", 512);
-    if (!terminalId.trim()) return void 0;
-    const workspaceId = target.workspaceId === void 0 ? void 0 : clipRawText(target.workspaceId, 512);
-    if (workspaceId !== void 0) {
-      return workspaceId.trim() ? withEnvironment({ type: "terminal", terminalId, workspaceId }) : withEnvironment({ type: "terminal", terminalId });
+    const terminalId = cleanSnapshotTargetId(target.terminalId, 512);
+    if (!terminalId) return void 0;
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512);
+    if (workspaceId) {
+      return withEnvironment({ type: "terminal", terminalId, workspaceId });
     }
     return withEnvironment({ type: "terminal", terminalId });
   }
   if (target.type === "workspace") {
-    const workspaceId = clipRawText(target.workspaceId ?? "", 512);
-    return workspaceId.trim() ? withEnvironment({ type: "workspace", workspaceId }) : void 0;
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512);
+    return workspaceId ? withEnvironment({ type: "workspace", workspaceId }) : void 0;
   }
   if (target.type === "bot_chat") {
     const bot = cleanSnapshotTargetId(target.bot, 256);
@@ -7504,9 +7504,9 @@ var HELPER_SHA256 = {
     "darwin-x64": "54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be"
   },
   "0.2.0": {
-    "win32-x64": "",
-    "darwin-arm64": "",
-    "darwin-x64": ""
+    "win32-x64": "e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858",
+    "darwin-arm64": "cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04",
+    "darwin-x64": "8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3"
   }
 };
 function helperAssetName(platform) {
@@ -9265,10 +9265,10 @@ function isJumpTarget2(value) {
   const record = value;
   if (!hasValidEnvironment(record.environment)) return false;
   if (record.type === "terminal") {
-    return typeof record.terminalId === "string" && record.terminalId.trim() !== "";
+    return isBoundedTargetText(record.terminalId, 512) && (record.workspaceId === void 0 || isBoundedTargetText(record.workspaceId, 512));
   }
   if (record.type === "workspace") {
-    return typeof record.workspaceId === "string" && record.workspaceId.trim() !== "";
+    return isBoundedTargetText(record.workspaceId, 512);
   }
   if (record.type === "bot_chat") {
     if (!isBoundedTargetText(record.bot, 256)) return false;
@@ -10473,9 +10473,9 @@ function sanitizeJumpTarget(target) {
   if (!target) return void 0;
   const environment = typeof target.environment === "string" && isValidEnvironmentSelector(target.environment) ? target.environment : void 0;
   if (target.type === "terminal") {
-    const terminalId = clipText(target.terminalId ?? "", 512);
+    const terminalId = sanitizeTargetId(target.terminalId, 512);
     if (!terminalId) return void 0;
-    const workspaceId = target.workspaceId ? clipText(target.workspaceId, 512) : void 0;
+    const workspaceId = sanitizeTargetId(target.workspaceId, 512);
     return {
       type: "terminal",
       terminalId,
@@ -10484,7 +10484,7 @@ function sanitizeJumpTarget(target) {
     };
   }
   if (target.type === "workspace") {
-    const workspaceId = clipText(target.workspaceId ?? "", 512);
+    const workspaceId = sanitizeTargetId(target.workspaceId, 512);
     return workspaceId ? { type: "workspace", workspaceId, ...environment ? { environment } : {} } : void 0;
   }
   if (target.type === "bot_chat") {
@@ -10510,9 +10510,10 @@ function sanitizeJumpTarget(target) {
 }
 function sanitizeTargetId(value, max) {
   if (typeof value !== "string") return void 0;
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return void 0;
   const cleaned = clipText(value, max);
   if (!cleaned) return void 0;
-  return /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(cleaned) ? void 0 : cleaned;
+  return cleaned;
 }
 var AgentIslandRuntime = class {
   orca;

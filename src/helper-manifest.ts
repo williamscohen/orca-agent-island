@@ -18,8 +18,9 @@
 // SHA256SUMS.txt and remain embedded unchanged. The v0.1.1 digests come from
 // the SHA256SUMS.txt produced by the `helper-v0.1.1` Release workflow run
 // 51750096278 and were checked locally against the downloaded assets before
-// backfill. The v0.2.0 entries are Stage 1 placeholders: they stay empty until
-// backfilled from the `helper-v0.2.0` Draft Release SHA256SUMS.txt in Stage 2.
+// backfill. The v0.2.0 digests come from the SHA256SUMS.txt produced by the
+// `helper-v0.2.0` Release workflow run 51885953197 and were checked locally
+// against the downloaded Draft Release v0.2.0 assets before backfill.
 // An empty or malformed digest is always treated as a placeholder:
 // downloadAndEnable() refuses with `manifest_placeholder` before any network
 // request and never executes an unverified binary.
@@ -46,13 +47,14 @@ export interface ChecksumManifest {
 /**
  * Embedded SHA-256 digests, keyed by helper version then platform.
  *
- * The v0.1.0 entries preserve the published v0.1.0 release SHA256SUMS.txt
+ * The v0.1.0 entries preserve the published v0.1.0 Release SHA256SUMS.txt
  * (64-character lowercase hex, checked against the downloaded assets). The
  * v0.1.1 entries mirror the SHA256SUMS.txt from Release workflow run
- * 51750096278 (also verified locally); both are kept as history. The v0.2.0
- * entries are empty Stage 1 placeholders awaiting the `helper-v0.2.0` Draft
- * Release SHA256SUMS.txt in Stage 2. Empty or malformed values remain
- * placeholders and are refused by `normalizeDigest()` / `downloadAndEnable()`.
+ * 51750096278 (also verified locally). The v0.2.0 entries mirror the
+ * SHA256SUMS.txt from Release workflow run 51885953197, verified locally
+ * against the downloaded Draft Release v0.2.0 assets before backfill; all
+ * versions stay embedded. Empty or malformed values remain placeholders and
+ * are refused by `normalizeDigest()` / `downloadAndEnable()`.
  */
 export const HELPER_SHA256: ChecksumManifest = {
   '0.1.0': {
@@ -66,9 +68,9 @@ export const HELPER_SHA256: ChecksumManifest = {
     'darwin-x64': '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be'
   },
   '0.2.0': {
-    'win32-x64': '',
-    'darwin-arm64': '',
-    'darwin-x64': ''
+    'win32-x64': 'e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858',
+    'darwin-arm64': 'cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04',
+    'darwin-x64': '8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3'
   }
 }
 

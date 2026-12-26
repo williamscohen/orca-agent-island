@@ -1027,9 +1027,9 @@ function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefi
       ? target.environment
       : undefined
   if (target.type === 'terminal') {
-    const terminalId = clipText(target.terminalId ?? '', 512)
+    const terminalId = sanitizeTargetId(target.terminalId, 512)
     if (!terminalId) return undefined
-    const workspaceId = target.workspaceId ? clipText(target.workspaceId, 512) : undefined
+    const workspaceId = sanitizeTargetId(target.workspaceId, 512)
     return {
       type: 'terminal',
       terminalId,
@@ -1038,7 +1038,7 @@ function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefi
     }
   }
   if (target.type === 'workspace') {
-    const workspaceId = clipText(target.workspaceId ?? '', 512)
+    const workspaceId = sanitizeTargetId(target.workspaceId, 512)
     return workspaceId
       ? { type: 'workspace', workspaceId, ...(environment ? { environment } : {}) }
       : undefined
@@ -1070,9 +1070,12 @@ function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefi
 
 function sanitizeTargetId(value: unknown, max: number): string | undefined {
   if (typeof value !== 'string') return undefined
+  // Reject raw control characters before `clipText` collapses whitespace, so
+  // newlines/tabs/line separators can never slip into a jump target id.
+  if (/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value)) return undefined
   const cleaned = clipText(value, max)
   if (!cleaned) return undefined
-  return /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(cleaned) ? undefined : cleaned
+  return cleaned
 }
 
 export class AgentIslandRuntime {

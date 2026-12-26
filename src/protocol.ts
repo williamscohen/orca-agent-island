@@ -139,7 +139,7 @@ export interface OpenBotChatMessage {
   type: 'open_bot_chat'
   itemId?: string
   bot: string
-  chatId: string
+  chatId?: string
 }
 
 /** Dismiss the unread mark of one finished item, or all of them. */
@@ -235,6 +235,23 @@ function isOptionalText(value: unknown, max = 2048): value is string | undefined
   return value === undefined || isText(value, 0, max)
 }
 
+const CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/
+
+function hasControlChars(value: string): boolean {
+  return CONTROL_CHARS_PATTERN.test(value)
+}
+
+/** Non-empty, bounded text without control characters (mirrors the worker's
+ *  jump-target validation for IDs crossing the protocol boundary). */
+function isBoundedSafeText(value: unknown, max: number): value is string {
+  return isText(value, 1, max) && value.trim() !== '' && !hasControlChars(value)
+}
+
+/** Chat ids are positional CLI arguments; reject values that look like flags. */
+function isSafeChatId(value: unknown, max = 512): value is string {
+  return isBoundedSafeText(value, max) && !value.trim().startsWith('-')
+}
+
 /** Mirrors `isValidEnvironmentSelector` (allowlist) without pulling Node-only
  *  CLI code into the panel/helper bundle: 1..128 chars from `A-Za-z0-9._:@+-`
  *  and the first character must not be `-`. */
@@ -289,7 +306,16 @@ function isJumpTarget(value: unknown): value is JumpTarget {
     return isText(value.workspaceId, 1, 512)
   }
   if (value.type === 'bot_chat') {
-    return isText(value.bot, 1, 256) && isText(value.chatId, 1, 512)
+    if (!isBoundedSafeText(value.bot, 256)) return false
+    const remote = value.environment !== undefined
+    if (value.chatId !== undefined && !isSafeChatId(value.chatId)) return false
+    if (!remote && value.chatId === undefined) return false
+    if (value.botId !== undefined && !isBoundedSafeText(value.botId, 256)) return false
+    if (value.environmentId !== undefined && !isBoundedSafeText(value.environmentId, 256)) {
+      return false
+    }
+    if (value.workspaceId !== undefined && !isBoundedSafeText(value.workspaceId, 512)) return false
+    return true
   }
   return false
 }
@@ -427,14 +453,15 @@ function parseHelperToWorker(value: Rec): HelperToWorkerMessage | null {
       return message
     }
     case 'open_bot_chat': {
-      if (!isText(value.bot, 1, 256) || !isText(value.chatId, 1, 512)) return null
-      if (!isOptionalText(value.itemId, 512) || value.itemId === '') return null
-      const message: OpenBotChatMessage = {
-        type: 'open_bot_chat',
-        bot: value.bot,
-        chatId: value.chatId
-      }
+      if (!isBoundedSafeText(value.bot, 256)) return null
+      if (value.itemId !== undefined && !isBoundedSafeText(value.itemId, 512)) return null
+      if (value.chatId !== undefined && !isSafeChatId(value.chatId)) return null
+      // A chat-less command is only meaningful for an existing item (used to
+      // focus a remote Bot window); an item-less command still needs a chat.
+      if (value.chatId === undefined && value.itemId === undefined) return null
+      const message: OpenBotChatMessage = { type: 'open_bot_chat', bot: value.bot }
       if (value.itemId !== undefined) message.itemId = value.itemId
+      if (value.chatId !== undefined) message.chatId = value.chatId
       return message
     }
     case 'dismiss_done': {
@@ -791,6 +818,20 @@ function clipRawText(value: unknown, max: number): string {
   return `${value.slice(0, Math.max(0, end))}…`
 }
 
+/** Clips a snapshot target id and drops values with control characters. */
+function cleanSnapshotTargetId(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const clipped = clipRawText(value, max)
+  if (!clipped.trim() || hasControlChars(clipped)) return undefined
+  return clipped
+}
+
+/** Same as `cleanSnapshotTargetId`, also rejecting flag-like chat ids. */
+function cleanSnapshotChatId(value: unknown, max: number): string | undefined {
+  const id = cleanSnapshotTargetId(value, max)
+  return id && !id.trim().startsWith('-') ? id : undefined
+}
+
 function finiteOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback
 }
@@ -821,11 +862,21 @@ function sanitizeSnapshotTarget(target: JumpTarget | undefined): JumpTarget | un
       : undefined
   }
   if (target.type === 'bot_chat') {
-    const bot = clipRawText(target.bot ?? '', 256)
-    const chatId = clipRawText(target.chatId ?? '', 512)
-    return bot.trim() && chatId.trim()
-      ? withEnvironment({ type: 'bot_chat', bot, chatId })
-      : undefined
+    const bot = cleanSnapshotTargetId(target.bot, 256)
+    if (!bot) return undefined
+    const chatId = cleanSnapshotChatId(target.chatId, 512) ?? ''
+    if (!environment && !chatId.trim()) return undefined
+    const botId = cleanSnapshotTargetId(target.botId, 256) ?? ''
+    const environmentId = cleanSnapshotTargetId(target.environmentId, 256) ?? ''
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512) ?? ''
+    return withEnvironment({
+      type: 'bot_chat',
+      bot,
+      ...(chatId.trim() ? { chatId } : {}),
+      ...(botId.trim() ? { botId } : {}),
+      ...(environmentId.trim() ? { environmentId } : {}),
+      ...(workspaceId.trim() ? { workspaceId } : {})
+    })
   }
   return undefined
 }

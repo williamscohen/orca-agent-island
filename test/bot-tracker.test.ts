@@ -1045,3 +1045,113 @@ describe('BotTracker P1/P2 regressions', () => {
     expect(tracker.getStatus()).toMatchObject({ ok: true, lastError: null, remoteBots: 0 })
   })
 })
+
+describe('BotTracker remote target ids and environment resolution (Issue #21)', () => {
+  it('adds botId and resolved environmentId to remote bot_chat and bot_item targets', async () => {
+    const cli = makeCli()
+    cli.bots = [remoteBot('RemoteAlpha', { name: 'remote-a', on: 'runtime:env-a' })]
+    cli.chats = {
+      RemoteAlpha: [
+        chat('chat-r', { title: '远程会话', lastAsked: '整理发布', lastSaid: null, lastActivityAt: T0 - 1000 })
+      ]
+    }
+    cli.items = {
+      RemoteAlpha: [
+        item('RemoteAlpha', 4, {
+          status: 'needs_you',
+          title: '远程确认',
+          chat: { id: 'chat-4', title: '远程任务' }
+        })
+      ]
+    }
+    const resolved: string[] = []
+    const { tracker } = makeTracker(cli, {
+      resolveEnvironmentId: (selector) => {
+        resolved.push(selector)
+        return selector === 'runtime:env-a' ? 'env-a' : undefined
+      }
+    })
+    await tracker.pollNow()
+
+    expect(resolved).toContain('runtime:env-a')
+    const itemRow = tracker.getEntries().find((row) => row.id === 'bot:item:runtime:env-a:RemoteAlpha:4')!
+    expect(itemRow.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-4',
+      environment: 'runtime:env-a',
+      botId: 'id-RemoteAlpha',
+      environmentId: 'env-a'
+    })
+    const chatRow = tracker.getEntries().find((row) => row.id === 'bot:chat:runtime:env-a:RemoteAlpha:chat-r')!
+    expect(chatRow.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-r',
+      environment: 'runtime:env-a',
+      botId: 'id-RemoteAlpha',
+      environmentId: 'env-a'
+    })
+  })
+
+  it('omits environmentId when the resolver is missing or returns undefined', async () => {
+    const cli = makeCli()
+    cli.bots = [remoteBot('RemoteAlpha', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats = {
+      RemoteAlpha: [
+        chat('chat-r', { lastAsked: '整理发布', lastSaid: null, lastActivityAt: T0 - 1000 })
+      ]
+    }
+    const { tracker } = makeTracker(cli, { resolveEnvironmentId: () => undefined })
+    await tracker.pollNow()
+    const chatRow = tracker.getEntries().find((row) => row.id === 'bot:chat:remote-a:RemoteAlpha:chat-r')!
+    expect(chatRow.target).toMatchObject({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-r',
+      environment: 'remote-a',
+      botId: 'id-RemoteAlpha'
+    })
+    expect(chatRow.target && 'environmentId' in chatRow.target).toBe(false)
+  })
+
+  it('keeps local Bot targets intact with botId and no environment fields', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot')]
+    cli.items = {
+      'local-bot': [
+        item('local-bot', 1, { status: 'needs_you', chat: { id: 'chat-1', title: '本地任务' } })
+      ]
+    }
+    const { tracker } = makeTracker(cli, { resolveEnvironmentId: () => 'should-not-apply' })
+    await tracker.pollNow()
+    const row = tracker.getEntries().find((entry) => entry.id === 'bot:item:local-bot:1')!
+    expect(row.target).toEqual({
+      type: 'bot_chat',
+      bot: 'local-bot',
+      chatId: 'chat-1',
+      botId: 'id-local-bot'
+    })
+  })
+
+  it('resolves remote Bot ids by selector for RemoteTracker callbacks', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('local-bot'),
+      remoteBot('RemoteAlpha', { name: 'server-a', on: 'runtime:env-a' }),
+      remoteBot('RemoteBeta', { name: 'server-b', on: '' })
+    ]
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getRemoteBotId('runtime:env-a', 'RemoteAlpha')).toBe('id-RemoteAlpha')
+    // Resolution is consistent whether the selector came from RemoteTracker's
+    // environment name or the bot's server.on form.
+    expect(tracker.getRemoteBotId('server-a', 'RemoteAlpha')).toBe('id-RemoteAlpha')
+    expect(tracker.getRemoteBotId('server-b', 'RemoteBeta')).toBe('id-RemoteBeta')
+    expect(tracker.getRemoteBotId('runtime:env-a', 'RemoteBeta')).toBeUndefined()
+    expect(tracker.getRemoteBotId('unknown-server', 'RemoteAlpha')).toBeUndefined()
+    expect(tracker.getRemoteBotId('local', 'local-bot')).toBeUndefined()
+    expect(tracker.getRemoteBotId('', 'RemoteAlpha')).toBeUndefined()
+    expect(tracker.getRemoteBotId('runtime:env-a', '')).toBeUndefined()
+  })
+})

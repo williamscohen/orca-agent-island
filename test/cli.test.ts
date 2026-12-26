@@ -911,3 +911,359 @@ describe('agent-level remote timestamps and mainAgent fields', () => {
     expect(trees[0].agents[1].outcome).toBeUndefined()
   })
 })
+
+describe('remote bot home and activity parsing (Issue #21)', () => {
+  it('parses workspaceKind, bot, botHome, botOwner and activity.title', async () => {
+    const { exec, calls } = fakeExec({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            worktreeId: 'wt-bot',
+            displayName: 'RemoteAlpha',
+            repo: 'bot-home',
+            status: 'working',
+            workspaceKind: 'bot-home',
+            bot: '  RemoteAlpha  ',
+            botHome: true,
+            botOwner: { botId: '  bot-1  ' },
+            environment: { id: 'env-a', name: 'remote-a' },
+            agents: [
+              {
+                paneKey: 'pane-1',
+                address: 'term_1',
+                state: 'working',
+                agentType: 'claude',
+                activity: { title: '  整理发布说明  ', kind: 'ignored' }
+              },
+              {
+                paneKey: 'pane-2',
+                address: 'term_2',
+                state: 'working',
+                agentType: 'claude',
+                activity: { title: '   ' }
+              }
+            ]
+          }
+        ]
+      }
+    })
+    const trees = await makeCli(exec).listWorktreePs('remote-a')
+    expect(calls[0].args).toEqual(['worktree', 'ps', '--environment', 'remote-a', '--json'])
+    expect(trees).toHaveLength(1)
+    expect(trees[0]).toMatchObject({
+      worktreeId: 'wt-bot',
+      workspaceKind: 'bot-home',
+      bot: 'RemoteAlpha',
+      botHome: true,
+      botOwner: { botId: 'bot-1' }
+    })
+    expect(trees[0].agents[0]).toMatchObject({ activityTitle: '整理发布说明' })
+    expect(trees[0].agents[0].activityTitle).toBe('整理发布说明')
+    expect(trees[0].agents[1].activityTitle).toBeUndefined()
+  })
+
+  it('degrades malformed bot home and activity payloads safely', async () => {
+    const { exec } = fakeExec({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            worktreeId: 'wt-plain',
+            displayName: 'feature/login',
+            environment: { id: 'env-a', name: 'remote-a' },
+            botHome: 'yes',
+            bot: 42,
+            botOwner: 'not-a-record',
+            workspaceKind: 99,
+            agents: [
+              { paneKey: 'pane-1', address: 'term_1', state: 'working', activity: 'nope' },
+              { paneKey: 'pane-2', address: 'term_2', state: 'working', activity: { title: 42 } }
+            ]
+          },
+          {
+            worktreeId: 'wt-owner-bad',
+            displayName: 'Other',
+            environment: { id: 'env-a', name: 'remote-a' },
+            botOwner: { botId: 123 },
+            agents: []
+          }
+        ]
+      }
+    })
+    const trees = await makeCli(exec).listWorktreePs('remote-a')
+    expect(trees[0]).toMatchObject({
+      worktreeId: 'wt-plain',
+      workspaceKind: '',
+      bot: null,
+      botHome: false,
+      botOwner: null
+    })
+    expect(trees[0].agents[0].activityTitle).toBeUndefined()
+    expect(trees[0].agents[1].activityTitle).toBeUndefined()
+    expect(trees[1]).toMatchObject({ worktreeId: 'wt-owner-bad', botHome: false, botOwner: null })
+  })
+
+  it('clips over-long bot and activity text within bounds', async () => {
+    const longBot = 'Remote' + 'x'.repeat(400)
+    const longActivity = 'Task ' + 'y'.repeat(400)
+    const { exec } = fakeExec({
+      ok: true,
+      result: {
+        worktrees: [
+          {
+            worktreeId: 'wt-long',
+            displayName: 'Long',
+            botHome: true,
+            bot: longBot,
+            environment: { id: 'env-a', name: 'remote-a' },
+            agents: [
+              { paneKey: 'p', address: 't', state: 'working', activity: { title: longActivity } }
+            ]
+          }
+        ]
+      }
+    })
+    const trees = await makeCli(exec).listWorktreePs('remote-a')
+    expect(trees[0].bot?.length).toBeLessThanOrEqual(301)
+    expect(trees[0].bot?.endsWith('…')).toBe(true)
+    expect(trees[0].agents[0].activityTitle?.length).toBeLessThanOrEqual(301)
+    expect(trees[0].agents[0].activityTitle?.endsWith('…')).toBe(true)
+  })
+})
+
+describe('OrcaCli desktop windows and Bot window opener (Issue #21)', () => {
+  it('lists windows with claims, active workspace, focused and live flags', async () => {
+    const { exec, calls } = fakeExec({
+      ok: true,
+      result: {
+        windows: [
+          {
+            windowKey: 'main',
+            kind: 'main',
+            title: '  Orca  ',
+            focused: true,
+            live: true,
+            claims: [{ kind: 'workspace', hostId: 'local', workspaceKey: 'wt-1' }, 'junk'],
+            view: {
+              activeWorkspace: { hostId: 'local', workspaceKey: 'wt-1' },
+              activeRepoId: null
+            }
+          },
+          {
+            windowKey: 'bot-win',
+            kind: 'bot',
+            title: 'RemoteAlpha (remote-a)',
+            focused: false,
+            live: false,
+            claims: [
+              { kind: 'bot', hostId: 'runtime:env-a', botId: 'bot-1', homeWorkspaceKey: 'wt-bot' }
+            ],
+            view: { activeWorkspace: { hostId: 'runtime:env-a', workspaceKey: '' } }
+          },
+          { windowKey: '', kind: 'bot', title: 'no key' },
+          { windowKey: 'bad key', kind: 'bot', title: 'invalid key' },
+          { windowKey: 'a/b', kind: 'bot', title: 'path-ish key' },
+          { kind: 'agent', title: 'missing key' },
+          'junk',
+          { windowKey: 'no-view', kind: 'agent', title: 'Agent' },
+          {
+            windowKey: 'mixed-claims',
+            kind: 'agent',
+            title: 'Mixed',
+            claims: [{ kind: 'bot', hostId: 'local', botId: 42, homeWorkspaceKey: '  ' }],
+            view: { activeWorkspace: { hostId: 'local' } }
+          }
+        ]
+      }
+    })
+    const windows = await makeCli(exec).listWindows()
+    expect(calls[0].args).toEqual(['window', 'list', '--json'])
+    expect(calls[0].options.shell).toBe(false)
+    expect(windows).toEqual([
+      {
+        windowKey: 'main',
+        kind: 'main',
+        title: 'Orca',
+        focused: true,
+        live: true,
+        claims: [{ kind: 'workspace', hostId: 'local' }],
+        view: { activeWorkspace: { hostId: 'local', workspaceKey: 'wt-1' } }
+      },
+      {
+        windowKey: 'bot-win',
+        kind: 'bot',
+        title: 'RemoteAlpha (remote-a)',
+        focused: false,
+        live: false,
+        claims: [
+          { kind: 'bot', hostId: 'runtime:env-a', botId: 'bot-1', homeWorkspaceKey: 'wt-bot' }
+        ],
+        view: { activeWorkspace: null }
+      },
+      {
+        windowKey: 'no-view',
+        kind: 'agent',
+        title: 'Agent',
+        focused: false,
+        live: true,
+        claims: [],
+        view: { activeWorkspace: null }
+      },
+      {
+        windowKey: 'mixed-claims',
+        kind: 'agent',
+        title: 'Mixed',
+        focused: false,
+        live: true,
+        claims: [{ kind: 'bot', hostId: 'local' }],
+        view: { activeWorkspace: null }
+      }
+    ])
+  })
+
+  it('reports malformed window payloads as cli_bad_output', async () => {
+    await expect(makeCli(fakeExec({ ok: true, result: {} }).exec).listWindows()).rejects.toMatchObject({
+      code: 'cli_bad_output'
+    })
+    await expect(
+      makeCli(fakeExec({ ok: true, result: { windows: 'nope' } }).exec).listWindows()
+    ).rejects.toMatchObject({ code: 'cli_bad_output' })
+    expect(await makeCli(fakeExec({ ok: true, result: { windows: [] } }).exec).listWindows()).toEqual([])
+  })
+
+  it('focuses windows by allowlisted key and rejects invalid keys without spawning', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { focused: true } })
+    const cli = makeCli(exec)
+    await cli.focusWindow('main')
+    await cli.focusWindow('window-1')
+    await cli.focusWindow('a.b_c:d-e')
+    await cli.focusMainWindow()
+    expect(calls.map((call) => call.args)).toEqual([
+      ['window', 'focus', 'main', '--json'],
+      ['window', 'focus', 'window-1', '--json'],
+      ['window', 'focus', 'a.b_c:d-e', '--json'],
+      ['window', 'focus', 'main', '--json']
+    ])
+    expect(calls.every((call) => call.options.shell === false)).toBe(true)
+
+    const invalidCalls = calls.length
+    const invalidKeys: unknown[] = [
+      '',
+      '   ',
+      'main window',
+      'a/b',
+      'a\\b',
+      'a;b',
+      '-main',
+      'win\u0000x',
+      'win\nx',
+      'x'.repeat(129),
+      42
+    ]
+    for (const key of invalidKeys) {
+      await expect(cli.focusWindow(key as string)).rejects.toMatchObject({ code: 'invalid_window' })
+    }
+    expect(calls).toHaveLength(invalidCalls)
+  })
+
+  it('opens a new Bot window without --environment and forwards an optional host', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { opened: true } })
+    const cli = makeCli(exec)
+    await cli.openBotWindow('RemoteAlpha')
+    await cli.openBotWindow('  RemoteAlpha  ', 'remote-a')
+    await cli.openBotWindow('RemoteAlpha', 'runtime:env-1')
+    await cli.openBotWindow('RemoteAlpha', '')
+    await cli.openBotWindow('RemoteAlpha', undefined)
+    expect(calls.map((call) => call.args)).toEqual([
+      ['open', '--new-window', '--bot', 'RemoteAlpha', '--json'],
+      ['open', '--new-window', '--bot', 'RemoteAlpha', '--host', 'remote-a', '--json'],
+      ['open', '--new-window', '--bot', 'RemoteAlpha', '--host', 'runtime:env-1', '--json'],
+      ['open', '--new-window', '--bot', 'RemoteAlpha', '--json'],
+      ['open', '--new-window', '--bot', 'RemoteAlpha', '--json']
+    ])
+    for (const call of calls) {
+      expect(call.args).not.toContain('--environment')
+      expect(call.options.shell).toBe(false)
+    }
+  })
+
+  it('rejects invalid Bot names and hosts before spawning', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { opened: true } })
+    const cli = makeCli(exec)
+    const invalidBots = ['', '   ', '-flag', 'bot\nname', 'bot\u0000name', 'b'.repeat(257)]
+    for (const bot of invalidBots) {
+      await expect(cli.openBotWindow(bot)).rejects.toMatchObject({ code: 'invalid_bot' })
+    }
+    const invalidHosts = ['-flag', 'bad host', 'bad/path', 'a\\b', 'a;b', 'a\u0000b', 'h'.repeat(129)]
+    for (const host of invalidHosts) {
+      await expect(cli.openBotWindow('RemoteAlpha', host)).rejects.toMatchObject({
+        code: 'invalid_environment'
+      })
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  it('quotes Bot window open arguments safely for a Windows .cmd shim', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { opened: true } })
+    const cli = new OrcaCli({
+      command: { command: 'C:\\npm\\orca.cmd', kind: 'cmd' },
+      platform: 'win32',
+      env: WIN_ENV,
+      exec
+    })
+    await cli.openBotWindow('my bot & calc', 'runtime:env-1')
+    const call = calls[0]
+    expect(call.file).toBe(WIN_ENV.ComSpec)
+    expect(call.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+    expect(call.options.shell).toBe(false)
+    expect(call.options.windowsVerbatimArguments).toBe(true)
+    const line = call.args[3]
+    expect(line.startsWith('"') && line.endsWith('"')).toBe(true)
+    expect(line).toContain('open --new-window --bot "my bot & calc" --host runtime:env-1 --json')
+    expect(line).not.toContain('--environment')
+
+    await cli.openBotWindow('bot;calc')
+    expect(calls[1].args[3]).toContain('--bot "bot;calc"')
+
+    const percentCalls = fakeExec({ ok: true, result: { opened: true } })
+    const percentCli = new OrcaCli({
+      command: { command: 'C:\\npm\\orca.cmd', kind: 'cmd' },
+      platform: 'win32',
+      env: WIN_ENV,
+      exec: percentCalls.exec
+    })
+    await percentCli.openBotWindow('50% done bot', 'remote-a')
+    expect(percentCalls.calls[0].args[3]).toContain('--bot "50 done bot"')
+  })
+})
+
+describe('openBotChat flag-like chat id rejection (Issue #21 round 2)', () => {
+  it('rejects chat ids starting with - before spawning', async () => {
+    const { exec, calls } = fakeExec({ ok: true, result: { opened: true } })
+    const cli = makeCli(exec)
+    for (const chatId of ['-flag', ' -flag', '  --all']) {
+      await expect(cli.openBotChat(chatId, 'RemoteAlpha')).rejects.toMatchObject({
+        code: 'invalid_chat'
+      })
+    }
+    await expect(cli.openBotChat('-flag', 'RemoteAlpha', 'remote-a')).rejects.toMatchObject({
+      code: 'invalid_chat'
+    })
+    expect(calls).toHaveLength(0)
+    // Non-flag chat ids keep their normal command shape.
+    await cli.openBotChat('chat-1', 'RemoteAlpha', 'remote-a')
+    expect(calls[0].args).toEqual([
+      'bot',
+      'chats',
+      'open',
+      'chat-1',
+      '--bot',
+      'RemoteAlpha',
+      '--environment',
+      'remote-a',
+      '--focus',
+      '--json'
+    ])
+  })
+})

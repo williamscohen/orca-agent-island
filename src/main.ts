@@ -209,9 +209,42 @@ function canonicalBotChatId(chatId: string | undefined): string | null {
   return trimmed ? trimmed.toLowerCase() : null
 }
 
-function itemBotChatId(item: IslandItemView): string | null {
+/** Stable environment identity for remote rows: prefer the environment id
+ *  (so BotTracker `runtime:env-a` and RemoteTracker `remote-a` cross-spellings
+ *  dedupe together) and only fall back to the raw selector string. */
+function itemBotChatEnvironmentKey(item: IslandItemView): string {
+  if (item.target?.type !== 'bot_chat') return ''
+  const selector = typeof item.target.environment === 'string' ? item.target.environment.trim() : ''
+  if (!selector) return ''
+  const environmentId =
+    typeof item.target.environmentId === 'string' ? item.target.environmentId.trim() : ''
+  return environmentId ? `env:${environmentId.toLowerCase()}` : selector
+}
+
+/** Matching key for Bot conversation dedupe:
+ *   * local rows keep the original chat-id-only identity;
+ *   * remote rows are keyed by `(environment, botName, chatId)` so separate
+ *     servers (and same-named Bots) never collide. */
+function itemBotChatKey(item: IslandItemView): string | null {
   if (item.target?.type !== 'bot_chat') return null
-  return canonicalBotChatId(item.target.chatId)
+  const chatId = canonicalBotChatId(item.target.chatId)
+  if (!chatId) return null
+  const environment = itemBotChatEnvironmentKey(item)
+  if (!environment) return `local\u0000${chatId}`
+  const botName = (item.botName ?? item.target.bot ?? '').trim().toLowerCase()
+  return `remote\u0000${environment}\u0000${botName}\u0000${chatId}`
+}
+
+/** History folding key: local rows keep the original Bot-name key; remote rows
+ *  include the stable environment identity to keep same-named remote Bots
+ *  separate. */
+function botHistoryKey(item: IslandItemView): string | null {
+  const botName = (item.botName ?? '').trim()
+  if (!botName) return null
+  const environment = itemBotChatEnvironmentKey(item)
+  return environment
+    ? `remote\u0000${environment}\u0000${botName.toLowerCase()}`
+    : `local\u0000${botName}`
 }
 
 function isPlaceholderBotChatTitle(title: string | undefined, botName: string | undefined): boolean {
@@ -277,44 +310,71 @@ function withBrandAvatarFallback(item: IslandItemView): IslandItemView {
  *      chat) are never folded. */
 export function dedupeBotItems(
   agentItems: readonly IslandItemView[],
-  botItems: readonly IslandItemView[]
+  botItems: readonly IslandItemView[],
+  remoteItems: readonly IslandItemView[] = []
 ): IslandItemView[] {
   const botItemsByChat = new Map<string, IslandItemView>()
   const botChatsByChat = new Map<string, IslandItemView[]>()
   for (const botItem of botItems) {
-    const chatId = itemBotChatId(botItem)
-    if (!chatId) continue
+    const chatKey = itemBotChatKey(botItem)
+    if (!chatKey) continue
     if (botItem.source === 'bot_item') {
-      if (!botItemsByChat.has(chatId)) botItemsByChat.set(chatId, botItem)
+      if (!botItemsByChat.has(chatKey)) botItemsByChat.set(chatKey, botItem)
     } else if (botItem.source === 'bot_chat') {
-      const list = botChatsByChat.get(chatId)
+      const list = botChatsByChat.get(chatKey)
       if (list) list.push(botItem)
-      else botChatsByChat.set(chatId, [botItem])
+      else botChatsByChat.set(chatKey, [botItem])
     }
   }
 
-  const eligibleAgentsByChat = new Map<string, number[]>()
+  type CandidateBucket = 'agent' | 'remote'
+  interface ChatCandidate {
+    bucket: CandidateBucket
+    index: number
+    item: IslandItemView
+  }
+  const candidatesByChat = new Map<string, ChatCandidate[]>()
+  const addCandidate = (bucket: CandidateBucket, index: number, item: IslandItemView): void => {
+    const chatKey = itemBotChatKey(item)
+    if (!chatKey) return
+    const candidate: ChatCandidate = { bucket, index, item }
+    const list = candidatesByChat.get(chatKey)
+    if (list) list.push(candidate)
+    else candidatesByChat.set(chatKey, [candidate])
+  }
   agentItems.forEach((item, index) => {
     if (item.source !== 'terminal' || item.target?.type !== 'bot_chat') return
-    const chatId = itemBotChatId(item)
-    if (!chatId) return
-    const list = eligibleAgentsByChat.get(chatId)
-    if (list) list.push(index)
-    else eligibleAgentsByChat.set(chatId, [index])
+    addCandidate('agent', index, item)
+  })
+  // RemoteTracker Bot home rows participate in the same conversation dedupe;
+  // non-Bot remote rows (terminal/workspace targets) pass through untouched.
+  remoteItems.forEach((item, index) => {
+    if (item.target?.type !== 'bot_chat') return
+    addCandidate('remote', index, item)
   })
 
   const suppressedAgents = new Set<number>()
+  const suppressedRemote = new Set<number>()
   const suppressedBotChatIds = new Set<string>()
   const mergedAgents = new Map<number, IslandItemView>()
+  const mergedRemote = new Map<number, IslandItemView>()
+  const suppressCandidate = (candidate: ChatCandidate): void => {
+    if (candidate.bucket === 'agent') suppressedAgents.add(candidate.index)
+    else suppressedRemote.add(candidate.index)
+  }
+  const setMergedCandidate = (candidate: ChatCandidate, value: IslandItemView): void => {
+    if (candidate.bucket === 'agent') mergedAgents.set(candidate.index, value)
+    else mergedRemote.set(candidate.index, value)
+  }
 
-  for (const [chatId, indexes] of eligibleAgentsByChat) {
-    const botItem = botItemsByChat.get(chatId)
-    const botChats = botChatsByChat.get(chatId)
+  for (const [chatKey, candidates] of candidatesByChat) {
+    const botItem = botItemsByChat.get(chatKey)
+    const botChats = botChatsByChat.get(chatKey)
     if (botItem) {
       // The Bot item carries the real task title, item number and state.
-      // Never hide a failed agent row.
-      for (const index of indexes) {
-        if (agentItems[index].state !== 'failed') suppressedAgents.add(index)
+      // Never hide a failed agent/remote row.
+      for (const candidate of candidates) {
+        if (candidate.item.state !== 'failed') suppressCandidate(candidate)
       }
       for (const botChat of botChats ?? []) suppressedBotChatIds.add(botChat.id)
       continue
@@ -322,20 +382,18 @@ export function dedupeBotItems(
     if (!botChats || botChats.length === 0) continue
     // Prefer the live/unread Agent row as the surviving realtime identity;
     // tie-break by newest update and then id so the choice is deterministic.
-    let primaryIndex = indexes[0]
-    let primary = agentItems[primaryIndex]
-    let primaryLive = primary.state !== 'done' || primary.unread
-    for (const index of indexes.slice(1)) {
-      const candidate = agentItems[index]
-      const live = candidate.state !== 'done' || candidate.unread
+    let primaryCandidate = candidates[0]
+    let primaryLive = primaryCandidate.item.state !== 'done' || primaryCandidate.item.unread
+    for (const candidate of candidates.slice(1)) {
+      const live = candidate.item.state !== 'done' || candidate.item.unread
       const better =
         (live && !primaryLive) ||
         (live === primaryLive &&
-          (candidate.updatedAt > primary.updatedAt ||
-            (candidate.updatedAt === primary.updatedAt && candidate.id < primary.id)))
+          (candidate.item.updatedAt > primaryCandidate.item.updatedAt ||
+            (candidate.item.updatedAt === primaryCandidate.item.updatedAt &&
+              candidate.item.id < primaryCandidate.item.id)))
       if (better) {
-        primaryIndex = index
-        primary = candidate
+        primaryCandidate = candidate
         primaryLive = live
       }
     }
@@ -343,9 +401,11 @@ export function dedupeBotItems(
       if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
     })[0]
-    mergedAgents.set(primaryIndex, mergedAgentBotChat(primary, botChat))
-    for (const index of indexes) {
-      if (index !== primaryIndex && agentItems[index].state !== 'failed') suppressedAgents.add(index)
+    setMergedCandidate(primaryCandidate, mergedAgentBotChat(primaryCandidate.item, botChat))
+    for (const candidate of candidates) {
+      if (candidate !== primaryCandidate && candidate.item.state !== 'failed') {
+        suppressCandidate(candidate)
+      }
     }
     for (const chat of botChats) suppressedBotChatIds.add(chat.id)
   }
@@ -359,11 +419,20 @@ export function dedupeBotItems(
     if (botItem.source === 'bot_chat' && suppressedBotChatIds.has(botItem.id)) continue
     merged.push(botItem)
   }
+  remoteItems.forEach((item, index) => {
+    if (suppressedRemote.has(index)) return
+    merged.push(mergedRemote.get(index) ?? item)
+  })
 
-  // Collapse stale read-done structured-pane history per matched Bot name.
-  const activeBotNames = new Set<string>()
+  // Collapse stale read-done structured-pane / remote Bot home history per
+  // matched Bot (local rows keyed by Bot name; remote rows also include the
+  // environment selector).
+  const activeBotKeys = new Set<string>()
   for (const item of merged) {
-    if (item.botName && (item.state !== 'done' || item.unread)) activeBotNames.add(item.botName)
+    if (item.botName && (item.state !== 'done' || item.unread)) {
+      const key = botHistoryKey(item)
+      if (key) activeBotKeys.add(key)
+    }
   }
   const bestHistoryByBot = new Map<string, IslandItemView>()
   for (const item of merged) {
@@ -376,14 +445,15 @@ export function dedupeBotItems(
     ) {
       continue
     }
-    if (activeBotNames.has(item.botName)) continue
-    const best = bestHistoryByBot.get(item.botName)
+    const key = botHistoryKey(item)
+    if (!key || activeBotKeys.has(key)) continue
+    const best = bestHistoryByBot.get(key)
     if (
       !best ||
       item.updatedAt > best.updatedAt ||
       (item.updatedAt === best.updatedAt && item.id < best.id)
     ) {
-      bestHistoryByBot.set(item.botName, item)
+      bestHistoryByBot.set(key, item)
     }
   }
   return merged.filter((item) => {
@@ -394,8 +464,10 @@ export function dedupeBotItems(
       item.state === 'done' &&
       !item.unread
     ) {
-      if (activeBotNames.has(item.botName)) return false
-      return bestHistoryByBot.get(item.botName)?.id === item.id
+      const key = botHistoryKey(item)
+      if (!key) return true
+      if (activeBotKeys.has(key)) return false
+      return bestHistoryByBot.get(key)?.id === item.id
     }
     return true
   })
@@ -469,9 +541,16 @@ function samePosition(a: IslandPosition | null, b: IslandPosition | null): boole
 }
 
 export function toSnapshotItem(item: IslandItemView): IslandItemView {
+  const kind: IslandItemView['kind'] =
+    item.kind === 'bot' ||
+    item.source === 'bot_item' ||
+    item.source === 'bot_chat' ||
+    (item.target?.type === 'bot_chat' && Boolean(item.botName))
+      ? 'bot'
+      : item.kind
   const out: IslandItemView = {
     id: clipText(item.id, 512) || 'item',
-    kind: item.kind,
+    kind,
     source: item.source,
     state: item.state,
     unread: item.unread,
@@ -525,13 +604,35 @@ function sanitizeJumpTarget(target: JumpTarget | undefined): JumpTarget | undefi
       : undefined
   }
   if (target.type === 'bot_chat') {
-    const bot = clipText(target.bot ?? '', 256)
-    const chatId = clipText(target.chatId ?? '', 512)
-    return bot && chatId
-      ? { type: 'bot_chat', bot, chatId, ...(environment ? { environment } : {}) }
-      : undefined
+    const bot = sanitizeTargetId(target.bot, 256)
+    if (!bot) return undefined
+    const rawChatId = sanitizeTargetId(target.chatId, 512)
+    // Chat ids that look like flags are rejected (positional CLI safety).
+    const chatId = rawChatId && !rawChatId.startsWith('-') ? rawChatId : undefined
+    // Remote targets may omit chatId (opening the Bot's desktop window);
+    // local targets still require a specific chat id.
+    if (!environment && !chatId) return undefined
+    const botId = sanitizeTargetId(target.botId, 256)
+    const environmentId = sanitizeTargetId(target.environmentId, 256)
+    const workspaceId = sanitizeTargetId(target.workspaceId, 512)
+    return {
+      type: 'bot_chat',
+      bot,
+      ...(chatId ? { chatId } : {}),
+      ...(environment ? { environment } : {}),
+      ...(botId ? { botId } : {}),
+      ...(environmentId ? { environmentId } : {}),
+      ...(workspaceId ? { workspaceId } : {})
+    }
   }
   return undefined
+}
+
+function sanitizeTargetId(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const cleaned = clipText(value, max)
+  if (!cleaned) return undefined
+  return /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(cleaned) ? undefined : cleaned
 }
 
 export class AgentIslandRuntime {
@@ -637,6 +738,7 @@ export class AgentIslandRuntime {
       listItems: (bot, options) => this.getCli().listItems(bot, options),
       listChats: (bot, options) => this.getCli().listChats(bot, options)
     }
+    let remoteTrackerForBot: RemoteTracker | undefined
     this.botTracker = new BotTracker({
       cli: cliBridge,
       avatars: this.botAvatars,
@@ -644,6 +746,25 @@ export class AgentIslandRuntime {
       log,
       onChange: (reason) => this.onTrackerChange('bot', reason),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
+      resolveEnvironmentId: (selector) => {
+        const tracker = remoteTrackerForBot
+        if (!tracker || !selector) return undefined
+        try {
+          for (const server of tracker.getServers()) {
+            if (!server.id) continue
+            if (
+              server.selector === selector ||
+              server.name === selector ||
+              `runtime:${server.id}` === selector
+            ) {
+              return server.id
+            }
+          }
+        } catch {
+          // Discovery must never break Bot polling.
+        }
+        return undefined
+      },
       enabled: true,
       ...(overrides.botPollIntervalMs !== undefined
         ? { baseIntervalMs: overrides.botPollIntervalMs }
@@ -689,6 +810,7 @@ export class AgentIslandRuntime {
         }
       },
       getRemoteBotCount: () => this.botTracker.getStatus().remoteBots ?? 0,
+      resolveBotId: (selector, botName) => this.botTracker.getRemoteBotId(selector, botName),
       ...(overrides.remotePollIntervalMs !== undefined
         ? { baseIntervalMs: overrides.remotePollIntervalMs }
         : {}),
@@ -698,6 +820,7 @@ export class AgentIslandRuntime {
       adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
       ...(overrides.remoteTrackerOptions ?? {})
     })
+    remoteTrackerForBot = this.remoteTracker
   }
 
   // -------------------------------------------------------------------------
@@ -1005,13 +1128,17 @@ export class AgentIslandRuntime {
       case 'open_bot_chat': {
         if (message.itemId) this.markItemRead(message.itemId)
         const entry = message.itemId ? this.findAnyEntry(message.itemId) : undefined
-        const environment =
-          entry?.target && entry.target.type === 'bot_chat' ? entry.target.environment : undefined
+        const entryTarget =
+          entry?.target && entry.target.type === 'bot_chat' ? entry.target : undefined
+        const environment = entryTarget?.environment
         void this.runJump({
           type: 'bot_chat',
           bot: message.bot,
-          chatId: message.chatId,
-          ...(environment ? { environment } : {})
+          ...(message.chatId ? { chatId: message.chatId } : {}),
+          ...(environment ? { environment } : {}),
+          ...(entryTarget?.botId ? { botId: entryTarget.botId } : {}),
+          ...(entryTarget?.environmentId ? { environmentId: entryTarget.environmentId } : {}),
+          ...(entryTarget?.workspaceId ? { workspaceId: entryTarget.workspaceId } : {})
         }).catch((error) => this.log(`open_bot_chat 失败：${describeError(error)}`))
         break
       }
@@ -1306,7 +1433,7 @@ export class AgentIslandRuntime {
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
     const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback)
     const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback)
-    const items = sortItems([...dedupeBotItems(agentItems, botItems), ...remoteItems], this.settings.sortMode)
+    const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode)
     const counts = countItems(items)
     const referencedAvatarKeys = new Set(
       items
@@ -1698,11 +1825,21 @@ export class AgentIslandRuntime {
   }
 
   private jumpDeps(): JumpDeps {
+    const cli = this.getCli()
     return {
-      focusWindow: () => this.getCli().focusMainWindow(),
+      focusWindow: () => cli.focusMainWindow(),
       hasHost: (method) => this.host.has(method),
       callHost: (method, params) => this.host.call(method, params),
-      openBotChat: (chatId, bot, environment) => this.getCli().openBotChat(chatId, bot, environment),
+      openBotChat: (chatId, bot, environment) => cli.openBotChat(chatId, bot, environment),
+      ...(typeof cli.listWindows === 'function'
+        ? { listWindows: () => cli.listWindows() }
+        : {}),
+      ...(typeof cli.focusWindow === 'function'
+        ? { focusWindowByKey: (windowKey: string) => cli.focusWindow(windowKey) }
+        : {}),
+      ...(typeof cli.openBotWindow === 'function'
+        ? { openBotWindow: (bot: string, host?: string) => cli.openBotWindow(bot, host) }
+        : {}),
       log: (message) => this.log(message)
     }
   }

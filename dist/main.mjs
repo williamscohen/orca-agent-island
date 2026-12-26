@@ -454,6 +454,16 @@ function isText(value, min = 0, max = 2048) {
 function isOptionalText(value, max = 2048) {
   return value === void 0 || isText(value, 0, max);
 }
+var CONTROL_CHARS_PATTERN = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+function hasControlChars(value) {
+  return CONTROL_CHARS_PATTERN.test(value);
+}
+function isBoundedSafeText(value, max) {
+  return isText(value, 1, max) && value.trim() !== "" && !hasControlChars(value);
+}
+function isSafeChatId(value, max = 512) {
+  return isBoundedSafeText(value, max) && !value.trim().startsWith("-");
+}
 function isEnvironmentSelector(value) {
   return typeof value === "string" && value.length >= 1 && value.length <= 128 && !value.startsWith("-") && !/[^A-Za-z0-9._:@+-]/.test(value);
 }
@@ -488,7 +498,16 @@ function isJumpTarget(value) {
     return isText(value.workspaceId, 1, 512);
   }
   if (value.type === "bot_chat") {
-    return isText(value.bot, 1, 256) && isText(value.chatId, 1, 512);
+    if (!isBoundedSafeText(value.bot, 256)) return false;
+    const remote = value.environment !== void 0;
+    if (value.chatId !== void 0 && !isSafeChatId(value.chatId)) return false;
+    if (!remote && value.chatId === void 0) return false;
+    if (value.botId !== void 0 && !isBoundedSafeText(value.botId, 256)) return false;
+    if (value.environmentId !== void 0 && !isBoundedSafeText(value.environmentId, 256)) {
+      return false;
+    }
+    if (value.workspaceId !== void 0 && !isBoundedSafeText(value.workspaceId, 512)) return false;
+    return true;
   }
   return false;
 }
@@ -605,14 +624,13 @@ function parseHelperToWorker(value) {
       return message;
     }
     case "open_bot_chat": {
-      if (!isText(value.bot, 1, 256) || !isText(value.chatId, 1, 512)) return null;
-      if (!isOptionalText(value.itemId, 512) || value.itemId === "") return null;
-      const message = {
-        type: "open_bot_chat",
-        bot: value.bot,
-        chatId: value.chatId
-      };
+      if (!isBoundedSafeText(value.bot, 256)) return null;
+      if (value.itemId !== void 0 && !isBoundedSafeText(value.itemId, 512)) return null;
+      if (value.chatId !== void 0 && !isSafeChatId(value.chatId)) return null;
+      if (value.chatId === void 0 && value.itemId === void 0) return null;
+      const message = { type: "open_bot_chat", bot: value.bot };
       if (value.itemId !== void 0) message.itemId = value.itemId;
+      if (value.chatId !== void 0) message.chatId = value.chatId;
       return message;
     }
     case "dismiss_done": {
@@ -849,6 +867,16 @@ function clipRawText(value, max) {
   if (code >= 55296 && code <= 56319) end -= 1;
   return `${value.slice(0, Math.max(0, end))}…`;
 }
+function cleanSnapshotTargetId(value, max) {
+  if (typeof value !== "string") return void 0;
+  const clipped = clipRawText(value, max);
+  if (!clipped.trim() || hasControlChars(clipped)) return void 0;
+  return clipped;
+}
+function cleanSnapshotChatId(value, max) {
+  const id = cleanSnapshotTargetId(value, max);
+  return id && !id.trim().startsWith("-") ? id : void 0;
+}
 function finiteOr(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -870,9 +898,21 @@ function sanitizeSnapshotTarget(target) {
     return workspaceId.trim() ? withEnvironment({ type: "workspace", workspaceId }) : void 0;
   }
   if (target.type === "bot_chat") {
-    const bot = clipRawText(target.bot ?? "", 256);
-    const chatId = clipRawText(target.chatId ?? "", 512);
-    return bot.trim() && chatId.trim() ? withEnvironment({ type: "bot_chat", bot, chatId }) : void 0;
+    const bot = cleanSnapshotTargetId(target.bot, 256);
+    if (!bot) return void 0;
+    const chatId = cleanSnapshotChatId(target.chatId, 512) ?? "";
+    if (!environment && !chatId.trim()) return void 0;
+    const botId = cleanSnapshotTargetId(target.botId, 256) ?? "";
+    const environmentId = cleanSnapshotTargetId(target.environmentId, 256) ?? "";
+    const workspaceId = cleanSnapshotTargetId(target.workspaceId, 512) ?? "";
+    return withEnvironment({
+      type: "bot_chat",
+      bot,
+      ...chatId.trim() ? { chatId } : {},
+      ...botId.trim() ? { botId } : {},
+      ...environmentId.trim() ? { environmentId } : {},
+      ...workspaceId.trim() ? { workspaceId } : {}
+    });
   }
   return void 0;
 }
@@ -2067,6 +2107,22 @@ function describeError(error) {
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { win32 as winPath } from "node:path";
+var MAX_BOT_NAME_LENGTH = 256;
+var MAX_WINDOW_KEY_LENGTH = 128;
+var CONTROL_CHARS_PATTERN2 = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+function isValidWindowKey(value) {
+  if (typeof value !== "string") return false;
+  if (value.length === 0 || value.length > MAX_WINDOW_KEY_LENGTH) return false;
+  if (value.startsWith("-")) return false;
+  return /^[A-Za-z0-9._:-]+$/.test(value);
+}
+function isValidBotName(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > MAX_BOT_NAME_LENGTH) return false;
+  if (trimmed.startsWith("-")) return false;
+  return !CONTROL_CHARS_PATTERN2.test(value);
+}
 var MAX_ENVIRONMENT_SELECTOR_LENGTH = 128;
 function isValidEnvironmentSelector(value) {
   if (typeof value !== "string") return false;
@@ -2311,6 +2367,7 @@ function toRemoteAgent(raw) {
   const stateStartedAt = asNullableNumber(raw.stateStartedAt);
   const mainAgentState = mainAgent ? optionalText(mainAgent.state, 64) : null;
   const mainAgentStateStartedAt = mainAgent ? asNullableNumber(mainAgent.stateStartedAt) : null;
+  const activityTitle = isRecord3(raw.activity) ? optionalText(raw.activity.title, 300) : null;
   return {
     paneKey,
     address,
@@ -2324,8 +2381,14 @@ function toRemoteAgent(raw) {
     ...stateStartedAt !== null ? { stateStartedAt } : {},
     ...mainAgentState ? { mainAgentState } : {},
     ...mainAgentStateStartedAt !== null ? { mainAgentStateStartedAt } : {},
-    ...outcome ? { outcome } : {}
+    ...outcome ? { outcome } : {},
+    ...activityTitle ? { activityTitle } : {}
   };
+}
+function toRemoteBotOwner(raw) {
+  if (!isRecord3(raw)) return null;
+  const botId = optionalText(raw.botId, 200);
+  return botId ? { botId } : null;
 }
 function toRemoteWorktree(raw) {
   if (!isRecord3(raw)) return null;
@@ -2355,7 +2418,48 @@ function toRemoteWorktree(raw) {
     agents: Array.isArray(raw.agents) ? raw.agents.flatMap((entry) => {
       const agent = toRemoteAgent(entry);
       return agent ? [agent] : [];
-    }) : []
+    }) : [],
+    workspaceKind: typeof raw.workspaceKind === "string" ? textField(raw.workspaceKind, 64) : "",
+    bot: optionalText(raw.bot, 300),
+    botHome: raw.botHome === true,
+    botOwner: toRemoteBotOwner(raw.botOwner)
+  };
+}
+function toWindowClaim(raw) {
+  if (!isRecord3(raw)) return null;
+  const botId = optionalText(raw.botId, 200);
+  const homeWorkspaceKey = optionalText(raw.homeWorkspaceKey, 500);
+  return {
+    kind: textField(raw.kind, 64),
+    hostId: textField(raw.hostId, 200),
+    ...botId ? { botId } : {},
+    ...homeWorkspaceKey ? { homeWorkspaceKey } : {}
+  };
+}
+function toWindowActiveWorkspace(raw) {
+  if (!isRecord3(raw)) return null;
+  const hostId = textField(raw.hostId, 200);
+  const workspaceKey = textField(raw.workspaceKey, 500);
+  if (!hostId || !workspaceKey) return null;
+  return { hostId, workspaceKey };
+}
+function toWindow(raw) {
+  if (!isRecord3(raw)) return null;
+  const windowKey = typeof raw.windowKey === "string" ? raw.windowKey : "";
+  if (!isValidWindowKey(windowKey)) return null;
+  const view = isRecord3(raw.view) ? raw.view : null;
+  const claims = Array.isArray(raw.claims) ? raw.claims.flatMap((entry) => {
+    const claim = toWindowClaim(entry);
+    return claim ? [claim] : [];
+  }) : [];
+  return {
+    windowKey,
+    kind: textField(raw.kind, 64),
+    title: textField(raw.title, 300),
+    focused: raw.focused === true,
+    live: raw.live !== false,
+    claims,
+    view: { activeWorkspace: view ? toWindowActiveWorkspace(view.activeWorkspace) : null }
   };
 }
 function classifyExecError(error) {
@@ -2526,14 +2630,62 @@ var OrcaCli = class {
   }
   /** Restores or raises Orca's main window. */
   async focusMainWindow() {
-    await this.call(["window", "focus", "main", "--json"]);
+    return this.focusWindow("main");
+  }
+  /** Lists live desktop windows, their claims and active workspaces. */
+  async listWindows() {
+    const result = await this.call(["window", "list", "--json"]);
+    if (!isRecord3(result) || !Array.isArray(result.windows)) {
+      throw new OrcaCliError("cli_bad_output", "orca window list 返回的窗口列表格式异常。");
+    }
+    return result.windows.flatMap((raw) => {
+      const window = toWindow(raw);
+      return window ? [window] : [];
+    });
+  }
+  /** Focuses one desktop window after strict allowlist validation. */
+  async focusWindow(windowKey) {
+    if (!isValidWindowKey(windowKey)) {
+      throw new OrcaCliError(
+        "invalid_window",
+        "窗口 key 无效：只能包含字母、数字和 . _ : -，且不能以 - 开头。"
+      );
+    }
+    await this.call(["window", "focus", windowKey, "--json"]);
+  }
+  /** Opens a local desktop window for a Bot (`orca open --new-window --bot`). */
+  async openBotWindow(bot, host) {
+    if (!isValidBotName(bot)) {
+      throw new OrcaCliError(
+        "invalid_bot",
+        "Bot 名称无效：不能为空、不能以 - 开头、不能包含控制字符，且长度不能超过 256。"
+      );
+    }
+    let hostArg;
+    if (host !== void 0 && host !== "") {
+      if (!isValidEnvironmentSelector(host)) {
+        throw new OrcaCliError(
+          "invalid_environment",
+          "远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。"
+        );
+      }
+      hostArg = host;
+    }
+    const args = ["open", "--new-window", "--bot", bot.trim()];
+    if (hostArg) args.push("--host", hostArg);
+    args.push("--json");
+    await this.call(args);
   }
   /** Opens a bot chat tab and focuses it (local or paired remote server). */
   async openBotChat(chatId, bot, environment) {
-    if (!chatId.trim()) throw new OrcaCliError("invalid_chat", "会话 id 为空。");
+    const normalizedChatId = chatId.trim();
+    if (!normalizedChatId) throw new OrcaCliError("invalid_chat", "会话 id 为空。");
+    if (normalizedChatId.startsWith("-")) {
+      throw new OrcaCliError("invalid_chat", "会话 id 无效：不能以 - 开头。");
+    }
     if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
     const selector = assertEnvironmentSelector(environment);
-    const args = ["bot", "chats", "open", chatId.trim(), "--bot", bot.trim()];
+    const args = ["bot", "chats", "open", normalizedChatId, "--bot", bot.trim()];
     if (selector) args.push("--environment", selector);
     args.push("--focus", "--json");
     await this.call(args);
@@ -2772,9 +2924,62 @@ function agentTitle(agent, worktree) {
   const title = agent.taskTitle || agent.conversationName || agent.displayName || worktreeLabel(worktree);
   return clipText(title || "远程 Agent", 200);
 }
-function projectRemoteWorktree(worktree, serverName, selector, now, recentWindowMs = DEFAULT_REMOTE_RECENT_WINDOW_MS) {
+function remoteBotName(worktree) {
+  const name = (worktree.bot ?? "").trim() || (worktree.displayName ?? "").trim() || worktreeLabel(worktree).trim();
+  return clipText(name || "Bot", 250);
+}
+function remoteBotTitle(agent, botName) {
+  const sameAsBot = (value) => value.trim().toLowerCase() === botName.trim().toLowerCase();
+  const activity = (agent?.activityTitle ?? "").trim();
+  const genericActivity = activity.toLowerCase() === "home";
+  if (agent) {
+    const taskTitle = (agent.taskTitle ?? "").trim();
+    if (taskTitle) return clipText(taskTitle, 200);
+    if (activity && !genericActivity && !sameAsBot(activity)) return clipText(activity, 200);
+    const conversation = (agent.conversationName ?? "").trim();
+    if (conversation && !sameAsBot(conversation)) return clipText(conversation, 200);
+    if (activity) return clipText(activity, 200);
+  }
+  return clipText(botName, 200);
+}
+function resolveRemoteBotId(worktree, selector, botName, resolveBotId) {
+  const fromOwner = (worktree.botOwner?.botId ?? "").trim();
+  if (fromOwner) return clipText(fromOwner, 200);
+  if (!resolveBotId) return void 0;
+  try {
+    const value = resolveBotId(selector, botName);
+    const trimmed = typeof value === "string" ? value.trim() : "";
+    return trimmed ? clipText(trimmed, 200) : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function remoteBotChatId(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.startsWith("-")) return void 0;
+  return clipText(trimmed, 500);
+}
+function remoteBotTarget(worktree, botName, agent, selector, botId) {
+  const environmentId = (worktree.environment?.id ?? "").trim();
+  const workspaceId = clipText(worktree.worktreeId, 500);
+  const chatId = remoteBotChatId(agent?.orcaSessionId);
+  return {
+    type: "bot_chat",
+    bot: botName,
+    ...chatId ? { chatId } : {},
+    environment: selector,
+    ...environmentId ? { environmentId: clipText(environmentId, 200) } : {},
+    ...workspaceId ? { workspaceId } : {},
+    ...botId ? { botId } : {}
+  };
+}
+function projectRemoteWorktree(worktree, serverName, selector, now, recentWindowMs = DEFAULT_REMOTE_RECENT_WINDOW_MS, resolveBotId) {
   const label = serverName || selector;
   const worktreeName = worktreeLabel(worktree);
+  const botHome = worktree.botHome === true;
+  const botName = botHome ? remoteBotName(worktree) : "";
+  const botId = botHome ? resolveRemoteBotId(worktree, selector, botName, resolveBotId) : void 0;
   const alert = workspaceAlertState(worktree);
   const active = isWorkspaceActive(worktree);
   const working = isWorkspaceWorking(worktree);
@@ -2807,9 +3012,11 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
     items.push({
       id: clipText(`remote:agent:${selector}:${key}`, 512),
       state,
+      ...botHome ? { kind: "bot", botName } : { kind: "agent" },
+      source: "terminal",
       unreadFromSource: unread,
       recent,
-      title: agentTitle(agent, worktree),
+      title: botHome ? remoteBotTitle(agent, botName) : agentTitle(agent, worktree),
       subtitle: `远程 ${clipText(label, 120)} · ${clipText(worktreeName, 160)}`,
       ...agent.agentType ? { agent: clipText(agent.agentType, 128) } : {},
       workspaceId,
@@ -2824,7 +3031,7 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
       agentTimestamp,
       completionTimestamp,
       agentStartedAt,
-      target: {
+      target: botHome ? remoteBotTarget(worktree, botName, agent, selector, botId) : {
         type: "terminal",
         terminalId,
         workspaceId,
@@ -2842,9 +3049,11 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
     items.push({
       id: clipText(`remote:workspace:${selector}:${workspaceId}`, 512),
       state,
+      ...botHome ? { kind: "bot", botName } : { kind: "agent" },
+      source: "terminal",
       unreadFromSource: unread,
       recent,
-      title: clipText(worktreeName, 200),
+      title: botHome ? clipText(botName, 200) : clipText(worktreeName, 200),
       subtitle: `远程 ${clipText(label, 120)} · 工作区`,
       workspaceId,
       workspaceName: clipText(worktreeName, 500),
@@ -2854,7 +3063,7 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
       agentTimestamp: null,
       completionTimestamp: null,
       agentStartedAt: null,
-      target: {
+      target: botHome ? remoteBotTarget(worktree, botName, null, selector, botId) : {
         type: "workspace",
         workspaceId,
         environment: selector
@@ -2891,6 +3100,7 @@ var RemoteTracker = class {
   maxConcurrency;
   discoverBotServers;
   getRemoteBotCount;
+  resolveBotId;
   setTimerFn;
   clearTimerFn;
   backoff;
@@ -2931,6 +3141,7 @@ var RemoteTracker = class {
     this.maxConcurrency = Math.max(1, Math.trunc(options.maxConcurrency ?? DEFAULT_REMOTE_CONCURRENCY));
     this.discoverBotServers = options.discoverBotServers;
     this.getRemoteBotCount = options.getRemoteBotCount;
+    this.resolveBotId = options.resolveBotId;
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer));
     this.backoff = new RemoteBackoffTracker(
@@ -3183,7 +3394,8 @@ var RemoteTracker = class {
         server.name,
         server.selector,
         completedAt,
-        this.recentWindowMs
+        this.recentWindowMs,
+        this.resolveBotId
       );
       for (const row of projected) {
         candidates.push(
@@ -3198,8 +3410,8 @@ var RemoteTracker = class {
       const { row, terminal, unread, freshUnread } = candidate;
       const item = {
         id: row.id,
-        kind: "agent",
-        source: "terminal",
+        kind: row.kind,
+        source: row.source,
         state: row.state,
         unread,
         title: row.title,
@@ -3209,6 +3421,7 @@ var RemoteTracker = class {
         ...row.workspaceName ? { workspaceName: row.workspaceName } : {},
         ...row.terminalId ? { terminalId: row.terminalId } : {},
         ...row.sessionId ? { sessionId: row.sessionId } : {},
+        ...row.botName ? { botName: row.botName } : {},
         hostLabel: row.hostLabel,
         startedAt: candidate.startedAt ?? row.startedAt,
         updatedAt: row.updatedAt,
@@ -3230,7 +3443,7 @@ var RemoteTracker = class {
       nextEntries.push({
         item,
         serverKey: server.selector,
-        fingerprint: `${item.state}|${item.updatedAt}|${item.title}`
+        fingerprint: `${item.kind}|${item.state}|${item.updatedAt}|${item.title}|${item.botName ?? ""}`
       });
       if (terminal && freshUnread) fresh.push(item);
     }
@@ -3489,9 +3702,11 @@ function serverStatusSignature(servers, backoff) {
   }).join("\n");
 }
 function entriesSignature(entries) {
-  return entries.map(
-    ({ item }) => `${item.id}|${item.state}|${item.unread}|${item.title}|${item.subtitle ?? ""}|${item.updatedAt}|${item.hostLabel ?? ""}|${item.target?.type ?? ""}|${item.target && "environment" in item.target ? item.target.environment ?? "" : ""}`
-  ).join("\n");
+  return entries.map(({ item }) => {
+    const target = item.target;
+    const targetDetail = target?.type === "bot_chat" ? [target.environment ?? "", target.chatId ?? "", target.botId ?? "", target.environmentId ?? "", target.workspaceId ?? ""].join("|") : target && "environment" in target ? target.environment ?? "" : "";
+    return `${item.id}|${item.kind}|${item.botName ?? ""}|${item.state}|${item.unread}|${item.title}|${item.subtitle ?? ""}|${item.updatedAt}|${item.hostLabel ?? ""}|${target?.type ?? ""}|${targetDetail}`;
+  }).join("\n");
 }
 function sanitizeErrorText(input) {
   const text = typeof input === "string" ? input : input == null ? "" : String(input);
@@ -3990,14 +4205,16 @@ function botItemState(item) {
       return null;
   }
 }
-function itemTarget(botName, item, homeChatId, environment) {
+function itemTarget(bot, item, homeChatId, environment, environmentId) {
   const chatId = item.chat?.id || homeChatId;
   if (!chatId) return void 0;
   return {
     type: "bot_chat",
-    bot: botName,
+    bot: bot.name,
     chatId,
-    ...environment ? { environment } : {}
+    ...environment ? { environment } : {},
+    ...bot.id ? { botId: bot.id } : {},
+    ...environmentId ? { environmentId } : {}
   };
 }
 function remoteSelectorFor(server) {
@@ -4027,6 +4244,7 @@ var BotTracker = class {
   itemLimit;
   setTimerFn;
   clearTimerFn;
+  resolveEnvironmentId;
   enabled;
   remoteEnabled;
   started = false;
@@ -4083,6 +4301,7 @@ var BotTracker = class {
     this.itemLimit = options.itemLimit ?? DEFAULT_BOT_ITEM_LIMIT;
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer));
+    this.resolveEnvironmentId = options.resolveEnvironmentId;
     this.adaptive = options.adaptive ?? {
       islandVisible: true,
       orcaVisible: true,
@@ -4185,6 +4404,34 @@ var BotTracker = class {
   /** Remote server descriptors discovered from the latest `bot list` poll. */
   getRemoteServers() {
     return this.knownRemoteServers.map((server) => ({ ...server }));
+  }
+  /** Resolves the Bot id for a paired remote Bot from its selector and name. */
+  getRemoteBotId(selector, botName) {
+    const wantedSelector = (selector || "").trim();
+    const wantedName = (botName || "").trim();
+    if (!wantedSelector || !wantedName) return void 0;
+    for (const bot of this.latestBots) {
+      if (!bot.remote || !bot.server) continue;
+      if (bot.name.trim() !== wantedName) continue;
+      const on = (bot.server.on || "").trim();
+      const selectors = new Set(
+        [remoteSelectorFor(bot.server), (bot.server.name || "").trim(), on].filter(Boolean)
+      );
+      if (selectors.has(wantedSelector) || on.startsWith("runtime:") && on.slice("runtime:".length) === wantedSelector) {
+        return bot.id || void 0;
+      }
+    }
+    return void 0;
+  }
+  environmentIdFor(environment) {
+    if (!environment || !this.resolveEnvironmentId) return void 0;
+    try {
+      const value = this.resolveEnvironmentId(environment);
+      const trimmed = typeof value === "string" ? value.trim() : "";
+      return trimmed ? clipText(trimmed, 200) : void 0;
+    } catch {
+      return void 0;
+    }
   }
   /** Updates adaptive inputs and reschedules the timer when necessary. */
   setAdaptiveState(state) {
@@ -4598,7 +4845,13 @@ var BotTracker = class {
       item.title || item.question || `${bot.name} 事项 #${item.number}`,
       200
     );
-    const target = itemTarget(bot.name, item, homeChat?.id ?? null, environment);
+    const target = itemTarget(
+      bot,
+      item,
+      homeChat?.id ?? null,
+      environment,
+      this.environmentIdFor(environment)
+    );
     const question = clipText(item.question ?? item.description ?? "", 400);
     const serverName = bot.server?.name || bot.server?.on || environment || "";
     const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : "";
@@ -4637,6 +4890,7 @@ var BotTracker = class {
     const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : "";
     const rawId = environment ? `bot:chat:${environment}:${bot.name}:${chat.id}` : `bot:chat:${bot.name}:${chat.id}`;
     const id = clipText(rawId, 512);
+    const environmentId = this.environmentIdFor(environment);
     const baseView = {
       id,
       kind: "bot",
@@ -4653,7 +4907,9 @@ var BotTracker = class {
         type: "bot_chat",
         bot: bot.name,
         chatId: chat.id,
-        ...environment ? { environment } : {}
+        ...environment ? { environment } : {},
+        ...bot.id ? { botId: bot.id } : {},
+        ...environmentId ? { environmentId } : {}
       },
       botName: bot.name,
       ...environment ? { hostLabel: clipText(serverName, 120) } : {}
@@ -4735,9 +4991,11 @@ var BotTracker = class {
   }
 };
 function entriesSignature2(entries) {
-  return entries.map(
-    ({ item }) => `${item.id}|${item.state}|${item.title}|${item.question ?? ""}|${item.updatedAt}|${item.target?.type ?? ""}|${item.target && "chatId" in item.target ? item.target.chatId : ""}|${item.target && "environment" in item.target ? item.target.environment ?? "" : ""}|${item.hostLabel ?? ""}|${item.avatarKey ?? ""}|${item.avatarBg ?? ""}|${item.avatarEmoji ?? ""}`
-  ).join("\n");
+  return entries.map(({ item }) => {
+    const target = item.target;
+    const targetDetail = target?.type === "bot_chat" ? [target.chatId ?? "", target.environment ?? "", target.botId ?? "", target.environmentId ?? "", target.workspaceId ?? ""].join("|") : "";
+    return `${item.id}|${item.state}|${item.title}|${item.question ?? ""}|${item.updatedAt}|${target?.type ?? ""}|${targetDetail}|${item.hostLabel ?? ""}|${item.avatarKey ?? ""}|${item.avatarBg ?? ""}|${item.avatarEmoji ?? ""}`;
+  }).join("\n");
 }
 function createConcurrencyGate(limit) {
   const max = Math.max(1, Math.trunc(limit));
@@ -6619,6 +6877,18 @@ function configsEqual(a, b) {
 }
 
 // src/jump.ts
+var CONTROL_CHARS_PATTERN3 = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+function isBoundedTargetText(value, max) {
+  if (typeof value !== "string") return false;
+  if (!value.trim() || value.length > max) return false;
+  return !CONTROL_CHARS_PATTERN3.test(value);
+}
+function isOptionalBoundedTargetText(value, max) {
+  return value === void 0 || isBoundedTargetText(value, max);
+}
+function isBoundedChatId(value, max = 512) {
+  return isBoundedTargetText(value, max) && !value.trim().startsWith("-");
+}
 function hasValidEnvironment(value) {
   return value === void 0 || isValidEnvironmentSelector(value);
 }
@@ -6633,7 +6903,14 @@ function isJumpTarget2(value) {
     return typeof record.workspaceId === "string" && record.workspaceId.trim() !== "";
   }
   if (record.type === "bot_chat") {
-    return typeof record.bot === "string" && record.bot.trim() !== "" && typeof record.chatId === "string" && record.chatId.trim() !== "";
+    if (!isBoundedTargetText(record.bot, 256)) return false;
+    const remote = record.environment !== void 0;
+    if (!remote && !isBoundedChatId(record.chatId)) return false;
+    if (record.chatId !== void 0 && !isBoundedChatId(record.chatId)) return false;
+    if (!isOptionalBoundedTargetText(record.botId, 256)) return false;
+    if (!isOptionalBoundedTargetText(record.environmentId, 256)) return false;
+    if (!isOptionalBoundedTargetText(record.workspaceId, 512)) return false;
+    return true;
   }
   return false;
 }
@@ -6687,6 +6964,219 @@ function describeHostFailure(code) {
       return "Orca 跳转调用失败。";
   }
 }
+function normalizeTitle(value) {
+  return value.trim().replace(/\s+/g, " ").toLowerCase();
+}
+function titleMatchesBot(title, bot) {
+  const normalizedTitle = normalizeTitle(title);
+  const normalizedBot = normalizeTitle(bot);
+  if (!normalizedTitle || !normalizedBot) return false;
+  if (normalizedTitle === normalizedBot) return true;
+  return normalizedTitle.startsWith(`${normalizedBot} (`) && normalizedTitle.endsWith(")") && normalizedTitle.length > normalizedBot.length + 3;
+}
+function pickDeterministicWindow(windows) {
+  return [...windows].sort((a, b) => {
+    if (a.focused !== b.focused) return a.focused ? -1 : 1;
+    return a.windowKey < b.windowKey ? -1 : a.windowKey > b.windowKey ? 1 : 0;
+  })[0];
+}
+function claimMatchesRemoteBot(claim, target) {
+  if (claim.kind !== "bot") return false;
+  if (target.environmentId) {
+    if (claim.hostId !== `runtime:${target.environmentId}`) return false;
+  } else if (!claim.hostId.startsWith("runtime:")) {
+    return false;
+  }
+  if (target.botId && claim.botId === target.botId) return true;
+  if (target.workspaceId && claim.homeWorkspaceKey === target.workspaceId) return true;
+  return false;
+}
+function windowMatchesRemoteBotTitle(win, target) {
+  if (win.kind !== "bot") return false;
+  if (!titleMatchesBot(win.title, target.bot)) return false;
+  return win.claims.some((claim) => {
+    if (target.environmentId) return claim.hostId === `runtime:${target.environmentId}`;
+    return claim.kind === "bot" && claim.hostId.startsWith("runtime:");
+  });
+}
+function windowMatchesLocalBot(win, target) {
+  if (win.windowKey === "main" || win.kind === "main") return false;
+  const localBotClaims = win.claims.filter(
+    (claim) => claim.kind === "bot" && claim.hostId === "local"
+  );
+  if (localBotClaims.length === 0) return false;
+  if (target.botId && localBotClaims.some((claim) => claim.botId === target.botId)) return true;
+  if (target.workspaceId && localBotClaims.some((claim) => claim.homeWorkspaceKey === target.workspaceId)) {
+    return true;
+  }
+  return titleMatchesBot(win.title, target.bot);
+}
+async function openLocalBotChat(deps, target, steps, fail) {
+  try {
+    await deps.openBotChat(target.chatId, target.bot);
+    steps.push({ step: "open-bot-chat", ok: true });
+    return { ok: true, target, steps };
+  } catch (error) {
+    const code = asErrorCode(error, "bot_chat_failed");
+    const message = asErrorMessage(error, "打开 Bot 对话失败。");
+    steps.push({ step: "open-bot-chat", ok: false, detail: message });
+    return fail({
+      code: `bot_chat_failed:${code}`,
+      message: `无法打开 Bot 对话：${message}`
+    });
+  }
+}
+async function jumpLocalBotChat(deps, target, steps, fail) {
+  const canList = typeof deps.listWindows === "function" && typeof deps.focusWindowByKey === "function";
+  if (canList) {
+    let windows = [];
+    try {
+      windows = await deps.listWindows();
+    } catch (error) {
+      const code = asErrorCode(error, "window_list_failed");
+      const message = asErrorMessage(error, "无法列出 Orca 窗口。");
+      safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`);
+    }
+    const matched = pickDeterministicWindow(
+      windows.filter(
+        (win) => win.live !== false && windowMatchesLocalBot(win, target)
+      )
+    );
+    if (matched) {
+      let focused = false;
+      try {
+        await deps.focusWindowByKey(matched.windowKey);
+        steps.push({ step: "focus-bot-window", ok: true });
+        focused = true;
+      } catch (error) {
+        const code = asErrorCode(error, "window_focus_failed");
+        const message = asErrorMessage(error, "无法聚焦 Bot 窗口。");
+        steps.push({ step: "focus-bot-window", ok: false, detail: message });
+        safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`);
+      }
+      if (focused) {
+        return openLocalBotChat(deps, target, steps, fail);
+      }
+    }
+  }
+  try {
+    await deps.focusWindow();
+    steps.push({ step: "window-focus", ok: true });
+  } catch (error) {
+    const code = asErrorCode(error, "window_focus_failed");
+    const message = asErrorMessage(error, "无法还原 Orca 窗口。");
+    steps.push({ step: "window-focus", ok: false, detail: message });
+    safeLog(deps, `window focus 失败：${code} ${message}`);
+  }
+  return openLocalBotChat(deps, target, steps, fail);
+}
+async function jumpRemoteBotChat(deps, target, steps, fail) {
+  const hasNewDeps = typeof deps.listWindows === "function" || typeof deps.focusWindowByKey === "function" || typeof deps.openBotWindow === "function";
+  let chatFailure = null;
+  if (target.chatId) {
+    try {
+      await deps.openBotChat(target.chatId, target.bot, target.environment);
+      steps.push({ step: "open-bot-chat", ok: true });
+    } catch (error) {
+      const code = asErrorCode(error, "bot_chat_failed");
+      const message = asErrorMessage(error, "打开 Bot 对话失败。");
+      steps.push({ step: "open-bot-chat", ok: false, detail: message });
+      safeLog(deps, `openBotChat 失败：${code} ${message}`);
+      chatFailure = { code, message };
+    }
+  }
+  if (!hasNewDeps) {
+    if (chatFailure) {
+      return fail({
+        code: `bot_chat_failed:${chatFailure.code}`,
+        message: `无法打开远程 Bot 对话：${chatFailure.message}`
+      });
+    }
+    return { ok: true, target, steps };
+  }
+  const canList = typeof deps.listWindows === "function" && typeof deps.focusWindowByKey === "function";
+  let windows = [];
+  if (canList) {
+    try {
+      windows = await deps.listWindows();
+    } catch (error) {
+      const code = asErrorCode(error, "window_list_failed");
+      const message = asErrorMessage(error, "无法列出 Orca 窗口。");
+      safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`);
+    }
+    const liveWindows = windows.filter((win) => win.live !== false);
+    let matched = pickDeterministicWindow(
+      liveWindows.filter(
+        (win) => win.claims.some((claim) => claimMatchesRemoteBot(claim, target))
+      )
+    );
+    if (!matched) {
+      matched = pickDeterministicWindow(
+        liveWindows.filter((win) => windowMatchesRemoteBotTitle(win, target))
+      );
+    }
+    if (matched) {
+      try {
+        await deps.focusWindowByKey(matched.windowKey);
+        steps.push({ step: "focus-bot-window", ok: true });
+        return { ok: true, target, steps };
+      } catch (error) {
+        const code = asErrorCode(error, "window_focus_failed");
+        const message = asErrorMessage(error, "无法聚焦 Bot 窗口。");
+        steps.push({ step: "focus-bot-window", ok: false, detail: message });
+        safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`);
+      }
+    }
+    const mainWindow = liveWindows.find(
+      (win) => win.windowKey === "main" || win.kind === "main"
+    );
+    const activeWorkspace = mainWindow?.view.activeWorkspace ?? null;
+    if (mainWindow && target.environmentId && target.workspaceId && activeWorkspace && activeWorkspace.hostId === `runtime:${target.environmentId}` && activeWorkspace.workspaceKey === target.workspaceId) {
+      try {
+        await deps.focusWindowByKey("main");
+        steps.push({ step: "focus-bot-window", ok: true, detail: "主窗口已显示该远程 Bot 工作区" });
+        return { ok: true, target, steps };
+      } catch (error) {
+        const code = asErrorCode(error, "window_focus_failed");
+        const message = asErrorMessage(error, "无法聚焦主窗口。");
+        steps.push({ step: "focus-bot-window", ok: false, detail: message });
+        safeLog(deps, `聚焦主窗口失败：${code} ${message}`);
+      }
+    }
+  }
+  if (typeof deps.openBotWindow === "function") {
+    const botArg = target.botId || target.bot;
+    const hostArg = target.environmentId ? `runtime:${target.environmentId}` : target.environment;
+    try {
+      await deps.openBotWindow(botArg, hostArg);
+      steps.push({ step: "open-bot-window", ok: true });
+      return { ok: true, target, steps };
+    } catch (error) {
+      const code = asErrorCode(error, "window_open_failed");
+      const message = asErrorMessage(error, "打开 Bot 窗口失败。");
+      steps.push({ step: "open-bot-window", ok: false, detail: message });
+      safeLog(deps, `打开远程 Bot 窗口失败：${code} ${message}`);
+      return fail({
+        code: `remote_bot_window_failed:${code}`,
+        message: `无法打开远程 Bot 窗口：${message}`
+      });
+    }
+  }
+  if (chatFailure) {
+    return fail({
+      code: `bot_chat_failed:${chatFailure.code}`,
+      message: `无法打开远程 Bot 对话：${chatFailure.message}`
+    });
+  }
+  if (canList) {
+    steps.push({ step: "open-bot-window", ok: false, detail: "未找到该远程 Bot 的桌面窗口" });
+    return fail({
+      code: "remote_bot_window_failed:window_not_found",
+      message: "无法打开远程 Bot 窗口：未找到该远程 Bot 的桌面窗口。"
+    });
+  }
+  return { ok: true, target, steps };
+}
 async function executeJump(deps, target) {
   if (!isJumpTarget2(target)) {
     return {
@@ -6697,6 +7187,15 @@ async function executeJump(deps, target) {
     };
   }
   const steps = [];
+  const fail = (failure) => ({
+    ok: false,
+    target,
+    steps,
+    error: failure
+  });
+  if (target.type === "bot_chat") {
+    return target.environment ? jumpRemoteBotChat(deps, target, steps, fail) : jumpLocalBotChat(deps, target, steps, fail);
+  }
   try {
     await deps.focusWindow();
     steps.push({ step: "window-focus", ok: true });
@@ -6705,31 +7204,6 @@ async function executeJump(deps, target) {
     const message = asErrorMessage(error, "无法还原 Orca 窗口。");
     steps.push({ step: "window-focus", ok: false, detail: message });
     safeLog(deps, `window focus 失败：${code} ${message}`);
-  }
-  const fail = (failure) => ({
-    ok: false,
-    target,
-    steps,
-    error: failure
-  });
-  if (target.type === "bot_chat") {
-    try {
-      if (target.environment) {
-        await deps.openBotChat(target.chatId, target.bot, target.environment);
-      } else {
-        await deps.openBotChat(target.chatId, target.bot);
-      }
-      steps.push({ step: "open-bot-chat", ok: true });
-      return { ok: true, target, steps };
-    } catch (error) {
-      const code = asErrorCode(error, "bot_chat_failed");
-      const message = asErrorMessage(error, "打开 Bot 对话失败。");
-      steps.push({ step: "open-bot-chat", ok: false, detail: message });
-      return fail({
-        code: `bot_chat_failed:${code}`,
-        message: target.environment ? `无法打开远程 Bot 对话：${message}` : `无法打开 Bot 对话：${message}`
-      });
-    }
   }
   if (target.environment) {
     const server = target.environment;
@@ -7071,9 +7545,27 @@ function canonicalBotChatId(chatId) {
   const trimmed = chatId.trim();
   return trimmed ? trimmed.toLowerCase() : null;
 }
-function itemBotChatId(item) {
+function itemBotChatEnvironmentKey(item) {
+  if (item.target?.type !== "bot_chat") return "";
+  const selector = typeof item.target.environment === "string" ? item.target.environment.trim() : "";
+  if (!selector) return "";
+  const environmentId = typeof item.target.environmentId === "string" ? item.target.environmentId.trim() : "";
+  return environmentId ? `env:${environmentId.toLowerCase()}` : selector;
+}
+function itemBotChatKey(item) {
   if (item.target?.type !== "bot_chat") return null;
-  return canonicalBotChatId(item.target.chatId);
+  const chatId = canonicalBotChatId(item.target.chatId);
+  if (!chatId) return null;
+  const environment = itemBotChatEnvironmentKey(item);
+  if (!environment) return `local\0${chatId}`;
+  const botName = (item.botName ?? item.target.bot ?? "").trim().toLowerCase();
+  return `remote\0${environment}\0${botName}\0${chatId}`;
+}
+function botHistoryKey(item) {
+  const botName = (item.botName ?? "").trim();
+  if (!botName) return null;
+  const environment = itemBotChatEnvironmentKey(item);
+  return environment ? `remote\0${environment}\0${botName.toLowerCase()}` : `local\0${botName}`;
 }
 function isPlaceholderBotChatTitle(title, botName) {
   const trimmed = (title ?? "").trim();
@@ -7113,53 +7605,68 @@ function withBrandAvatarFallback(item) {
     ...brand.lightBackdrop ? { avatarBg: BRAND_LIGHT_BACKDROP_BG } : {}
   };
 }
-function dedupeBotItems(agentItems, botItems) {
+function dedupeBotItems(agentItems, botItems, remoteItems = []) {
   const botItemsByChat = /* @__PURE__ */ new Map();
   const botChatsByChat = /* @__PURE__ */ new Map();
   for (const botItem of botItems) {
-    const chatId = itemBotChatId(botItem);
-    if (!chatId) continue;
+    const chatKey = itemBotChatKey(botItem);
+    if (!chatKey) continue;
     if (botItem.source === "bot_item") {
-      if (!botItemsByChat.has(chatId)) botItemsByChat.set(chatId, botItem);
+      if (!botItemsByChat.has(chatKey)) botItemsByChat.set(chatKey, botItem);
     } else if (botItem.source === "bot_chat") {
-      const list = botChatsByChat.get(chatId);
+      const list = botChatsByChat.get(chatKey);
       if (list) list.push(botItem);
-      else botChatsByChat.set(chatId, [botItem]);
+      else botChatsByChat.set(chatKey, [botItem]);
     }
   }
-  const eligibleAgentsByChat = /* @__PURE__ */ new Map();
+  const candidatesByChat = /* @__PURE__ */ new Map();
+  const addCandidate = (bucket, index, item) => {
+    const chatKey = itemBotChatKey(item);
+    if (!chatKey) return;
+    const candidate = { bucket, index, item };
+    const list = candidatesByChat.get(chatKey);
+    if (list) list.push(candidate);
+    else candidatesByChat.set(chatKey, [candidate]);
+  };
   agentItems.forEach((item, index) => {
     if (item.source !== "terminal" || item.target?.type !== "bot_chat") return;
-    const chatId = itemBotChatId(item);
-    if (!chatId) return;
-    const list = eligibleAgentsByChat.get(chatId);
-    if (list) list.push(index);
-    else eligibleAgentsByChat.set(chatId, [index]);
+    addCandidate("agent", index, item);
+  });
+  remoteItems.forEach((item, index) => {
+    if (item.target?.type !== "bot_chat") return;
+    addCandidate("remote", index, item);
   });
   const suppressedAgents = /* @__PURE__ */ new Set();
+  const suppressedRemote = /* @__PURE__ */ new Set();
   const suppressedBotChatIds = /* @__PURE__ */ new Set();
   const mergedAgents = /* @__PURE__ */ new Map();
-  for (const [chatId, indexes] of eligibleAgentsByChat) {
-    const botItem = botItemsByChat.get(chatId);
-    const botChats = botChatsByChat.get(chatId);
+  const mergedRemote = /* @__PURE__ */ new Map();
+  const suppressCandidate = (candidate) => {
+    if (candidate.bucket === "agent") suppressedAgents.add(candidate.index);
+    else suppressedRemote.add(candidate.index);
+  };
+  const setMergedCandidate = (candidate, value) => {
+    if (candidate.bucket === "agent") mergedAgents.set(candidate.index, value);
+    else mergedRemote.set(candidate.index, value);
+  };
+  for (const [chatKey, candidates] of candidatesByChat) {
+    const botItem = botItemsByChat.get(chatKey);
+    const botChats = botChatsByChat.get(chatKey);
     if (botItem) {
-      for (const index of indexes) {
-        if (agentItems[index].state !== "failed") suppressedAgents.add(index);
+      for (const candidate of candidates) {
+        if (candidate.item.state !== "failed") suppressCandidate(candidate);
       }
       for (const botChat2 of botChats ?? []) suppressedBotChatIds.add(botChat2.id);
       continue;
     }
     if (!botChats || botChats.length === 0) continue;
-    let primaryIndex = indexes[0];
-    let primary = agentItems[primaryIndex];
-    let primaryLive = primary.state !== "done" || primary.unread;
-    for (const index of indexes.slice(1)) {
-      const candidate = agentItems[index];
-      const live = candidate.state !== "done" || candidate.unread;
-      const better = live && !primaryLive || live === primaryLive && (candidate.updatedAt > primary.updatedAt || candidate.updatedAt === primary.updatedAt && candidate.id < primary.id);
+    let primaryCandidate = candidates[0];
+    let primaryLive = primaryCandidate.item.state !== "done" || primaryCandidate.item.unread;
+    for (const candidate of candidates.slice(1)) {
+      const live = candidate.item.state !== "done" || candidate.item.unread;
+      const better = live && !primaryLive || live === primaryLive && (candidate.item.updatedAt > primaryCandidate.item.updatedAt || candidate.item.updatedAt === primaryCandidate.item.updatedAt && candidate.item.id < primaryCandidate.item.id);
       if (better) {
-        primaryIndex = index;
-        primary = candidate;
+        primaryCandidate = candidate;
         primaryLive = live;
       }
     }
@@ -7167,9 +7674,11 @@ function dedupeBotItems(agentItems, botItems) {
       if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     })[0];
-    mergedAgents.set(primaryIndex, mergedAgentBotChat(primary, botChat));
-    for (const index of indexes) {
-      if (index !== primaryIndex && agentItems[index].state !== "failed") suppressedAgents.add(index);
+    setMergedCandidate(primaryCandidate, mergedAgentBotChat(primaryCandidate.item, botChat));
+    for (const candidate of candidates) {
+      if (candidate !== primaryCandidate && candidate.item.state !== "failed") {
+        suppressCandidate(candidate);
+      }
     }
     for (const chat of botChats) suppressedBotChatIds.add(chat.id);
   }
@@ -7182,25 +7691,35 @@ function dedupeBotItems(agentItems, botItems) {
     if (botItem.source === "bot_chat" && suppressedBotChatIds.has(botItem.id)) continue;
     merged.push(botItem);
   }
-  const activeBotNames = /* @__PURE__ */ new Set();
+  remoteItems.forEach((item, index) => {
+    if (suppressedRemote.has(index)) return;
+    merged.push(mergedRemote.get(index) ?? item);
+  });
+  const activeBotKeys = /* @__PURE__ */ new Set();
   for (const item of merged) {
-    if (item.botName && (item.state !== "done" || item.unread)) activeBotNames.add(item.botName);
+    if (item.botName && (item.state !== "done" || item.unread)) {
+      const key = botHistoryKey(item);
+      if (key) activeBotKeys.add(key);
+    }
   }
   const bestHistoryByBot = /* @__PURE__ */ new Map();
   for (const item of merged) {
     if (item.source !== "terminal" || item.target?.type !== "bot_chat" || !item.botName || item.state !== "done" || item.unread) {
       continue;
     }
-    if (activeBotNames.has(item.botName)) continue;
-    const best = bestHistoryByBot.get(item.botName);
+    const key = botHistoryKey(item);
+    if (!key || activeBotKeys.has(key)) continue;
+    const best = bestHistoryByBot.get(key);
     if (!best || item.updatedAt > best.updatedAt || item.updatedAt === best.updatedAt && item.id < best.id) {
-      bestHistoryByBot.set(item.botName, item);
+      bestHistoryByBot.set(key, item);
     }
   }
   return merged.filter((item) => {
     if (item.source === "terminal" && item.target?.type === "bot_chat" && item.botName && item.state === "done" && !item.unread) {
-      if (activeBotNames.has(item.botName)) return false;
-      return bestHistoryByBot.get(item.botName)?.id === item.id;
+      const key = botHistoryKey(item);
+      if (!key) return true;
+      if (activeBotKeys.has(key)) return false;
+      return bestHistoryByBot.get(key)?.id === item.id;
     }
     return true;
   });
@@ -7234,9 +7753,10 @@ function samePosition2(a, b) {
   return a?.x === b?.x && a?.y === b?.y;
 }
 function toSnapshotItem(item) {
+  const kind = item.kind === "bot" || item.source === "bot_item" || item.source === "bot_chat" || item.target?.type === "bot_chat" && Boolean(item.botName) ? "bot" : item.kind;
   const out = {
     id: clipText(item.id, 512) || "item",
-    kind: item.kind,
+    kind,
     source: item.source,
     state: item.state,
     unread: item.unread,
@@ -7284,11 +7804,31 @@ function sanitizeJumpTarget(target) {
     return workspaceId ? { type: "workspace", workspaceId, ...environment ? { environment } : {} } : void 0;
   }
   if (target.type === "bot_chat") {
-    const bot = clipText(target.bot ?? "", 256);
-    const chatId = clipText(target.chatId ?? "", 512);
-    return bot && chatId ? { type: "bot_chat", bot, chatId, ...environment ? { environment } : {} } : void 0;
+    const bot = sanitizeTargetId(target.bot, 256);
+    if (!bot) return void 0;
+    const rawChatId = sanitizeTargetId(target.chatId, 512);
+    const chatId = rawChatId && !rawChatId.startsWith("-") ? rawChatId : void 0;
+    if (!environment && !chatId) return void 0;
+    const botId = sanitizeTargetId(target.botId, 256);
+    const environmentId = sanitizeTargetId(target.environmentId, 256);
+    const workspaceId = sanitizeTargetId(target.workspaceId, 512);
+    return {
+      type: "bot_chat",
+      bot,
+      ...chatId ? { chatId } : {},
+      ...environment ? { environment } : {},
+      ...botId ? { botId } : {},
+      ...environmentId ? { environmentId } : {},
+      ...workspaceId ? { workspaceId } : {}
+    };
   }
   return void 0;
+}
+function sanitizeTargetId(value, max) {
+  if (typeof value !== "string") return void 0;
+  const cleaned = clipText(value, max);
+  if (!cleaned) return void 0;
+  return /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(cleaned) ? void 0 : cleaned;
 }
 var AgentIslandRuntime = class {
   orca;
@@ -7373,6 +7913,7 @@ var AgentIslandRuntime = class {
       listItems: (bot, options) => this.getCli().listItems(bot, options),
       listChats: (bot, options) => this.getCli().listChats(bot, options)
     };
+    let remoteTrackerForBot;
     this.botTracker = new BotTracker({
       cli: cliBridge,
       avatars: this.botAvatars,
@@ -7380,6 +7921,20 @@ var AgentIslandRuntime = class {
       log,
       onChange: (reason) => this.onTrackerChange("bot", reason),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
+      resolveEnvironmentId: (selector) => {
+        const tracker = remoteTrackerForBot;
+        if (!tracker || !selector) return void 0;
+        try {
+          for (const server of tracker.getServers()) {
+            if (!server.id) continue;
+            if (server.selector === selector || server.name === selector || `runtime:${server.id}` === selector) {
+              return server.id;
+            }
+          }
+        } catch {
+        }
+        return void 0;
+      },
       enabled: true,
       ...overrides.botPollIntervalMs !== void 0 ? { baseIntervalMs: overrides.botPollIntervalMs } : {},
       ...overrides.botThrottledIntervalMs !== void 0 ? { throttledIntervalMs: overrides.botThrottledIntervalMs } : {},
@@ -7417,11 +7972,13 @@ var AgentIslandRuntime = class {
         }
       },
       getRemoteBotCount: () => this.botTracker.getStatus().remoteBots ?? 0,
+      resolveBotId: (selector, botName) => this.botTracker.getRemoteBotId(selector, botName),
       ...overrides.remotePollIntervalMs !== void 0 ? { baseIntervalMs: overrides.remotePollIntervalMs } : {},
       ...overrides.remoteThrottledIntervalMs !== void 0 ? { throttledIntervalMs: overrides.remoteThrottledIntervalMs } : {},
       adaptive: { islandVisible: false, orcaVisible: true, orcaFocused: true },
       ...overrides.remoteTrackerOptions ?? {}
     });
+    remoteTrackerForBot = this.remoteTracker;
   }
   // -------------------------------------------------------------------------
   // Activation / deactivation
@@ -7674,12 +8231,16 @@ var AgentIslandRuntime = class {
       case "open_bot_chat": {
         if (message.itemId) this.markItemRead(message.itemId);
         const entry = message.itemId ? this.findAnyEntry(message.itemId) : void 0;
-        const environment = entry?.target && entry.target.type === "bot_chat" ? entry.target.environment : void 0;
+        const entryTarget = entry?.target && entry.target.type === "bot_chat" ? entry.target : void 0;
+        const environment = entryTarget?.environment;
         void this.runJump({
           type: "bot_chat",
           bot: message.bot,
-          chatId: message.chatId,
-          ...environment ? { environment } : {}
+          ...message.chatId ? { chatId: message.chatId } : {},
+          ...environment ? { environment } : {},
+          ...entryTarget?.botId ? { botId: entryTarget.botId } : {},
+          ...entryTarget?.environmentId ? { environmentId: entryTarget.environmentId } : {},
+          ...entryTarget?.workspaceId ? { workspaceId: entryTarget.workspaceId } : {}
         }).catch((error) => this.log(`open_bot_chat 失败：${describeError5(error)}`));
         break;
       }
@@ -7929,7 +8490,7 @@ var AgentIslandRuntime = class {
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
     const botItems = this.botTracker.getEntries().map(withBrandAvatarFallback);
     const remoteItems = this.remoteTracker.getEntries().map(withBrandAvatarFallback);
-    const items = sortItems([...dedupeBotItems(agentItems, botItems), ...remoteItems], this.settings.sortMode);
+    const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode);
     const counts = countItems(items);
     const referencedAvatarKeys = new Set(
       items.map((item) => item.avatarKey).filter((key) => typeof key === "string" && key.length > 0)
@@ -8268,11 +8829,15 @@ var AgentIslandRuntime = class {
     };
   }
   jumpDeps() {
+    const cli = this.getCli();
     return {
-      focusWindow: () => this.getCli().focusMainWindow(),
+      focusWindow: () => cli.focusMainWindow(),
       hasHost: (method) => this.host.has(method),
       callHost: (method, params) => this.host.call(method, params),
-      openBotChat: (chatId, bot, environment) => this.getCli().openBotChat(chatId, bot, environment),
+      openBotChat: (chatId, bot, environment) => cli.openBotChat(chatId, bot, environment),
+      ...typeof cli.listWindows === "function" ? { listWindows: () => cli.listWindows() } : {},
+      ...typeof cli.focusWindow === "function" ? { focusWindowByKey: (windowKey) => cli.focusWindow(windowKey) } : {},
+      ...typeof cli.openBotWindow === "function" ? { openBotWindow: (bot, host) => cli.openBotWindow(bot, host) } : {},
       log: (message) => this.log(message)
     };
   }

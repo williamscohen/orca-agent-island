@@ -244,8 +244,10 @@ interface AgentEntry {
   workspacePath?: string
   /** Bounded agent-name backfill attempts spent on this entry. */
   backfillAttempts?: number
-  /** True when `title` is the generic terminal-agent fallback; rendered in the
-   *  current UI language on read so existing rows switch instantly. */
+  /** True while `title` is still a fallback (workspace name, agent kind or
+   *  generic terminal-agent placeholder) that a real task, session or
+   *  non-directory terminal title can replace. When `title` is empty the view
+   *  renders the localized generic terminal-agent label on read. */
   titleFallback?: boolean
 }
 
@@ -393,20 +395,33 @@ function basename(path: string): string {
   return parts[parts.length - 1] || trimmed
 }
 
+/** Strips trailing path separators so `C:\\work\\repo\\` and `/work/repo/`
+ *  compare equal to their normalized forms without touching root prefixes. */
+function stripTrailingSeparators(value: string): string {
+  const trimmed = value.trim()
+  if (/^[\\/]+$/.test(trimmed)) return trimmed[0]
+  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return trimmed.slice(0, 3)
+  return trimmed.replace(/[\\/]+$/, '')
+}
+
 /** True when a title is just a directory/path label rather than a real task or
- *  terminal title (for example the workspace name or its filesystem path). */
+ *  terminal title. Real titles containing `/` (for example `Fix CI/CD
+ *  pipeline` or `Update src/main.ts`) are never mistaken for paths. */
 function isDirectoryLikeTitle(
   title: string,
   workspace?: { name?: string; path?: string } | null
 ): boolean {
   const trimmed = title.trim()
   if (!trimmed) return false
-  if (/[\\/]/.test(trimmed) || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith('~')) return true
   const name = workspace?.name?.trim()
   if (name && trimmed === name) return true
   const path = workspace?.path?.trim()
-  if (path && trimmed === basename(path)) return true
-  return false
+  if (path) {
+    if (trimmed === basename(path)) return true
+    if (stripTrailingSeparators(trimmed) === stripTrailingSeparators(path)) return true
+  }
+  if (trimmed === '~') return true
+  return /^(?:[a-zA-Z]:[\\/]|\\\\|\/|~[\\/]|\.{1,2}[\\/])/.test(trimmed)
 }
 
 function subtitleFor(
@@ -1157,6 +1172,7 @@ export class AgentTracker {
     id: string,
     timeoutMs = 500
   ): Promise<IslandItemView | undefined> {
+    if (this.disposed) return undefined
     const entry = this.entries.get(id)
     if (!entry || !entry.titleFallback) return undefined
     try {
@@ -1167,7 +1183,6 @@ export class AgentTracker {
         return this.view(entry)
       }
       if (!entry.workspaceId || !this.host.has('agents.list')) return undefined
-      const workspace = this.workspaces.get(entry.workspaceId)
       let timer: ReturnType<typeof setTimeout> | undefined
       const timeout = new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), Math.max(0, timeoutMs))
@@ -1176,12 +1191,22 @@ export class AgentTracker {
       })
       try {
         const rows = await Promise.race([this.callAgents(entry.workspaceId), timeout])
-        if (!rows) return entry.titleFallback ? undefined : this.view(entry)
-        const match = this.matchRowForEntry(entry, rows)
-        if (!match) return entry.titleFallback ? undefined : this.view(entry)
-        const changed = this.applyRowTitleBackfill(entry, match, workspace)
+        if (this.disposed) return undefined
+        const live = this.entries.get(id)
+        if (!live || live !== entry) return undefined
+        if (!rows) return live.titleFallback ? undefined : this.view(live)
+        const match = this.matchRowForEntry(live, rows)
+        if (!match) return live.titleFallback ? undefined : this.view(live)
+        let changed = false
+        const agentName = match.agent?.trim()
+        if (!live.agent && agentName) {
+          live.agent = agentName.slice(0, 128)
+          changed = true
+        }
+        const liveWorkspace = live.workspaceId ? this.workspaces.get(live.workspaceId) : undefined
+        if (this.applyRowTitleBackfill(live, match, liveWorkspace)) changed = true
         if (changed) this.emitChange('agent-backfill')
-        return entry.titleFallback ? undefined : this.view(entry)
+        return live.titleFallback ? undefined : this.view(live)
       } finally {
         if (timer) clearTimeout(timer)
       }
@@ -1393,6 +1418,7 @@ export class AgentTracker {
     this.emitChange('workspace-created')
     if (!this.host.has('agents.list')) return
     let filledExisting = false
+    const workspace = this.workspaces.get(listedId)
     try {
       const rows = await this.callAgents(listedId)
       for (const agent of rows) {
@@ -1400,11 +1426,22 @@ export class AgentTracker {
         const id = `agent:${listedId}:${agent.terminalId}`
         const existing = this.entries.get(id)
         if (existing) {
+          let changed = false
           const agentName = agent.agent?.trim()
           if (!existing.agent && agentName) {
             existing.agent = agentName.slice(0, 128)
-            filledExisting = true
+            changed = true
           }
+          if (workspace?.name && existing.workspaceName !== workspace.name) {
+            existing.workspaceName = workspace.name
+            if (workspace.path) existing.workspacePath = workspace.path
+            this.syncEntrySubtitle(existing)
+            changed = true
+          }
+          if (existing.titleFallback && this.applyRowTitleBackfill(existing, agent, workspace)) {
+            changed = true
+          }
+          if (changed) filledExisting = true
           continue
         }
         const event: AgentStatusChangedPayload = {

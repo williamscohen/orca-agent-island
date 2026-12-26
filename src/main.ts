@@ -9,6 +9,7 @@ import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import {
   AgentTracker,
   countItems,
+  isTerminalState,
   sortItems,
   type AgentStatusChangedPayload,
   type AgentTransition,
@@ -168,6 +169,29 @@ export function pruneNotifyCache(
     if (oldestKey === null) break
     map.delete(oldestKey)
   }
+}
+
+/** Notification body fallback that never repeats the item title or the
+ *  effective displayed title (including clipped / workspace fallback titles):
+ *  uses a non-identical subtitle, then agent / workspace context, then
+ *  localized default copy. */
+export function nonRepeatingNotifyBody(
+  item: Pick<IslandItemView, 'title' | 'subtitle' | 'agent' | 'workspaceName'>,
+  effectiveTitle: string,
+  language: UiLanguage,
+  defaultKey: MessageKey
+): string {
+  const shownTitle = effectiveTitle.trim()
+  const itemTitle = (item.title ?? '').trim()
+  const subtitle = (item.subtitle ?? '').trim()
+  if (subtitle && subtitle !== itemTitle && subtitle !== shownTitle) {
+    return clipText(subtitle, 180)
+  }
+  for (const candidate of [item.agent, item.workspaceName]) {
+    const value = candidate?.trim()
+    if (value && value !== itemTitle && value !== shownTitle) return clipText(value, 180)
+  }
+  return clipText(t(language, defaultKey), 180)
 }
 
 function sanitizeRemoteKeyPart(value: string): string {
@@ -1798,7 +1822,11 @@ export class AgentIslandRuntime {
         this.log(`订阅事件 ${event} 失败：${describeError(error)}`)
       }
     }
-    on('agent.status.changed', (payload: AgentStatusChangedPayload) => this.onAgentStatusChanged(payload))
+    on('agent.status.changed', (payload: AgentStatusChangedPayload) => {
+      void this.onAgentStatusChanged(payload).catch((error) =>
+        this.log(`agent.status.changed 处理失败：${describeError(error)}`)
+      )
+    })
     on('workspace.created', (payload: WorkspaceCreatedPayload) => {
       void this.tracker
         .handleWorkspaceCreated(payload)
@@ -1828,26 +1856,42 @@ export class AgentIslandRuntime {
       this.log(`agent.status.changed 处理失败：${describeError(error)}`)
       return
     }
-    if (!this.settings.enableNotifications) return
-    let entry = transition.entry
+    if (this.disposed || !this.settings.enableNotifications) return
+    const entry = transition.entry
+    const terminalSignature = transition.enteredTerminal
+      ? `${entry.state}:${entry.finishedAt ?? entry.updatedAt}`
+      : null
+    if (
+      terminalSignature &&
+      this.lastTerminalNotifySignature.get(entry.id) === terminalSignature
+    ) {
+      return
+    }
     if (
       transition.enteredTerminal &&
       this.tracker.hasTitleFallback(entry.id) &&
       this.host.has('agents.list')
     ) {
       try {
-        const resolved = await this.tracker.resolveTitleForNotification(entry.id)
-        if (resolved) entry = resolved
-        else entry = this.tracker.getEntry(entry.id) ?? entry
+        await this.tracker.resolveTitleForNotification(entry.id)
       } catch {
         // Best-effort title backfill: never block or drop the notification.
       }
     }
+    if (this.disposed || !this.settings.enableNotifications) return
+    const live = this.tracker.getEntry(entry.id)
+    if (!live) return
+    if (
+      transition.enteredTerminal &&
+      (live.state !== transition.state || !isTerminalState(live.state))
+    ) {
+      return
+    }
     const language = this.uiLanguage()
     if (transition.enteredTerminal) {
-      this.notifyAgentEntry(entry, 'terminal', language)
+      this.notifyAgentEntry(live, 'terminal', language)
     } else if (transition.enteredNeedsAttention) {
-      this.notifyAgentEntry(entry, 'attention', language)
+      this.notifyAgentEntry(live, 'attention', language)
     }
   }
 
@@ -1856,17 +1900,17 @@ export class AgentIslandRuntime {
     kind: 'terminal' | 'attention',
     language: UiLanguage
   ): void {
-    if (!this.settings.enableNotifications) return
+    if (this.disposed || !this.settings.enableNotifications) return
     const itemTitle =
       entry.title?.trim() || entry.workspaceName?.trim() || t(language, 'notify.agentFallback')
     const title = clipText(itemTitle, 70)
     const now = this.now()
-    const burstKey = `${entry.workspaceId ?? ''}\u0000${entry.state}\u0000${title}`
     let cooldownKey: string
     let titleKey: MessageKey
     let bodyKey: MessageKey
     let signature: string | undefined
     if (kind === 'terminal') {
+      if (!isTerminalState(entry.state)) return
       signature = `${entry.state}:${entry.finishedAt ?? entry.updatedAt}`
       if (this.lastTerminalNotifySignature.get(entry.id) === signature) return
       cooldownKey = `agent-terminal:${entry.id}`
@@ -1877,8 +1921,11 @@ export class AgentIslandRuntime {
       titleKey = entry.state === 'blocked' ? 'notify.agentBlockedTitle' : 'notify.agentWaitingTitle'
       bodyKey = 'notify.agentAttentionBody'
     }
-    const previousBurst = this.lastAgentBurstAt.get(burstKey)
+    const workspaceId = entry.workspaceId?.trim() ?? ''
+    const burstKey = workspaceId ? `${workspaceId}\u0000${entry.state}\u0000${title}` : ''
+    const previousBurst = burstKey ? this.lastAgentBurstAt.get(burstKey) : undefined
     const burstSuppressed =
+      Boolean(burstKey) &&
       previousBurst !== undefined &&
       previousBurst.entryId !== entry.id &&
       now >= previousBurst.at &&
@@ -1887,10 +1934,10 @@ export class AgentIslandRuntime {
       if (signature) this.recordTerminalNotifySignature(entry.id, signature)
       return
     }
-    const body = this.nonRepeatingNotifyBody(entry, language, bodyKey)
+    const body = nonRepeatingNotifyBody(entry, title, language, bodyKey)
     const sent = this.notify(cooldownKey, t(language, titleKey, { title }), body)
     if (signature) this.recordTerminalNotifySignature(entry.id, signature)
-    if (sent) this.recordAgentBurst(burstKey, entry.id, now)
+    if (sent && burstKey) this.recordAgentBurst(burstKey, entry.id, now)
   }
 
   private recordTerminalNotifySignature(entryId: string, signature: string): void {
@@ -1899,24 +1946,6 @@ export class AgentIslandRuntime {
       if (oldest !== undefined) this.lastTerminalNotifySignature.delete(oldest)
     }
     this.lastTerminalNotifySignature.set(entryId, signature)
-  }
-
-  /** Notification body fallback that never repeats the item title: uses a
-   *  non-identical subtitle, then agent / workspace context, then localized
-   *  default copy. */
-  private nonRepeatingNotifyBody(
-    item: IslandItemView,
-    language: UiLanguage,
-    defaultKey: MessageKey
-  ): string {
-    const itemTitle = (item.title ?? '').trim()
-    const subtitle = (item.subtitle ?? '').trim()
-    if (subtitle && subtitle !== itemTitle) return clipText(subtitle, 180)
-    for (const candidate of [item.agent, item.workspaceName]) {
-      const value = candidate?.trim()
-      if (value && value !== itemTitle) return clipText(value, 180)
-    }
-    return clipText(t(language, defaultKey), 180)
   }
 
   private recordAgentBurst(key: string, entryId: string, now: number): void {
@@ -1969,13 +1998,13 @@ export class AgentIslandRuntime {
         this.notify(
           `remote-terminal:${item.id}`,
           t(language, 'notify.remoteFailedTitle', { server, title }),
-          this.nonRepeatingNotifyBody(item, language, 'notify.remoteFailedBody')
+          nonRepeatingNotifyBody(item, title, language, 'notify.remoteFailedBody')
         )
       } else {
         this.notify(
           `remote-terminal:${item.id}`,
           t(language, 'notify.remoteDoneTitle', { server, title }),
-          this.nonRepeatingNotifyBody(item, language, 'notify.remoteDoneBody')
+          nonRepeatingNotifyBody(item, title, language, 'notify.remoteDoneBody')
         )
       }
     }

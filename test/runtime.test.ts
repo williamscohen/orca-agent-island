@@ -23,6 +23,7 @@ import {
   isRemoteBotItem,
   makeRemoteBotKey,
   matchBotRecordForAgentItem,
+  nonRepeatingNotifyBody,
   panelStateSignature,
   pruneNotifyCache,
   sanitizeRemoteBotAvatars,
@@ -43,7 +44,7 @@ import {
   type BotAvatarSnapshot
 } from '../src/bot-avatar'
 import { AGENT_BRAND_PNG_DATA_URIS } from '../src/agent-brand-icons.generated'
-import { MAX_LINE_BYTES, decodeHelperLine, decodeWorkerLine } from '../src/protocol'
+import { MAX_LINE_BYTES, clipText, decodeHelperLine, decodeWorkerLine } from '../src/protocol'
 import type {
   HelperPlatform,
   IslandActionResult,
@@ -5298,5 +5299,318 @@ describe('Issue #33 notification defaults, title backfill and dedupe', () => {
     expect(map.has('newest')).toBe(true)
     expect(map.has('key-0')).toBe(true)
     expect(map.has(`key-${NOTIFY_CACHE_LIMIT - 1}`)).toBe(false)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// PR #34 Round 2: async races, lifecycle guards and edge-case dedupe
+// ---------------------------------------------------------------------------
+
+describe('PR #34 Round 2 notification races and edge cases', () => {
+  function fallbackWorkspace(): Record<string, unknown> {
+    return {
+      id: 'w1',
+      kind: 'worktree',
+      name: 'my-workspace',
+      path: '/work/my-workspace',
+      branch: 'main',
+      status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: clock.t }
+    }
+  }
+
+  async function flushMicrotasks(): Promise<void> {
+    for (let index = 0; index < 4; index += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
+
+  function setupDeferredTitleLookup() {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, {
+      workspaces: [fallbackWorkspace()],
+      agents: { w1: [] },
+      sessions: []
+    })
+    let deferredResolve: ((value: { agents: unknown[] }) => void) | null = null
+    let deferNext = false
+    mock.host.on('agents.list', (params) => {
+      const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+      if (deferNext && workspaceId === 'w1') {
+        deferNext = false
+        return new Promise<{ agents: unknown[] }>((resolve) => {
+          deferredResolve = resolve as (value: { agents: unknown[] }) => void
+        })
+      }
+      return { agents: [] }
+    })
+    return {
+      mock,
+      defer: () => {
+        deferNext = true
+      },
+      get resolve() {
+        return deferredResolve
+      }
+    }
+  }
+
+  const fallbackDoneEvent = (overrides: Record<string, unknown> = {}) =>
+    agentEvent({
+      workspaceId: 'w1',
+      paneKey: 'pane-race',
+      terminalId: 't-race',
+      title: undefined,
+      state: 'done',
+      receivedAt: clock.t + 100,
+      ...overrides
+    })
+
+  it('does not notify a stale completion after the agent returns to working during title backfill', async () => {
+    const setup = setupDeferredTitleLookup()
+    const runtime = await boot(setup.mock, createFakeCli())
+    setup.defer()
+    await setup.mock.emit('agent.status.changed', fallbackDoneEvent())
+    await waitFor(() => setup.resolve !== null)
+
+    await setup.mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-race',
+        terminalId: 't-race',
+        title: undefined,
+        state: 'working',
+        receivedAt: clock.t + 200
+      })
+    )
+    setup.resolve!({ agents: [] })
+    await flushMicrotasks()
+    expect(setup.mock.host.callsOf('notifications.show')).toEqual([])
+    expect(
+      runtime.getState().items.find((item) => item.terminalId === 't-race')?.state
+    ).toBe('working')
+  })
+
+  it('does not notify when disposed while title backfill is pending', async () => {
+    const setup = setupDeferredTitleLookup()
+    const runtime = await boot(setup.mock, createFakeCli())
+    setup.defer()
+    await setup.mock.emit('agent.status.changed', fallbackDoneEvent())
+    await waitFor(() => setup.resolve !== null)
+
+    await runtime.dispose()
+    setup.resolve!({ agents: [] })
+    await flushMicrotasks()
+    expect(setup.mock.host.callsOf('notifications.show')).toEqual([])
+  })
+
+  it('does not notify when the workspace is removed while title backfill is pending', async () => {
+    const setup = setupDeferredTitleLookup()
+    const runtime = await boot(setup.mock, createFakeCli())
+    setup.defer()
+    await setup.mock.emit('agent.status.changed', fallbackDoneEvent())
+    await waitFor(() => setup.resolve !== null)
+
+    await setup.mock.emit('workspace.removed', {
+      workspaceId: 'w1',
+      kind: 'worktree',
+      path: '/work/my-workspace'
+    })
+    setup.resolve!({ agents: [] })
+    await flushMicrotasks()
+    expect(setup.mock.host.callsOf('notifications.show')).toEqual([])
+    expect(runtime.getState().items).toEqual([])
+  })
+
+  it('skips redundant agents.list lookups for an already-notified terminal signature', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, {
+      workspaces: [fallbackWorkspace()],
+      agents: { w1: [] },
+      sessions: []
+    })
+    mock.host.on('agents.list', (params) => {
+      const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+      return { agents: workspaceId === 'w1' ? [] : [] }
+    })
+    await boot(mock, createFakeCli())
+    await mock.emit('agent.status.changed', fallbackDoneEvent())
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    await flushMicrotasks()
+
+    clock.t += 10_000
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w1',
+        paneKey: 'pane-race',
+        terminalId: 't-race',
+        title: undefined,
+        state: 'working',
+        receivedAt: clock.t
+      })
+    )
+    await flushMicrotasks()
+    const callsBeforeDuplicate = mock.host.callsOf('agents.list').length
+    await mock.emit(
+      'agent.status.changed',
+      fallbackDoneEvent({ receivedAt: clock.t - 9_900 })
+    )
+    await flushMicrotasks()
+    const addedCalls = mock.host.callsOf('agents.list').length - callsBeforeDuplicate
+    // Only the bounded event backfill may run; the pre-await signature guard
+    // avoids a second resolveTitleForNotification RPC.
+    expect(addedCalls).toBeLessThanOrEqual(1)
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(1)
+  })
+
+  it('does not suppress bursts across entries without a workspaceId', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    await boot(mock, createFakeCli())
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: null,
+        paneKey: 'pane-no-ws-1',
+        terminalId: 't-no-ws-1',
+        title: 'Shared fallback title',
+        state: 'done',
+        receivedAt: clock.t + 10
+      })
+    )
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: null,
+        paneKey: 'pane-no-ws-2',
+        terminalId: 't-no-ws-2',
+        title: 'Shared fallback title',
+        state: 'done',
+        receivedAt: clock.t + 20
+      })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
+  })
+
+  it('never repeats the effective displayed or clipped title in a notification body', () => {
+    const enDone = t('en', 'notify.agentDoneBody')
+    const enRemote = t('en', 'notify.remoteDoneBody')
+    expect(
+      nonRepeatingNotifyBody(
+        { title: '', workspaceName: 'my-workspace' },
+        'my-workspace',
+        'en',
+        'notify.agentDoneBody'
+      )
+    ).toBe(enDone)
+    expect(
+      nonRepeatingNotifyBody(
+        { title: '', workspaceName: 'my-workspace', subtitle: 'my-workspace' },
+        'my-workspace',
+        'en',
+        'notify.agentDoneBody'
+      )
+    ).toBe(enDone)
+    const longTitle = 'Ship notification dedupe across panes and workspaces safely'
+    const clipped70 = clipText(longTitle, 70)
+    const clipped60 = clipText(longTitle, 60)
+    expect(
+      nonRepeatingNotifyBody(
+        { title: longTitle, subtitle: longTitle },
+        clipped70,
+        'en',
+        'notify.agentDoneBody'
+      )
+    ).toBe(enDone)
+    expect(
+      nonRepeatingNotifyBody(
+        { title: longTitle, subtitle: clipped70 },
+        clipped70,
+        'en',
+        'notify.agentDoneBody'
+      )
+    ).toBe(enDone)
+    expect(
+      nonRepeatingNotifyBody(
+        { title: 'Task', subtitle: 'my-workspace', agent: 'claude' },
+        'Task',
+        'en',
+        'notify.agentDoneBody'
+      )
+    ).toBe('my-workspace')
+    expect(
+      nonRepeatingNotifyBody(
+        { title: 'Task', agent: 'claude', workspaceName: 'my-workspace' },
+        'Task',
+        'en',
+        'notify.agentDoneBody'
+      )
+    ).toBe('claude')
+    expect(
+      nonRepeatingNotifyBody(
+        { title: '', workspaceName: 'my-workspace', subtitle: 'my-workspace' },
+        'my-workspace',
+        'en',
+        'notify.remoteDoneBody'
+      )
+    ).toBe(enRemote)
+    expect(
+      nonRepeatingNotifyBody(
+        { title: longTitle, subtitle: longTitle },
+        clipped60,
+        'en',
+        'notify.remoteDoneBody'
+      )
+    ).toBe(enRemote)
+  })
+
+  it('evicts the oldest burst entry when the burst cache is full', async () => {
+    const mock = createMockOrca({ settings: { enableNotifications: true } })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    await boot(mock, createFakeCli())
+    for (let index = 0; index <= NOTIFY_CACHE_LIMIT; index += 1) {
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: `w-burst-${index}`,
+          paneKey: `pane-burst-${index}`,
+          terminalId: `t-burst-${index}`,
+          title: `Task ${index}`,
+          state: 'done',
+          receivedAt: clock.t + index
+        })
+      )
+    }
+    await waitFor(() => mock.host.callsOf('notifications.show').length === NOTIFY_CACHE_LIMIT + 1)
+
+    // The oldest burst key was evicted, so another entry with the same key notifies.
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: 'w-burst-0',
+        paneKey: 'pane-burst-dup-0',
+        terminalId: 't-burst-dup-0',
+        title: 'Task 0',
+        state: 'done',
+        receivedAt: clock.t + 200
+      })
+    )
+    await waitFor(() => mock.host.callsOf('notifications.show').length === NOTIFY_CACHE_LIMIT + 2)
+
+    // The newest key is still cached and suppresses the duplicate burst.
+    await mock.emit(
+      'agent.status.changed',
+      agentEvent({
+        workspaceId: `w-burst-${NOTIFY_CACHE_LIMIT}`,
+        paneKey: 'pane-burst-dup-last',
+        terminalId: 't-burst-dup-last',
+        title: `Task ${NOTIFY_CACHE_LIMIT}`,
+        state: 'done',
+        receivedAt: clock.t + 210
+      })
+    )
+    await flushMicrotasks()
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(NOTIFY_CACHE_LIMIT + 2)
   })
 })

@@ -3125,15 +3125,24 @@ function basename(path2) {
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] || trimmed;
 }
+function stripTrailingSeparators(value) {
+  const trimmed = value.trim();
+  if (/^[\\/]+$/.test(trimmed)) return trimmed[0];
+  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return trimmed.slice(0, 3);
+  return trimmed.replace(/[\\/]+$/, "");
+}
 function isDirectoryLikeTitle(title, workspace) {
   const trimmed = title.trim();
   if (!trimmed) return false;
-  if (/[\\/]/.test(trimmed) || /^[a-zA-Z]:/.test(trimmed) || trimmed.startsWith("~")) return true;
   const name = workspace?.name?.trim();
   if (name && trimmed === name) return true;
   const path2 = workspace?.path?.trim();
-  if (path2 && trimmed === basename(path2)) return true;
-  return false;
+  if (path2) {
+    if (trimmed === basename(path2)) return true;
+    if (stripTrailingSeparators(trimmed) === stripTrailingSeparators(path2)) return true;
+  }
+  if (trimmed === "~") return true;
+  return /^(?:[a-zA-Z]:[\\/]|\\\\|\/|~[\\/]|\.{1,2}[\\/])/.test(trimmed);
 }
 function subtitleFor(workspaceName, effectiveTitle) {
   const name = workspaceName?.trim();
@@ -3769,6 +3778,7 @@ var AgentTracker = class {
   /** Best-effort, bounded title backfill used right before a terminal
    *  notification. Never throws and never delays longer than `timeoutMs`. */
   async resolveTitleForNotification(id, timeoutMs = 500) {
+    if (this.disposed) return void 0;
     const entry = this.entries.get(id);
     if (!entry || !entry.titleFallback) return void 0;
     try {
@@ -3779,7 +3789,6 @@ var AgentTracker = class {
         return this.view(entry);
       }
       if (!entry.workspaceId || !this.host.has("agents.list")) return void 0;
-      const workspace = this.workspaces.get(entry.workspaceId);
       let timer;
       const timeout = new Promise((resolve2) => {
         timer = setTimeout(() => resolve2(null), Math.max(0, timeoutMs));
@@ -3788,12 +3797,22 @@ var AgentTracker = class {
       });
       try {
         const rows = await Promise.race([this.callAgents(entry.workspaceId), timeout]);
-        if (!rows) return entry.titleFallback ? void 0 : this.view(entry);
-        const match = this.matchRowForEntry(entry, rows);
-        if (!match) return entry.titleFallback ? void 0 : this.view(entry);
-        const changed = this.applyRowTitleBackfill(entry, match, workspace);
+        if (this.disposed) return void 0;
+        const live = this.entries.get(id);
+        if (!live || live !== entry) return void 0;
+        if (!rows) return live.titleFallback ? void 0 : this.view(live);
+        const match = this.matchRowForEntry(live, rows);
+        if (!match) return live.titleFallback ? void 0 : this.view(live);
+        let changed = false;
+        const agentName = match.agent?.trim();
+        if (!live.agent && agentName) {
+          live.agent = agentName.slice(0, 128);
+          changed = true;
+        }
+        const liveWorkspace = live.workspaceId ? this.workspaces.get(live.workspaceId) : void 0;
+        if (this.applyRowTitleBackfill(live, match, liveWorkspace)) changed = true;
         if (changed) this.emitChange("agent-backfill");
-        return entry.titleFallback ? void 0 : this.view(entry);
+        return live.titleFallback ? void 0 : this.view(live);
       } finally {
         if (timer) clearTimeout(timer);
       }
@@ -3965,6 +3984,7 @@ var AgentTracker = class {
     this.emitChange("workspace-created");
     if (!this.host.has("agents.list")) return;
     let filledExisting = false;
+    const workspace = this.workspaces.get(listedId);
     try {
       const rows = await this.callAgents(listedId);
       for (const agent of rows) {
@@ -3972,11 +3992,22 @@ var AgentTracker = class {
         const id = `agent:${listedId}:${agent.terminalId}`;
         const existing = this.entries.get(id);
         if (existing) {
+          let changed = false;
           const agentName = agent.agent?.trim();
           if (!existing.agent && agentName) {
             existing.agent = agentName.slice(0, 128);
-            filledExisting = true;
+            changed = true;
           }
+          if (workspace?.name && existing.workspaceName !== workspace.name) {
+            existing.workspaceName = workspace.name;
+            if (workspace.path) existing.workspacePath = workspace.path;
+            this.syncEntrySubtitle(existing);
+            changed = true;
+          }
+          if (existing.titleFallback && this.applyRowTitleBackfill(existing, agent, workspace)) {
+            changed = true;
+          }
+          if (changed) filledExisting = true;
           continue;
         }
         const event = {
@@ -10104,6 +10135,19 @@ function pruneNotifyCache(map, now, limit = NOTIFY_CACHE_LIMIT, ttlMs = NOTIFY_C
     map.delete(oldestKey);
   }
 }
+function nonRepeatingNotifyBody(item, effectiveTitle, language, defaultKey) {
+  const shownTitle = effectiveTitle.trim();
+  const itemTitle = (item.title ?? "").trim();
+  const subtitle = (item.subtitle ?? "").trim();
+  if (subtitle && subtitle !== itemTitle && subtitle !== shownTitle) {
+    return clipText(subtitle, 180);
+  }
+  for (const candidate of [item.agent, item.workspaceName]) {
+    const value = candidate?.trim();
+    if (value && value !== itemTitle && value !== shownTitle) return clipText(value, 180);
+  }
+  return clipText(t(language, defaultKey), 180);
+}
 function sanitizeRemoteKeyPart(value) {
   return value.replace(REMOTE_BOT_KEY_INVALID_RUN, "_").replace(/^_+|_+$/g, "").slice(0, MAX_REMOTE_BOT_AVATAR_KEY_LENGTH);
 }
@@ -11300,7 +11344,11 @@ var AgentIslandRuntime = class {
         this.log(`订阅事件 ${event} 失败：${describeError5(error)}`);
       }
     };
-    on("agent.status.changed", (payload) => this.onAgentStatusChanged(payload));
+    on("agent.status.changed", (payload) => {
+      void this.onAgentStatusChanged(payload).catch(
+        (error) => this.log(`agent.status.changed 处理失败：${describeError5(error)}`)
+      );
+    });
     on("workspace.created", (payload) => {
       void this.tracker.handleWorkspaceCreated(payload).catch((error) => this.log(`workspace.created 处理失败：${describeError5(error)}`));
     });
@@ -11327,34 +11375,42 @@ var AgentIslandRuntime = class {
       this.log(`agent.status.changed 处理失败：${describeError5(error)}`);
       return;
     }
-    if (!this.settings.enableNotifications) return;
-    let entry = transition.entry;
+    if (this.disposed || !this.settings.enableNotifications) return;
+    const entry = transition.entry;
+    const terminalSignature = transition.enteredTerminal ? `${entry.state}:${entry.finishedAt ?? entry.updatedAt}` : null;
+    if (terminalSignature && this.lastTerminalNotifySignature.get(entry.id) === terminalSignature) {
+      return;
+    }
     if (transition.enteredTerminal && this.tracker.hasTitleFallback(entry.id) && this.host.has("agents.list")) {
       try {
-        const resolved = await this.tracker.resolveTitleForNotification(entry.id);
-        if (resolved) entry = resolved;
-        else entry = this.tracker.getEntry(entry.id) ?? entry;
+        await this.tracker.resolveTitleForNotification(entry.id);
       } catch {
       }
     }
+    if (this.disposed || !this.settings.enableNotifications) return;
+    const live = this.tracker.getEntry(entry.id);
+    if (!live) return;
+    if (transition.enteredTerminal && (live.state !== transition.state || !isTerminalState(live.state))) {
+      return;
+    }
     const language = this.uiLanguage();
     if (transition.enteredTerminal) {
-      this.notifyAgentEntry(entry, "terminal", language);
+      this.notifyAgentEntry(live, "terminal", language);
     } else if (transition.enteredNeedsAttention) {
-      this.notifyAgentEntry(entry, "attention", language);
+      this.notifyAgentEntry(live, "attention", language);
     }
   }
   notifyAgentEntry(entry, kind, language) {
-    if (!this.settings.enableNotifications) return;
+    if (this.disposed || !this.settings.enableNotifications) return;
     const itemTitle = entry.title?.trim() || entry.workspaceName?.trim() || t(language, "notify.agentFallback");
     const title = clipText(itemTitle, 70);
     const now = this.now();
-    const burstKey = `${entry.workspaceId ?? ""}\0${entry.state}\0${title}`;
     let cooldownKey;
     let titleKey;
     let bodyKey;
     let signature;
     if (kind === "terminal") {
+      if (!isTerminalState(entry.state)) return;
       signature = `${entry.state}:${entry.finishedAt ?? entry.updatedAt}`;
       if (this.lastTerminalNotifySignature.get(entry.id) === signature) return;
       cooldownKey = `agent-terminal:${entry.id}`;
@@ -11365,16 +11421,18 @@ var AgentIslandRuntime = class {
       titleKey = entry.state === "blocked" ? "notify.agentBlockedTitle" : "notify.agentWaitingTitle";
       bodyKey = "notify.agentAttentionBody";
     }
-    const previousBurst = this.lastAgentBurstAt.get(burstKey);
-    const burstSuppressed = previousBurst !== void 0 && previousBurst.entryId !== entry.id && now >= previousBurst.at && now - previousBurst.at < NOTIFY_BURST_WINDOW_MS;
+    const workspaceId = entry.workspaceId?.trim() ?? "";
+    const burstKey = workspaceId ? `${workspaceId}\0${entry.state}\0${title}` : "";
+    const previousBurst = burstKey ? this.lastAgentBurstAt.get(burstKey) : void 0;
+    const burstSuppressed = Boolean(burstKey) && previousBurst !== void 0 && previousBurst.entryId !== entry.id && now >= previousBurst.at && now - previousBurst.at < NOTIFY_BURST_WINDOW_MS;
     if (burstSuppressed) {
       if (signature) this.recordTerminalNotifySignature(entry.id, signature);
       return;
     }
-    const body = this.nonRepeatingNotifyBody(entry, language, bodyKey);
+    const body = nonRepeatingNotifyBody(entry, title, language, bodyKey);
     const sent = this.notify(cooldownKey, t(language, titleKey, { title }), body);
     if (signature) this.recordTerminalNotifySignature(entry.id, signature);
-    if (sent) this.recordAgentBurst(burstKey, entry.id, now);
+    if (sent && burstKey) this.recordAgentBurst(burstKey, entry.id, now);
   }
   recordTerminalNotifySignature(entryId, signature) {
     if (this.lastTerminalNotifySignature.size >= NOTIFY_CACHE_LIMIT) {
@@ -11382,19 +11440,6 @@ var AgentIslandRuntime = class {
       if (oldest !== void 0) this.lastTerminalNotifySignature.delete(oldest);
     }
     this.lastTerminalNotifySignature.set(entryId, signature);
-  }
-  /** Notification body fallback that never repeats the item title: uses a
-   *  non-identical subtitle, then agent / workspace context, then localized
-   *  default copy. */
-  nonRepeatingNotifyBody(item, language, defaultKey) {
-    const itemTitle = (item.title ?? "").trim();
-    const subtitle = (item.subtitle ?? "").trim();
-    if (subtitle && subtitle !== itemTitle) return clipText(subtitle, 180);
-    for (const candidate of [item.agent, item.workspaceName]) {
-      const value = candidate?.trim();
-      if (value && value !== itemTitle) return clipText(value, 180);
-    }
-    return clipText(t(language, defaultKey), 180);
   }
   recordAgentBurst(key, entryId, now) {
     if (this.lastAgentBurstAt.size >= NOTIFY_CACHE_LIMIT) {
@@ -11438,13 +11483,13 @@ var AgentIslandRuntime = class {
         this.notify(
           `remote-terminal:${item.id}`,
           t(language, "notify.remoteFailedTitle", { server, title }),
-          this.nonRepeatingNotifyBody(item, language, "notify.remoteFailedBody")
+          nonRepeatingNotifyBody(item, title, language, "notify.remoteFailedBody")
         );
       } else {
         this.notify(
           `remote-terminal:${item.id}`,
           t(language, "notify.remoteDoneTitle", { server, title }),
-          this.nonRepeatingNotifyBody(item, language, "notify.remoteDoneBody")
+          nonRepeatingNotifyBody(item, title, language, "notify.remoteDoneBody")
         );
       }
     }
@@ -12217,6 +12262,7 @@ export {
   isValidRemoteBotOverrideAvatar,
   makeRemoteBotKey,
   matchBotRecordForAgentItem,
+  nonRepeatingNotifyBody,
   normalizeHelperPath,
   panelStateSignature,
   pruneNotifyCache,

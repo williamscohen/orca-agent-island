@@ -610,6 +610,19 @@ html.light .brand-mark {
   object-fit: contain;
 }
 
+/* Full-bleed brand PNGs (opaque / rounded-square app-icon tiles): fill the
+   whole circle like real Bot avatars, clipping the square corners/frame. */
+.item-avatar-brand-img.item-avatar-brand-fullbleed {
+  box-shadow: none;
+}
+
+.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
 .item-avatar-svg {
   display: block;
   flex: none;
@@ -1524,46 +1537,57 @@ html.light .brand-mark {
         lightBackdrop: false
       },
       ante: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       antigravity: {
         lightBackdrop: false
       },
       aug: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       autohand: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       cline: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       codebuddy: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       codebuff: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "command-code": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       continue: {
         lightBackdrop: true
       },
       crush: {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       cursor: {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       devin: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       dsh: {
         lightBackdrop: false
       },
       freebuff: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       gemini: {
         lightBackdrop: false
@@ -1572,22 +1596,28 @@ html.light .brand-mark {
         lightBackdrop: true
       },
       hermes: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       jcode: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       kimi: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       kiro: {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       "mimo-code": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "minimax-code": {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       "mistral-vibe": {
         lightBackdrop: false
@@ -1602,13 +1632,16 @@ html.light .brand-mark {
         lightBackdrop: false
       },
       "prime-agent": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       qoder: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "qoder-cn": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "qwen-code": {
         lightBackdrop: false
@@ -1620,10 +1653,12 @@ html.light .brand-mark {
         lightBackdrop: false
       },
       trae: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       zcode: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       }
     },
     aliases: {
@@ -1655,6 +1690,7 @@ html.light .brand-mark {
       pidev: "pi",
       omp: "omp",
       ompsh: "omp",
+      ohmypi: "omp",
       kilo: "kilo",
       kilocode: "kilo",
       kilocli: "kilo",
@@ -1667,6 +1703,7 @@ html.light .brand-mark {
       deepseek: "dsh",
       deepseekharness: "dsh",
       dshtui: "dsh",
+      dst: "dsh",
       cursor: "cursor",
       cursoragent: "cursor",
       cursorcli: "cursor",
@@ -1718,6 +1755,7 @@ html.light .brand-mark {
       minimaxcode: "minimax-code",
       minimax: "minimax-code",
       minimaxai: "minimax-code",
+      mcode: "minimax-code",
       continue: "continue",
       continuecli: "continue",
       continuedev: "continue",
@@ -1767,6 +1805,11 @@ html.light .brand-mark {
       Object.keys(data.png).map((key) => [key, data.png[key]?.lightBackdrop === true])
     )
   );
+  var AGENT_BRAND_PNG_FULL_BLEED = nullProtoFrozen(
+    Object.fromEntries(
+      Object.keys(data.png).map((key) => [key, data.png[key]?.fullBleed === true])
+    )
+  );
   var AGENT_BRAND_ALIASES = nullProtoFrozen(
     data.aliases
   );
@@ -1804,6 +1847,10 @@ html.light .brand-mark {
       if (resolved) return resolved;
     }
     return null;
+  }
+  function isFullBleedBrandAvatarKey(avatarKey) {
+    if (typeof avatarKey !== "string" || !avatarKey.startsWith("brand:")) return false;
+    return AGENT_BRAND_PNG_FULL_BLEED[avatarKey.slice("brand:".length)] === true;
   }
   function buildAgentBrandSvgMarkup(key, className) {
     const icon2 = SVG_BRAND_ICONS[key];
@@ -1873,7 +1920,8 @@ html.light .brand-mark {
     const isBrandKey = key.startsWith("brand:");
     if (isSafePanelAvatarUri(uri)) {
       if (isBrandKey) {
-        return `<span class="item-avatar item-avatar-brand-img" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
+        const fullBleedClass = isFullBleedBrandAvatarKey(key) ? " item-avatar-brand-fullbleed" : "";
+        return `<span class="item-avatar item-avatar-brand-img${fullBleedClass}" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
       }
       return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
     }

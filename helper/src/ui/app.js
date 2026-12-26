@@ -84,6 +84,7 @@
     pidev: "pi",
     omp: "omp",
     ompsh: "omp",
+    ohmypi: "omp",
     kilo: "kilo",
     kilocode: "kilo",
     kilocli: "kilo",
@@ -96,6 +97,7 @@
     deepseek: "dsh",
     deepseekharness: "dsh",
     dshtui: "dsh",
+    dst: "dsh",
     cursor: "cursor",
     cursoragent: "cursor",
     cursorcli: "cursor",
@@ -147,6 +149,7 @@
     minimaxcode: "minimax-code",
     minimax: "minimax-code",
     minimaxai: "minimax-code",
+    mcode: "minimax-code",
     continue: "continue",
     continuecli: "continue",
     continuedev: "continue",
@@ -176,6 +179,35 @@
     primeagent: "prime-agent",
     primeintellect: "prime-agent",
     reasonix: "reasonix"
+  }));
+
+  /* Brand PNG keys adapted to the full-bleed circular avatar treatment (100%
+     cover like real Bot avatars) instead of the default 68% contained mark on
+     a neutral circle. Mirrors AGENT_BRAND_PNG_FULL_BLEED in
+     src/agent-brand-data.json (opaque / rounded-square app-icon tiles). */
+  var BRAND_FULL_BLEED = Object.freeze(Object.assign(Object.create(null), {
+    ante: true,
+    aug: true,
+    autohand: true,
+    cline: true,
+    codebuddy: true,
+    codebuff: true,
+    'command-code': true,
+    crush: true,
+    cursor: true,
+    devin: true,
+    freebuff: true,
+    hermes: true,
+    jcode: true,
+    kimi: true,
+    kiro: true,
+    'mimo-code': true,
+    'minimax-code': true,
+    'prime-agent': true,
+    qoder: true,
+    'qoder-cn': true,
+    trae: true,
+    zcode: true
   }));
 
   var DEFAULT_AVATAR_BG = '#b3dbf4';
@@ -594,6 +626,10 @@
     return typeof key === 'string' && key.indexOf('brand:') === 0;
   }
 
+  function isFullBleedBrandKey(key) {
+    return isBrandAvatarKey(key) && hasOwn(BRAND_FULL_BLEED, key.slice(6));
+  }
+
   function avatarMode(item, name) {
     var key = isValidAvatarKey(item.avatarKey) ? item.avatarKey : null;
     var brandKey = isBrandAvatarKey(key);
@@ -605,7 +641,8 @@
             kind: 'brand-image',
             key: key,
             uri: uri,
-            bg: isValidAvatarBg(item.avatarBg) ? item.avatarBg : ''
+            bg: isValidAvatarBg(item.avatarBg) ? item.avatarBg : '',
+            fullBleed: isFullBleedBrandKey(key)
           };
         }
         return {
@@ -656,7 +693,7 @@
       appendAvatarImage(container, item, name, isRow, mode);
     } else if (mode.kind === 'brand-image') {
       container.setAttribute('data-avatar-key', mode.key);
-      container.className = baseClass + ' avatar-brand-img';
+      container.className = baseClass + ' avatar-brand-img' + (mode.fullBleed ? ' avatar-brand-fullbleed' : '');
       if (mode.bg) {
         container.style.backgroundColor = mode.bg;
       }

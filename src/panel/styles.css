@@ -603,6 +603,19 @@ html.light .brand-mark {
   object-fit: contain;
 }
 
+/* Full-bleed brand PNGs (opaque / rounded-square app-icon tiles): fill the
+   whole circle like real Bot avatars, clipping the square corners/frame. */
+.item-avatar-brand-img.item-avatar-brand-fullbleed {
+  box-shadow: none;
+}
+
+.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
 .item-avatar-svg {
   display: block;
   flex: none;

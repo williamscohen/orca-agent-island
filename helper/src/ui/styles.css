@@ -327,6 +327,21 @@ body {
   border-radius: 0;
 }
 
+/* Full-bleed brand PNGs (opaque / rounded-square app-icon tiles): fill the
+   whole circle like real Bot avatars, clipping the square corners/frame. */
+.avatar-brand-img.avatar-brand-fullbleed,
+.row-avatar.avatar-brand-img.avatar-brand-fullbleed {
+  box-shadow: none;
+}
+
+.avatar-brand-img.avatar-brand-fullbleed .avatar-img,
+.row-avatar.avatar-brand-img.avatar-brand-fullbleed .avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
 .avatar-emoji,
 .row-avatar.avatar-emoji {
   background: transparent;

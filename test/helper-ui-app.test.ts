@@ -1301,37 +1301,51 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
       const avatar = rowFor(id).querySelector('.row-avatar')!
       expect(avatar.className).toContain('avatar-brand-img')
       expect(avatar.className).not.toContain('avatar-brand-pending')
+      expect(avatar.className).not.toContain('avatar-brand-fullbleed')
       expect(avatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
       expect(avatar.style.backgroundColor).toBe('')
       const slotAvatar = slotFor(id).querySelector('.avatar')!
       expect(slotAvatar.className).toContain('avatar-brand-img')
+      expect(slotAvatar.className).not.toContain('avatar-brand-fullbleed')
       expect(slotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
     }
     // A light-backdrop brand carries its validated avatarBg on the neutral circle.
     expect(app.window.__agentIsland.setAvatar('brand:hermes', SAFE_WEBP_URI)).toBe(true)
     const hermesRowAvatar = rowFor('hermes-agent').querySelector('.row-avatar')!
     expect(hermesRowAvatar.className).toContain('avatar-brand-img')
+    expect(hermesRowAvatar.className).toContain('avatar-brand-fullbleed')
     expect(hermesRowAvatar.style.backgroundColor).toBe('#f8fafc')
     expect(hermesRowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+    const hermesSlotAvatar = slotFor('hermes-agent').querySelector('.avatar')!
+    expect(hermesSlotAvatar.className).toContain('avatar-brand-fullbleed')
 
     // Bot rows use the same brand:<key> path in both the card and the capsule.
     expect(app.window.__agentIsland.setAvatar('brand:antigravity', SAFE_PNG_URI)).toBe(true)
     const antigravityBotAvatar = rowFor('antigravity-bot').querySelector('.row-avatar')!
     expect(antigravityBotAvatar.className).toContain('avatar-brand-img')
+    expect(antigravityBotAvatar.className).not.toContain('avatar-brand-fullbleed')
     expect(antigravityBotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
     const antigravitySlotAvatar = slotFor('antigravity-bot').querySelector('.avatar')!
     expect(antigravitySlotAvatar.className).toContain('avatar-brand-img')
+    expect(antigravitySlotAvatar.className).not.toContain('avatar-brand-fullbleed')
     expect(antigravitySlotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
     const hermesBotAvatar = rowFor('hermes-bot').querySelector('.row-avatar')!
     expect(hermesBotAvatar.className).toContain('avatar-brand-img')
+    expect(hermesBotAvatar.className).toContain('avatar-brand-fullbleed')
     expect(hermesBotAvatar.style.backgroundColor).toBe('#f8fafc')
     expect(hermesBotAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+    const hermesBotSlotAvatar = slotFor('hermes-bot').querySelector('.avatar')!
+    expect(hermesBotSlotAvatar.className).toContain('avatar-brand-fullbleed')
 
     const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
     expect(css).toContain('.avatar-brand-img .avatar-img')
     expect(css).toContain('object-fit: contain;')
     expect(css).toContain('width: 68%;')
     expect(css).toContain('object-fit: cover;')
+    expect(css).toContain('.avatar-brand-img.avatar-brand-fullbleed .avatar-img')
+    expect(css).toContain('.row-avatar.avatar-brand-img.avatar-brand-fullbleed .avatar-img')
+    expect(css).toContain('width: 100%;')
+    expect(css).toContain('height: 100%;')
   })
 
   it('prefers the real Bot name once an Agent-looking item gets a cached avatar, updating names in place', () => {

@@ -1065,6 +1065,9 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(panelStyles).toContain('object-fit: contain;')
     expect(panelStyles).toContain('width: 68%;')
     expect(panelStyles).toContain('height: 68%;')
+    expect(panelStyles).toContain('.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img')
+    expect(panelStyles).toContain('width: 100%;')
+    expect(panelStyles).toContain('height: 100%;')
     // The full HTML uses no external URLs or lazy-loaded data images.
     expect(html).not.toContain('loading="lazy"')
     const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
@@ -1121,6 +1124,12 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(brandImages).toHaveLength(2)
     expect(brandImages[0].attrs.style).toBeUndefined()
     expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
+    // Opaque/framed square tiles (Hermes) render full-bleed as a circle;
+    // transparent marks (Antigravity) keep the 68% contained treatment.
+    expect(brandImages[0].attrs.class).toBe('item-avatar item-avatar-brand-img')
+    expect(brandImages[1].attrs.class).toBe(
+      'item-avatar item-avatar-brand-img item-avatar-brand-fullbleed'
+    )
     for (const avatar of brandImages) {
       const img = allElements(avatar).find((el) => el.tag === 'img')!
       expect(img.attrs.class).toBe('item-avatar-img')
@@ -1184,6 +1193,10 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     assertSafeAvatarDom(doc, html)
     const brandImages = byClass(doc, 'item-avatar-brand-img')
     expect(brandImages).toHaveLength(2)
+    expect(brandImages[0].attrs.class).toBe('item-avatar item-avatar-brand-img')
+    expect(brandImages[1].attrs.class).toBe(
+      'item-avatar item-avatar-brand-img item-avatar-brand-fullbleed'
+    )
     expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
     for (const avatar of brandImages) {
       const img = allElements(avatar).find((el) => el.tag === 'img')!

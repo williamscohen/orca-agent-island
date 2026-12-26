@@ -547,7 +547,7 @@ describe('agent events, unread marks and notifications', () => {
     })
     await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-new:t9'))
     const created = runtime.getState().items.find((item) => item.id === 'agent:w-new:t9')!
-    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working' })
+    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working', agent: 'codex' })
     expect(created.target).toEqual({ type: 'terminal', workspaceId: 'w-new', terminalId: 't9' })
 
     // Removing the first workspace drops its entries.
@@ -2512,6 +2512,39 @@ describe('bot item dedupe rules', () => {
     const kept = dedupeBotItems([own], [botChat({ avatarKey: 'brand:antigravity', avatarBg: '#f8fafc' })])
     expect(kept[0]).toMatchObject({ avatarKey: 'mascot:A1', avatarBg: '#112233' })
     expect(kept[0].avatarEmoji).toBeUndefined()
+  })
+
+  it('keeps a live Agent SVG brand ahead of an inherited Bot chat avatar', () => {
+    // Claude/Codex-style SVG brands render inline from the live Agent kind,
+    // so an inherited PNG/mascot/emoji avatar must never hide them.
+    const claudeAgent = agentPane({ id: 'agent:pane:claude-svg', agent: 'claude' })
+    const inherited = dedupeBotItems(
+      [claudeAgent],
+      [botChat({ avatarKey: 'brand:antigravity', avatarBg: '#f8fafc', avatarEmoji: '🦄' })]
+    )
+    expect(inherited).toHaveLength(1)
+    expect(inherited[0]).toMatchObject({ id: 'agent:pane:claude-svg', agent: 'claude' })
+    expect(inherited[0].avatarKey).toBeUndefined()
+    expect(inherited[0].avatarBg).toBeUndefined()
+    expect(inherited[0].avatarEmoji).toBeUndefined()
+
+    const codexAgent = agentPane({ id: 'agent:pane:codex-svg', agent: 'codex' })
+    const withPngBot = dedupeBotItems(
+      [codexAgent],
+      [botChat({ avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })]
+    )
+    expect(withPngBot[0]).toMatchObject({ id: 'agent:pane:codex-svg', agent: 'codex' })
+    expect(withPngBot[0].avatarKey).toBeUndefined()
+
+    // PNG brand marks arrive as avatarKey on the live row and still win too.
+    const pngAgent = agentPane({
+      id: 'agent:pane:hermes-png',
+      agent: 'hermes',
+      avatarKey: 'brand:hermes',
+      avatarBg: '#f8fafc'
+    })
+    const keptPng = dedupeBotItems([pngAgent], [botChat({ avatarKey: 'brand:antigravity' })])
+    expect(keptPng[0]).toMatchObject({ avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })
   })
 
   it('never folds ordinary Coding Agent multi-workspace rows without a bot_chat target', () => {

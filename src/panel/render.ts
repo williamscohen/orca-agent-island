@@ -2,7 +2,11 @@
 // side-effect free (no DOM, no network) so the exact production templates can
 // be rendered and inspected in unit tests; `main.ts` wires events and state.
 
-import { buildAgentBrandSvgMarkup, resolveAgentBrandKey } from '../agent-brand'
+import {
+  buildAgentBrandSvgMarkup,
+  isFullBleedBrandAvatarKey,
+  resolveAgentBrandKey
+} from '../agent-brand'
 import {
   DEFAULT_ISLAND_SCALE,
   MAX_ISLAND_SCALE,
@@ -169,7 +173,10 @@ function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string
   const isBrandKey = key.startsWith('brand:')
   if (isSafePanelAvatarUri(uri)) {
     if (isBrandKey) {
-      return `<span class="item-avatar item-avatar-brand-img" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
+      const fullBleedClass = isFullBleedBrandAvatarKey(key)
+        ? ' item-avatar-brand-fullbleed'
+        : ''
+      return `<span class="item-avatar item-avatar-brand-img${fullBleedClass}" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
     }
     return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
   }

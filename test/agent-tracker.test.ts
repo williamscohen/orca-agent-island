@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   AgentTracker,
   INFER_AGENT_ALIASES,
@@ -399,7 +399,9 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
       'Muse essay',
       'Ante up',
       'Droid build',
-      'Kilo docs'
+      'Kilo docs',
+      'Cursor position',
+      'Place the cursor'
     ]) {
       expect(inferAgentKind(title), title).toBeUndefined()
     }
@@ -411,6 +413,9 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     expect(inferAgentKind('Droid')).toBe('droid')
     expect(inferAgentKind('Augment')).toBe('aug')
     expect(inferAgentKind('Aug')).toBe('aug')
+    expect(inferAgentKind('Cursor')).toBe('cursor')
+    expect(inferAgentKind('cursor')).toBe('cursor')
+    expect(inferAgentKind('Cursor CLI')).toBe('cursor')
     expect(inferAgentKind('Continue CLI')).toBe('continue')
     expect(inferAgentKind('Factory Droid')).toBe('droid')
     expect(inferAgentKind('Fix claude bug')).toBe('claude')
@@ -479,14 +484,17 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
       jcode: 'jcode',
       dsb: 'dsh',
       deepseek: 'dsh',
+      dst: 'dsh',
       qwen: 'qwen-code',
       openai: 'codex',
       claudecode: 'claude',
       'cursor-agent': 'cursor',
-      agy: 'antigravity'
+      agy: 'antigravity',
+      mcode: 'minimax-code',
+      ohmypi: 'omp'
     }
-    expect(Object.keys(expected)).toHaveLength(54)
-    const exactOnly = new Set(['amp', 'ante', 'aug', 'continue', 'crush', 'droid', 'goose', 'kilo', 'muse', 'pi'])
+    expect(Object.keys(expected)).toHaveLength(57)
+    const exactOnly = new Set(['amp', 'ante', 'aug', 'continue', 'crush', 'cursor', 'droid', 'goose', 'kilo', 'muse', 'pi'])
     for (const [input, canonical] of Object.entries(expected)) {
       expect(inferAgentKind(input), input).toBe(canonical)
       if (exactOnly.has(input)) {
@@ -673,6 +681,7 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(changes.some((entry) => entry.startsWith('log:agents.list 回填失败'))).toBe(true)
     expect(tracker.getEntry('agent:ws-1:t-error')?.agent).toBeUndefined()
+    tracker.dispose()
   })
 
   it('coalesces dirty backfill rounds without concurrent storms and recovers after failures', async () => {
@@ -812,6 +821,364 @@ describe('Coding Agent name inference, session fallback and async backfill', () 
     await flush()
     expect(tracker.getEntry('agent:ws-1:td5')?.agent).toBe('kiro')
     expect(changes).toContain('agent-backfill')
+    tracker.dispose()
+  })
+
+  it('retries backfill for an existing entry that still lacks an agent (not only new entries)', async () => {
+    const host = new MockHost()
+    let rows: Record<string, unknown>[] = []
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agents.list', (params) => {
+        const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+        return { agents: workspaceId === 'ws-1' ? rows : [] }
+      })
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const first = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-race',
+      terminalId: 't-race',
+      title: '普通窗口',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    expect(first.isNew).toBe(true)
+    expect(first.entry.agent).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tracker.getEntry('agent:ws-1:t-race')?.agent).toBeUndefined()
+
+    // The agents.list row becomes available later; a subsequent event for the
+    // SAME entry (isNew === false) must trigger another bounded backfill.
+    rows = [
+      {
+        terminalId: 't-race',
+        title: '普通窗口',
+        agent: 'kimi',
+        state: 'done',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ]
+    const next = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-race',
+      terminalId: 't-race',
+      title: '普通窗口',
+      state: 'done',
+      receivedAt: T0 + 20
+    })
+    expect(next.isNew).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tracker.getEntry('agent:ws-1:t-race')?.agent).toBe('kimi')
+    tracker.dispose()
+  })
+
+  it('backfills once a workspaceId arrives on a later event (first event had no workspace)', async () => {
+    const host = new MockHost()
+    let rows: Record<string, unknown>[] = []
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agents.list', (params) => {
+        const workspaceId = (params as { workspaceId?: string } | undefined)?.workspaceId
+        return { agents: workspaceId === 'ws-1' ? rows : [] }
+      })
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const noWorkspace = tracker.handleAgentEvent({
+      workspaceId: null,
+      paneKey: 'pane-late',
+      terminalId: 't-late',
+      title: '普通窗口',
+      state: 'working',
+      receivedAt: T0 + 10
+    })
+    expect(noWorkspace.isNew).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tracker.getEntry('agent:unknown:t-late')?.agent).toBeUndefined()
+
+    rows = [
+      {
+        terminalId: 't-late',
+        title: '迟到窗口',
+        agent: 'cline',
+        state: 'done',
+        stateStartedAt: T0,
+        sessionId: null,
+        task: null
+      }
+    ]
+    const withWorkspace = tracker.handleAgentEvent({
+      workspaceId: 'ws-1',
+      paneKey: 'pane-late',
+      terminalId: 't-late',
+      title: '普通窗口',
+      state: 'done',
+      receivedAt: T0 + 20
+    })
+    expect(withWorkspace.isNew).toBe(false)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tracker.getEntry('agent:unknown:t-late')?.agent).toBe('cline')
+    tracker.dispose()
+  })
+
+  it('bounds backfill retries (immediate + 1.5s + 5s + one state-change retry) and stops at the cap', async () => {
+    vi.useFakeTimers()
+    try {
+      const host = new MockHost()
+      let calls = 0
+      host
+        .on('workspace.list', () => workspaceList())
+        .on('agents.list', (params) => {
+          if ((params as { workspaceId?: string } | undefined)?.workspaceId === 'ws-1') calls += 1
+          return { agents: [] }
+        })
+        .on('agent.listSessions', () => ({ sessions: [] }))
+      const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+      await tracker.init()
+      calls = 0
+      const event = (state: 'working' | 'done' | 'waiting', receivedAt: number) => ({
+        workspaceId: 'ws-1',
+        paneKey: 'pane-bounded',
+        terminalId: 't-bounded',
+        title: '未知窗口',
+        state,
+        receivedAt
+      })
+      tracker.handleAgentEvent(event('working', T0 + 10))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(calls).toBe(2)
+      await vi.advanceTimersByTimeAsync(3_500)
+      expect(calls).toBe(3)
+
+      // A state change gets one more bounded attempt (attempt 4 of 4).
+      tracker.handleAgentEvent(event('done', T0 + 5_100))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(4)
+
+      // Further events and elapsed time never loop past the cap.
+      tracker.handleAgentEvent(event('working', T0 + 5_200))
+      tracker.handleAgentEvent(event('waiting', T0 + 5_300))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(4)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(calls).toBe(4)
+      tracker.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears pending backfill retry timers on workspace removal and dispose', async () => {
+    vi.useFakeTimers()
+    try {
+      const host = new MockHost()
+      let calls = 0
+      host
+        .on('workspace.list', () => workspaceList())
+        .on('agents.list', () => {
+          calls += 1
+          return { agents: [] }
+        })
+        .on('agent.listSessions', () => ({ sessions: [] }))
+      const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+      await tracker.init()
+      calls = 0
+      tracker.handleAgentEvent({
+        workspaceId: 'ws-1',
+        paneKey: 'pane-rm',
+        terminalId: 't-rm',
+        title: '未知远端',
+        state: 'working',
+        receivedAt: T0 + 10
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(1)
+      tracker.handleWorkspaceRemoved({ workspaceId: 'ws-1', kind: 'worktree', path: '/work/repo-a' })
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(calls).toBe(1)
+
+      tracker.handleAgentEvent({
+        workspaceId: 'ws-2',
+        paneKey: 'pane-dispose',
+        terminalId: 't-dispose',
+        title: '未知终端',
+        state: 'working',
+        receivedAt: T0 + 20
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(calls).toBe(2)
+      tracker.dispose()
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(calls).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('falls back to agent.listSessions with a cooldown and conservative unique matching', async () => {
+    const host = new MockHost()
+    let now = T0
+    let sessions: Record<string, unknown>[] = []
+    const fallbackCalls: Array<Record<string, unknown>> = []
+    host
+      .on('workspace.list', () => workspaceList())
+      .on('agents.list', () => ({ agents: [] }))
+      .on('agent.listSessions', (params) => {
+        const query = (params ?? {}) as Record<string, unknown>
+        if (query.workspaceId) {
+          fallbackCalls.push(query)
+          return { sessions }
+        }
+        return { sessions: [] }
+      })
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => now,
+      sessionLookupCooldownMs: 30_000
+    })
+    await tracker.init()
+    const event = (paneKey: string, title: string, extra: Record<string, unknown> = {}) => ({
+      workspaceId: 'ws-1',
+      paneKey,
+      title,
+      state: 'working' as const,
+      receivedAt: now,
+      ...extra
+    })
+    tracker.handleAgentEvent(event('p-sess', '普通任务 A', { sessionId: 's-id' }))
+    tracker.handleAgentEvent(event('p-prio', 'Shared Title', { sessionId: 's-prio' }))
+    tracker.handleAgentEvent(event('p-title', 'Unique Task'))
+    tracker.handleAgentEvent(event('p-amb', 'Ambiguous Task'))
+    tracker.handleAgentEvent(event('p-shared-1', 'Shared Title'))
+    tracker.handleAgentEvent(event('p-shared-2', 'Shared Title'))
+    tracker.handleAgentEvent(event('p-cross', 'Cross Task'))
+    sessions = [
+      { sessionId: 's-id', agent: 'kimi', title: '别的标题', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true },
+      { sessionId: 's-prio', agent: 'kiro', title: 'Shared Title', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true },
+      { sessionId: 's-u', agent: 'trae', title: 'Unique Task', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true },
+      { sessionId: 's-a1', agent: 'gemini', title: 'Ambiguous Task', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true },
+      { sessionId: 's-a2', agent: 'cline', title: 'Ambiguous Task', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true },
+      { sessionId: 's-shared', agent: 'qoder', title: 'Shared Title', workspaceId: 'ws-1', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true },
+      { sessionId: 's-cross', agent: 'dsh', title: 'Cross Task', workspaceId: 'ws-2', updatedAt: T0, messageCount: 1, totalTokens: 1, running: true }
+    ]
+    const settle = async (): Promise<void> => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    await settle()
+    expect(fallbackCalls).toEqual([{ workspaceId: 'ws-1', limit: 20 }])
+    expect(tracker.getEntry('agent:pane:p-sess')?.agent).toBe('kimi')
+    expect(tracker.getEntry('agent:pane:p-prio')?.agent).toBe('kiro')
+    expect(tracker.getEntry('agent:pane:p-title')?.agent).toBe('trae')
+    // Ambiguous session titles, shared entry titles and other workspaces never bind.
+    expect(tracker.getEntry('agent:pane:p-amb')?.agent).toBeUndefined()
+    expect(tracker.getEntry('agent:pane:p-shared-1')?.agent).toBeUndefined()
+    expect(tracker.getEntry('agent:pane:p-shared-2')?.agent).toBeUndefined()
+    expect(tracker.getEntry('agent:pane:p-cross')?.agent).toBeUndefined()
+
+    // Inside the cooldown window no second fallback call is made.
+    now = T0 + 1_000
+    sessions = [
+      ...sessions,
+      { sessionId: 's-new', agent: 'zcode', title: 'Another Unique', workspaceId: 'ws-1', updatedAt: now, messageCount: 1, totalTokens: 1, running: true }
+    ]
+    tracker.handleAgentEvent(event('p-new', 'Another Unique'))
+    await settle()
+    expect(fallbackCalls).toHaveLength(1)
+    expect(tracker.getEntry('agent:pane:p-new')?.agent).toBeUndefined()
+
+    // After the cooldown the conservative lookup runs again and resolves it.
+    now = T0 + 31_000
+    tracker.handleAgentEvent({ ...event('p-new', 'Another Unique'), state: 'done' })
+    await settle()
+    expect(fallbackCalls).toHaveLength(2)
+    expect(fallbackCalls[1]).toEqual({ workspaceId: 'ws-1', limit: 20 })
+    expect(tracker.getEntry('agent:pane:p-new')?.agent).toBe('zcode')
+    tracker.dispose()
+  })
+})
+
+describe('AgentTracker snapshot prioritization', () => {
+  it('queries active/recent workspaces first, then terminal count, then lastActivityAt', async () => {
+    const host = new MockHost()
+    const rows: Record<string, unknown>[] = []
+    const add = (
+      id: string,
+      status: { state: string; terminalCount: number; lastActivityAt: number | null }
+    ): void => {
+      rows.push({
+        id,
+        kind: 'worktree',
+        name: id,
+        path: `/work/${id}`,
+        branch: 'main',
+        hostId: 'local',
+        status: { unread: false, ...status }
+      })
+    }
+    for (let i = 0; i < 10; i += 1) add(`inactive-0-${i}`, { state: 'inactive', terminalCount: 0, lastActivityAt: null })
+    for (let i = 0; i < 10; i += 1) add(`inactive-2-${i}`, { state: 'inactive', terminalCount: 2, lastActivityAt: T0 })
+    for (let i = 0; i < 10; i += 1) add(`active-0-${i}`, { state: 'active', terminalCount: 0, lastActivityAt: T0 - 5_000 })
+    for (let i = 0; i < 10; i += 1) add(`active-1-${i}`, { state: 'working', terminalCount: 1, lastActivityAt: T0 - 1_000 })
+    for (let i = 0; i < 10; i += 1) add(`active-1-recent-${i}`, { state: 'working', terminalCount: 1, lastActivityAt: T0 - i * 10 })
+    host
+      .on('workspace.list', () => ({ workspaces: rows }))
+      .on('agents.list', () => ({ agents: [] }))
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const queried = host
+      .callsOf('agents.list')
+      .map((params) => (params as { workspaceId: string }).workspaceId)
+    expect(queried).toEqual([
+      ...Array.from({ length: 10 }, (_, i) => `active-1-recent-${i}`),
+      ...Array.from({ length: 10 }, (_, i) => `active-1-${i}`),
+      ...Array.from({ length: 10 }, (_, i) => `active-0-${i}`),
+      ...Array.from({ length: 10 }, (_, i) => `inactive-2-${i}`),
+      ...Array.from({ length: 10 }, (_, i) => `inactive-0-${i}`)
+    ])
+    tracker.dispose()
+  })
+
+  it('raises the default snapshot workspace cap from 32 to 64', async () => {
+    const host = new MockHost()
+    const rows = Array.from({ length: 70 }, (_, index) => ({
+      id: `ws-${index}`,
+      kind: 'worktree',
+      name: `repo-${index}`,
+      path: `/work/repo-${index}`,
+      branch: 'main',
+      hostId: 'local',
+      status: { state: 'working', unread: false, terminalCount: 1, lastActivityAt: T0 - index }
+    }))
+    host
+      .on('workspace.list', () => ({ workspaces: rows }))
+      .on('agents.list', () => ({ agents: [] }))
+      .on('agent.listSessions', () => ({ sessions: [] }))
+    const tracker = new AgentTracker({ host: host.client(), now: () => T0 })
+    await tracker.init()
+    const queried = host
+      .callsOf('agents.list')
+      .map((params) => (params as { workspaceId: string }).workspaceId)
+    expect(queried).toHaveLength(64)
+    expect(queried[0]).toBe('ws-0')
+    expect(queried[63]).toBe('ws-63')
+    expect(queried).not.toContain('ws-64')
+    tracker.dispose()
   })
 })
 
@@ -898,18 +1265,33 @@ describe('AgentTracker events', () => {
     expect(updated.entry.target).toEqual({ type: 'terminal', terminalId: 't-new' })
   })
 
-  it('maps event workspaceId through workspaceListId aliases', async () => {
+  it('maps event workspaceId through workspaceListId aliases and preserves agent.agent', async () => {
     const { host, tracker } = await setup()
-    host.on('agents.list', () => ({ agents: [{ terminalId: 't-alias', title: '别名终端', agent: 'claude', state: 'working', stateStartedAt: T0, sessionId: null, task: null }] }))
+    let rows: Record<string, unknown>[] = []
+    host.on('agents.list', () => ({ agents: rows }))
+    // The agent event raced ahead of workspace.created and left an entry with
+    // no agent kind; workspace.created must fill it and keep agent.agent for
+    // the rows it synthesizes as events.
+    tracker.handleAgentEvent(payload({ workspaceId: 'runtime-id', workspaceListId: 'listed-id', terminalId: 't-alias', paneKey: 'p-alias', title: '别名终端', state: 'working', receivedAt: T0 + 1 }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(tracker.getEntry('agent:listed-id:t-alias')?.agent).toBeUndefined()
+    rows = [
+      { terminalId: 't-alias', title: '别名终端', agent: 'claude', state: 'working', stateStartedAt: T0, sessionId: null, task: null },
+      { terminalId: 't-alias-2', title: '别名终端二', agent: 'codex', state: 'working', stateStartedAt: T0, sessionId: null, task: null }
+    ]
     await tracker.handleWorkspaceCreated({ workspaceId: 'runtime-id', workspaceListId: 'listed-id', kind: 'worktree', path: '/work/new-repo', branch: 'feat/new' })
     expect(tracker.getWorkspaces().some((w) => w.id === 'listed-id' && w.name === 'new-repo')).toBe(true)
     const entry = tracker.getEntry('agent:listed-id:t-alias')
-    expect(entry).toMatchObject({ state: 'working', workspaceId: 'listed-id', workspaceName: 'new-repo', terminalId: 't-alias' })
+    expect(entry).toMatchObject({ state: 'working', workspaceId: 'listed-id', terminalId: 't-alias', agent: 'claude' })
+    const created = tracker.getEntry('agent:listed-id:t-alias-2')
+    expect(created).toMatchObject({ state: 'working', workspaceId: 'listed-id', workspaceName: 'new-repo', terminalId: 't-alias-2', agent: 'codex' })
 
     // A later event naming the runtime id resolves to the listed id.
     const next = tracker.handleAgentEvent(payload({ workspaceId: 'runtime-id', terminalId: 't-alias', paneKey: 'p-alias', state: 'done', receivedAt: T0 + 1000 }))
     expect(next.entry.id).toBe('agent:listed-id:t-alias')
     expect(next.entry.unread).toBe(true)
+    tracker.dispose()
   })
 
   it('removes entries when a workspace is removed', async () => {

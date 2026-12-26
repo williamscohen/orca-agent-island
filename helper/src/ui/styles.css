@@ -75,7 +75,7 @@ body {
   display: flex;
   width: 100vw;
   height: 100vh;
-  padding: var(--shadow-pad, 16px);
+  padding: var(--pad-top, var(--shadow-pad, 16px)) var(--pad-right, var(--shadow-pad, 16px)) var(--pad-bottom, var(--shadow-pad, 16px)) var(--pad-left, var(--shadow-pad, 16px));
   align-items: center;
   justify-content: center;
   gap: var(--card-gap, 6px);
@@ -90,6 +90,19 @@ body {
 .shell[data-edge="top"],
 .shell[data-edge="bottom"] {
   flex-direction: column;
+}
+
+/* Free expanded placements keep the capsule anchored to its collapsed screen
+   position when the card would otherwise push the window against a work-area
+   edge; collapsed/docked payloads leave these flags off and stay centered. */
+.shell.has-capsule-offset-x .capsule {
+  align-self: flex-start;
+  margin-left: var(--capsule-offset-x, 0px);
+}
+
+.shell.has-capsule-offset-y .capsule {
+  align-self: flex-start;
+  margin-top: var(--capsule-offset-y, 0px);
 }
 
 /* Explicit card side wins over the dock-edge default so a freely placed

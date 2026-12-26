@@ -71,8 +71,6 @@ export function renderAgentBrandSvg(agent: string, _bgStyle?: string): string | 
 }
 
 const ICON_PATHS: Record<string, string> = {
-  island:
-    '<path d="M12 3l8 4.5-8 4.5-8-4.5L12 3z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/>',
   refresh:
     '<path d="M20 11a8 8 0 0 0-14.9-3.9"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3.9"/><path d="M20 20v-4h-4"/>',
   restart:
@@ -105,6 +103,36 @@ const ICON_PATHS: Record<string, string> = {
 function icon(name: string, size = 14): string {
   const paths = ICON_PATHS[name] ?? ICON_PATHS.info
   return `<span class="icon" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`
+}
+
+/** Static inline Agent Island brand mark: a task card on the left and a tall
+ *  floating capsule with status dots on the right, echoing `assets/icon.png`.
+ *  Pure decorative vectors — no xmlns, links, scripts or external resources. */
+const BRAND_MARK_SVG =
+  '<svg class="brand-mark-svg" viewBox="0 0 30 30" width="30" height="30" aria-hidden="true">' +
+  '<rect x="2.2" y="2.2" width="25.6" height="25.6" rx="7.6" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="0.7"/>' +
+  '<circle cx="6.4" cy="5.5" r="0.85" fill="#a5d4ff" fill-opacity="0.9"/>' +
+  '<circle cx="26.7" cy="24.7" r="0.75" fill="#c7c3ff" fill-opacity="0.85"/>' +
+  '<rect x="4.4" y="8.2" width="11.8" height="14.6" rx="2.7" fill="#0b1f3f" stroke="#ffffff" stroke-opacity="0.14" stroke-width="0.55"/>' +
+  '<rect x="6" y="10.3" width="7.6" height="1.5" rx="0.75" fill="#eaf2ff"/>' +
+  '<rect x="6" y="12.6" width="6.6" height="0.95" rx="0.475" fill="#8fa7c9"/>' +
+  '<rect x="6" y="14.1" width="4.6" height="0.95" rx="0.475" fill="#7189ad"/>' +
+  '<circle cx="6.95" cy="17.2" r="1.05" fill="#ff7a45"/>' +
+  '<rect x="8.65" y="16.72" width="4.9" height="0.95" rx="0.475" fill="#c3d3ea"/>' +
+  '<rect x="8.65" y="18.12" width="3" height="0.95" rx="0.475" fill="#8fa7c9"/>' +
+  '<circle cx="6.95" cy="20.7" r="1.05" fill="#4d9bff"/>' +
+  '<rect x="8.65" y="20.22" width="4.3" height="0.95" rx="0.475" fill="#c3d3ea"/>' +
+  '<rect x="8.65" y="21.62" width="2.5" height="0.95" rx="0.475" fill="#8fa7c9"/>' +
+  '<rect x="18" y="5.6" width="6.8" height="18.4" rx="3.4" fill="#f7fbff"/>' +
+  '<circle cx="21.4" cy="9.6" r="1.8" fill="#ff7a45"/>' +
+  '<circle cx="21.4" cy="15" r="2.55" fill="none" stroke="#9fe7df" stroke-width="0.75"/>' +
+  '<circle cx="21.4" cy="15" r="1.9" fill="#12b8a6"/>' +
+  '<circle cx="21.4" cy="20.4" r="1.8" fill="#3f8cff"/>' +
+  '<circle cx="25.2" cy="6.7" r="1.7" fill="#2bd17e" stroke="#e2f1ff" stroke-width="0.9"/>' +
+  '</svg>'
+
+export function renderBrandMark(): string {
+  return `<div class="brand-mark" aria-hidden="true">${BRAND_MARK_SVG}</div>`
 }
 
 // ---------------------------------------------------------------------------
@@ -192,7 +220,7 @@ export function renderTopbar(state: IslandStateView, pending: ReadonlySet<string
   const pillText = h.running ? '悬浮岛运行中' : busy ? phaseLabel(h.phase) : '降级模式'
   return `<header class="topbar">
     <div class="brand">
-      <div class="brand-mark">${icon('island', 17)}</div>
+      ${renderBrandMark()}
       <div class="brand-text">
         <span class="brand-title">Agent Island</span>
         <span class="brand-sub">v0.1.1 · 协议 v${escapeHtml(state.protocolVersion)} · ${escapeHtml(platformLabel(state.platform))}</span>

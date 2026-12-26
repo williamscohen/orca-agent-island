@@ -7541,9 +7541,9 @@ var HELPER_SHA256 = {
     "darwin-x64": "8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3"
   },
   "0.2.1": {
-    "win32-x64": "",
-    "darwin-arm64": "",
-    "darwin-x64": ""
+    "win32-x64": "7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964",
+    "darwin-arm64": "025b830cda11cfcf070b4726fd26b2ca9b855ee8d0b525a14b12b320c5574085",
+    "darwin-x64": "486669b62903fe422d48e687b574557b25ac48725acceef28863b258dbf0f92e"
   }
 };
 function helperAssetName(platform) {

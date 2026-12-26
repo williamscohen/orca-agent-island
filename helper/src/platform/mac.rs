@@ -33,9 +33,10 @@ use raw_window_handle::{
 };
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
 use wry::{WebView, WebViewBuilder};
 
-use crate::drag::{drag_origin, drag_should_finish};
+use crate::drag::{drag_origin, drag_should_finish, DragTickScheduler};
 use crate::engine::Engine;
 use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
@@ -210,7 +211,6 @@ struct MacDragState {
     start_mouse: (f64, f64),
     start_origin: (f64, f64),
     current_origin: (f64, f64),
-    size: (f64, f64),
     started_at: Instant,
 }
 
@@ -223,6 +223,7 @@ struct MacApp {
     shown: bool,
     last_rect: Option<PixelRect>,
     drag: Option<MacDragState>,
+    drag_scheduler: DragTickScheduler,
     _content: Retained<NSView>,
     _blocks: Vec<RcBlock<dyn Fn(NonNull<NSNotification>)>>,
     _tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -281,6 +282,9 @@ impl MacApp {
             let ui_scale = self.engine.state.config.scale;
             let placement = place_detailed(edge, expanded, items, work, 1.0, ui_scale, position);
             self.engine.set_card_side(placement.card_side);
+            self.engine.set_edge_pads(placement.pads);
+            self.engine
+                .set_capsule_offsets(placement.capsule_offset_x, placement.capsule_offset_y);
             let rect = placement.rect;
             let changed = self.last_rect != Some(rect) || !self.shown;
             if changed {
@@ -340,9 +344,9 @@ impl MacApp {
     }
 
     /// Starts a cursor-tracked drag without blocking the event loop. Mouse
-    /// state is polled from a ~16ms `ControlFlow::WaitUntil` timer so worker
-    /// messages, webview heartbeats and rebuild ticks keep flowing during a
-    /// long drag (matching the Windows backend).
+    /// state is polled from the shared fixed 8ms cadence so worker messages,
+    /// webview heartbeats and rebuild ticks keep flowing during a long drag
+    /// (matching the Windows backend).
     fn start_drag(&mut self) {
         if self.drag.is_some() {
             return;
@@ -350,13 +354,14 @@ impl MacApp {
         let mouse = NSEvent::mouseLocation();
         let frame = self.panel.frame();
         let start_origin = (frame.origin.x, frame.origin.y);
+        let started_at = Instant::now();
         self.drag = Some(MacDragState {
             start_mouse: (mouse.x, mouse.y),
             start_origin,
             current_origin: start_origin,
-            size: (frame.size.width, frame.size.height),
-            started_at: Instant::now(),
+            started_at,
         });
+        self.drag_scheduler.start(started_at);
     }
 
     fn drag_tick(&mut self, now: f64) {
@@ -372,16 +377,41 @@ impl MacApp {
         let mouse = NSEvent::mouseLocation();
         let origin = drag_origin(drag.start_origin, drag.start_mouse, (mouse.x, mouse.y));
         if origin != drag.current_origin {
-            self.panel.setFrame_display(
-                NSRect::new(
-                    NSPoint::new(origin.0, origin.1),
-                    NSSize::new(drag.size.0, drag.size.1),
-                ),
-                true,
-            );
+            // Pure origin move: no resize and no forced synchronous display,
+            // so AppKit/WKWebView are not asked to relayout/repaint per frame.
+            self.panel.setFrameOrigin(NSPoint::new(origin.0, origin.1));
             if let Some(state) = self.drag.as_mut() {
                 state.current_origin = origin;
             }
+        }
+    }
+
+    /// Runs the scheduled drag tick only when the fixed cadence is due. The
+    /// deadline is owned by `drag_scheduler` and advances only after a tick
+    /// actually executes, so WaitCancelled/Cocoa events cannot reset it.
+    fn run_drag_tick_if_due(&mut self, at: Instant) {
+        if self.drag.is_none() {
+            self.drag_scheduler.stop();
+            return;
+        }
+        if !self.drag_scheduler.is_due(at) {
+            return;
+        }
+        self.drag_tick(now_ms());
+        if self.drag.is_some() {
+            self.drag_scheduler.advance_after_tick(Instant::now());
+        } else {
+            self.drag_scheduler.stop();
+        }
+    }
+
+    fn next_control_flow(&mut self) -> ControlFlow {
+        if self.drag.is_none() {
+            self.drag_scheduler.stop();
+        }
+        match self.drag_scheduler.next_deadline() {
+            Some(deadline) => ControlFlow::WaitUntil(deadline),
+            None => ControlFlow::Wait,
         }
     }
 
@@ -389,6 +419,7 @@ impl MacApp {
         if self.drag.take().is_none() {
             return;
         }
+        self.drag_scheduler.stop();
         let (screens, primary_height) = collect_screens(self.mtm);
         let rect = self.points_rect(primary_height);
         let (cx, cy) = rect.center();
@@ -404,6 +435,7 @@ impl MacApp {
         // Smart free-drag settle: top/bottom zone becomes horizontal, the
         // screen half picks left/right, and the released anchor is preserved
         // (no snap back to centre) inside the owning screen work area.
+        let current_pads = self.engine.effective_edge_pads();
         let (edge, position) = settle_free_drag(
             rect,
             work,
@@ -411,6 +443,7 @@ impl MacApp {
             current_edge,
             item_count,
             self.engine.state.config.scale,
+            current_pads,
         );
         self.engine.state.set_dock_edge(edge);
         self.engine.state.set_position(Some(position));
@@ -436,9 +469,18 @@ impl MacApp {
             }
             UserEvent::StdinEof => exit_now(),
             UserEvent::Ipc(raw) => {
+                let was_expanded = self.engine.state.expanded;
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
                 if fx.drag_start {
+                    if was_expanded {
+                        // `handle_ipc` already collapsed `expanded`; apply the
+                        // collapsed capsule layout (resize the panel/webview)
+                        // before capturing the drag origin, so the capsule
+                        // stays anchored under the pointer instead of dragging
+                        // a stale expanded frame.
+                        self.sync_window(now);
+                    }
                     self.start_drag();
                 }
                 self.sync_window(now);
@@ -468,9 +510,18 @@ impl MacApp {
 }
 
 pub fn run() -> ! {
-    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let mtm = MainThreadMarker::new().expect("helper must run on the main thread");
+
+    // Configure tao's delegate before the loop starts: tao otherwise defaults
+    // to Regular and re-applies it in applicationDidFinishLaunching, which
+    // overrides the NSApplication call below and leaves a generic `exec` icon
+    // in the Dock. Accessory + hidden Dock + no forced activation keeps the
+    // helper out of the Dock and Cmd+Tab and stops it stealing focus.
+    event_loop.set_activation_policy(ActivationPolicy::Accessory);
+    event_loop.set_dock_visibility(false);
+    event_loop.set_activate_ignoring_other_apps(false);
 
     // Accessory app: no Dock icon, no menu bar, never activated.
     let ns_app = NSApplication::sharedApplication(mtm);
@@ -626,6 +677,7 @@ pub fn run() -> ! {
         shown: false,
         last_rect: None,
         drag: None,
+        drag_scheduler: DragTickScheduler::new(),
         _content: content,
         _blocks: blocks,
         _tokens: tokens,
@@ -647,9 +699,21 @@ pub fn run() -> ! {
 
     event_loop.run(move |event, _elwt, control_flow| {
         match event {
+            Event::NewEvents(StartCause::Init) => {
+                // Re-assert Accessory after tao's delegate has run
+                // applicationDidFinishLaunching, so the helper cannot end up
+                // back in the Dock or Cmd+Tab switcher.
+                let ns_app = NSApplication::sharedApplication(app.mtm);
+                let _ = ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                let now = now_ms();
-                app.drag_tick(now);
+                app.run_drag_tick_if_due(Instant::now());
+            }
+            Event::MainEventsCleared => {
+                // NSApp/pointer wakeups can arrive between timer slots; run a
+                // due tick here too, without blocking stdin/IPC or heartbeats
+                // and without moving the fixed deadline.
+                app.run_drag_tick_if_due(Instant::now());
             }
             Event::UserEvent(user_event) => {
                 let now = now_ms();
@@ -657,10 +721,8 @@ pub fn run() -> ! {
             }
             _ => {}
         }
-        *control_flow = if app.drag.is_some() {
-            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else {
-            ControlFlow::Wait
-        };
+        // Wait until the scheduler's own fixed deadline (never `now + 16ms`),
+        // so WaitCancelled storms cannot starve drag ticks.
+        *control_flow = app.next_control_flow();
     });
 }

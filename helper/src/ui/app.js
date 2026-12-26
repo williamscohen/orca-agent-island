@@ -194,6 +194,10 @@
     idleSlot: 30,
     badge: 13,
     shadowPad: 16,
+    padTop: 16,
+    padRight: 16,
+    padBottom: 16,
+    padLeft: 16,
     cardGap: 6,
     edgeMargin: 8,
     cardWidth: 286,
@@ -254,6 +258,9 @@
   var capsuleScrollOffset = 0;
   var avatarCache = Object.create(null);
   var failedAvatars = Object.create(null);
+  var cardParts = { head: null, list: null, empty: null, foot: null };
+  var cardScrollMemory = null;
+  var pendingScrollRestore = null;
 
   function hasOwn(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key);
@@ -521,6 +528,12 @@
     if (hasOwn(BRAND_ALIASES, token)) {
       return BRAND_ALIASES[token];
     }
+    // Linear guards before the version-suffix regex: versioned tokens end in a
+    // digit and are short, so long or non-digit-ending tokens never reach the
+    // pattern (mirrors resolveAgentBrandToken in src/agent-brand.ts).
+    if (token.length > 64 || !/\d$/.test(token)) {
+      return null;
+    }
     var versioned = /^([a-z][a-z0-9]*?)(\d+)$/.exec(token);
     if (versioned && hasOwn(BRAND_ALIASES, versioned[1])) {
       return BRAND_ALIASES[versioned[1]];
@@ -726,6 +739,34 @@
     }
   }
 
+  function setShellFlag(name, enabled) {
+    if (!shell) {
+      return;
+    }
+    if (
+      shell.classList &&
+      typeof shell.classList.add === 'function' &&
+      typeof shell.classList.remove === 'function'
+    ) {
+      if (enabled) {
+        shell.classList.add(name);
+      } else {
+        shell.classList.remove(name);
+      }
+      return;
+    }
+    if (typeof shell.className === 'string') {
+      var parts = shell.className.split(/\s+/).filter(Boolean);
+      var index = parts.indexOf(name);
+      if (enabled && index === -1) {
+        parts.push(name);
+      } else if (!enabled && index !== -1) {
+        parts.splice(index, 1);
+      }
+      shell.className = parts.join(' ');
+    }
+  }
+
   function metricNumber(metrics, names, fallback) {
     for (var i = 0; i < names.length; i += 1) {
       if (hasOwn(metrics, names[i])) {
@@ -738,6 +779,34 @@
     return fallback;
   }
 
+  function metricNonNegative(metrics, names, fallback) {
+    for (var i = 0; i < names.length; i += 1) {
+      if (hasOwn(metrics, names[i])) {
+        var value = metrics[names[i]];
+        if (typeof value === 'number' && isFinite(value) && value >= 0 && value <= 4000) {
+          return value;
+        }
+      }
+    }
+    return fallback;
+  }
+
+  function metricOptionalNonNegative(metrics, names) {
+    var missing = -1;
+    var value = metricNonNegative(metrics, names, missing);
+    return value === missing ? null : value;
+  }
+
+  function applyCapsuleOffset(cssVar, flag, value) {
+    if (value === null) {
+      setCssVar(cssVar, '');
+      setShellFlag(flag, false);
+      return;
+    }
+    setCssVar(cssVar, value + 'px');
+    setShellFlag(flag, true);
+  }
+
   function applyMetrics(payload) {
     var metrics = isObject(payload.metrics) ? payload.metrics : {};
     var thickness = metricNumber(metrics, ['capsuleThickness', 'capsule_thickness'], DEFAULT_METRICS.capsuleThickness);
@@ -747,6 +816,12 @@
     var idleSlot = metricNumber(metrics, ['idleSlot', 'idle_slot'], DEFAULT_METRICS.idleSlot);
     var badge = metricNumber(metrics, ['badge', 'badgeSize', 'badge_size'], DEFAULT_METRICS.badge);
     var shadowPad = metricNumber(metrics, ['shadowPad', 'shadow_pad'], DEFAULT_METRICS.shadowPad);
+    var padTop = metricNonNegative(metrics, ['padTop', 'pad_top'], shadowPad);
+    var padRight = metricNonNegative(metrics, ['padRight', 'pad_right'], shadowPad);
+    var padBottom = metricNonNegative(metrics, ['padBottom', 'pad_bottom'], shadowPad);
+    var padLeft = metricNonNegative(metrics, ['padLeft', 'pad_left'], shadowPad);
+    var capsuleOffsetX = metricOptionalNonNegative(metrics, ['capsuleOffsetX', 'capsule_offset_x']);
+    var capsuleOffsetY = metricOptionalNonNegative(metrics, ['capsuleOffsetY', 'capsule_offset_y']);
     var cardGap = metricNumber(metrics, ['cardGap', 'card_gap'], DEFAULT_METRICS.cardGap);
     var edgeMargin = metricNumber(metrics, ['edgeMargin', 'edge_margin'], DEFAULT_METRICS.edgeMargin);
     var cardWidth = metricNumber(metrics, ['cardWidth', 'card_width'], DEFAULT_METRICS.cardWidth);
@@ -759,6 +834,12 @@
     setCssVar('--idle-slot', idleSlot + 'px');
     setCssVar('--badge-size', badge + 'px');
     setCssVar('--shadow-pad', shadowPad + 'px');
+    setCssVar('--pad-top', padTop + 'px');
+    setCssVar('--pad-right', padRight + 'px');
+    setCssVar('--pad-bottom', padBottom + 'px');
+    setCssVar('--pad-left', padLeft + 'px');
+    applyCapsuleOffset('--capsule-offset-x', 'has-capsule-offset-x', capsuleOffsetX);
+    applyCapsuleOffset('--capsule-offset-y', 'has-capsule-offset-y', capsuleOffsetY);
     setCssVar('--card-gap', cardGap + 'px');
     setCssVar('--edge-margin', edgeMargin + 'px');
     setCssVar('--card-width', cardWidth + 'px');
@@ -1023,10 +1104,287 @@
     return row;
   }
 
-  function renderCard(snapshot, items) {
-    card.textContent = '';
+  /* ---------------- Card DOM coordination ----------------
+     The details card keeps its `.card-list` scroller and row nodes alive
+     across state pushes so hover scrolling is never reset to the top. Rows are
+     keyed by `item.id`; unchanged rows keep their exact node (and focus), and
+     any scroll offset is restored and clamped after the list changes. */
 
-    var head = el('div', 'card-head');
+  function listChildren(parent) {
+    var children = parent && parent.children;
+    var out = [];
+    if (!children) {
+      return out;
+    }
+    for (var i = 0; i < children.length; i += 1) {
+      out.push(children[i]);
+    }
+    return out;
+  }
+
+  function sameNodeOrder(current, desired) {
+    if (current.length !== desired.length) {
+      return false;
+    }
+    for (var i = 0; i < desired.length; i += 1) {
+      if (current[i] !== desired[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function removeChildNode(parent, node) {
+    if (!parent || !node) {
+      return;
+    }
+    if (typeof parent.removeChild === 'function') {
+      try {
+        parent.removeChild(node);
+      } catch (err) {
+        /* Node already detached. */
+      }
+      return;
+    }
+    if (Array.isArray(parent.children)) {
+      for (var i = parent.children.length - 1; i >= 0; i -= 1) {
+        if (parent.children[i] === node) {
+          parent.children.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  function insertBeforeNode(parent, node, ref) {
+    if (!parent || !node) {
+      return;
+    }
+    if (typeof parent.insertBefore === 'function') {
+      parent.insertBefore(node, ref || null);
+      return;
+    }
+    if (Array.isArray(parent.children)) {
+      var kids = parent.children;
+      for (var i = kids.length - 1; i >= 0; i -= 1) {
+        if (kids[i] === node) {
+          kids.splice(i, 1);
+        }
+      }
+      var refIndex = ref ? kids.indexOf(ref) : -1;
+      if (refIndex >= 0) {
+        kids.splice(refIndex, 0, node);
+      } else {
+        kids.push(node);
+      }
+      return;
+    }
+    parent.appendChild(node);
+  }
+
+  /* Reorder/insert only the nodes that are out of place, leaving correctly
+     positioned nodes untouched so they never lose scroll or focus state. */
+  function ensureOrder(parent, desired) {
+    if (sameNodeOrder(listChildren(parent), desired)) {
+      return false;
+    }
+    for (var i = desired.length - 1; i >= 0; i -= 1) {
+      var node = desired[i];
+      var ref = i + 1 < desired.length ? desired[i + 1] : null;
+      var current = listChildren(parent);
+      var index = current.indexOf(node);
+      var nextNode = index >= 0 && index + 1 < current.length ? current[index + 1] : null;
+      if (index < 0 || nextNode !== ref) {
+        insertBeforeNode(parent, node, ref);
+      }
+    }
+    return true;
+  }
+
+  function syncChildren(parent, desired) {
+    var current = listChildren(parent);
+    var mutated = false;
+    for (var i = current.length - 1; i >= 0; i -= 1) {
+      if (desired.indexOf(current[i]) === -1) {
+        removeChildNode(parent, current[i]);
+        mutated = true;
+      }
+    }
+    if (ensureOrder(parent, desired)) {
+      mutated = true;
+    }
+    return mutated;
+  }
+
+  function readScrollTop(list) {
+    if (!list) {
+      return null;
+    }
+    var value = list.scrollTop;
+    return typeof value === 'number' && isFinite(value) ? value : null;
+  }
+
+  function restoreListScroll(list, top) {
+    if (!list || typeof top !== 'number' || !isFinite(top)) {
+      return;
+    }
+    var max = null;
+    if (
+      typeof list.scrollHeight === 'number' &&
+      isFinite(list.scrollHeight) &&
+      typeof list.clientHeight === 'number' &&
+      isFinite(list.clientHeight)
+    ) {
+      max = Math.max(0, list.scrollHeight - list.clientHeight);
+    }
+    var next = Math.max(0, top);
+    if (max !== null) {
+      next = Math.min(next, max);
+    }
+    list.scrollTop = next;
+  }
+
+  /* Fields buildRow() renders. Active items refresh their elapsed label from
+     the 1s tick (and after each push), so only terminal elapsed values are
+     part of the row signature. */
+  function rowSignature(item) {
+    return JSON.stringify([
+      item.id,
+      item.kind,
+      item.state,
+      item.unread === true,
+      item.title,
+      item.subtitle,
+      item.agent,
+      item.workspaceName,
+      item.botName,
+      item.question,
+      item.tokens,
+      item.messageCount,
+      item.avatarKey,
+      item.avatarBg,
+      item.avatarEmoji,
+      isActive(item) ? null : item.elapsedMs
+    ]);
+  }
+
+  function focusedRowFrom(rows) {
+    if (typeof document === 'undefined' || !document.activeElement) {
+      return null;
+    }
+    var active = document.activeElement;
+    for (var i = 0; i < rows.length; i += 1) {
+      var row = rows[i];
+      if (row === active || (typeof row.contains === 'function' && row.contains(active))) {
+        return row;
+      }
+    }
+    return null;
+  }
+
+  function replacementForRow(replacements, row) {
+    for (var i = 0; i < replacements.length; i += 1) {
+      if (replacements[i].from === row) {
+        return replacements[i].to;
+      }
+    }
+    return null;
+  }
+
+  function reconcileCardList(list, items, restoreTop) {
+    var existing = listChildren(list);
+    var liveScrollTop = readScrollTop(list);
+    var targetScrollTop =
+      typeof restoreTop === 'number' && isFinite(restoreTop) ? restoreTop : liveScrollTop;
+    var focusedRow = focusedRowFrom(existing);
+
+    var rowsById = Object.create(null);
+    for (var i = 0; i < existing.length; i += 1) {
+      var existingId = existing[i].getAttribute('data-id');
+      if (typeof existingId !== 'string') {
+        continue;
+      }
+      if (!hasOwn(rowsById, existingId)) {
+        rowsById[existingId] = [];
+      }
+      rowsById[existingId].push(existing[i]);
+    }
+
+    var desired = [];
+    var replacements = [];
+    for (var j = 0; j < items.length; j += 1) {
+      var item = items[j];
+      var signature = rowSignature(item);
+      var queue = hasOwn(rowsById, item.id) ? rowsById[item.id] : null;
+      var reusable = queue && queue.length > 0 ? queue.shift() : null;
+      if (reusable && reusable.__rowSignature === signature) {
+        desired.push(reusable);
+        continue;
+      }
+      var row = buildRow(item);
+      row.__rowSignature = signature;
+      desired.push(row);
+      if (reusable) {
+        replacements.push({ from: reusable, to: row });
+      }
+    }
+
+    var mutated = false;
+    for (var k = 0; k < existing.length; k += 1) {
+      if (desired.indexOf(existing[k]) === -1) {
+        removeChildNode(list, existing[k]);
+        mutated = true;
+      }
+    }
+    if (ensureOrder(list, desired)) {
+      mutated = true;
+    }
+
+    if (mutated) {
+      restoreListScroll(list, targetScrollTop);
+    } else if (typeof restoreTop === 'number' && isFinite(restoreTop)) {
+      restoreListScroll(list, restoreTop);
+    }
+
+    if (focusedRow) {
+      var focusTarget = desired.indexOf(focusedRow) >= 0 ? focusedRow : null;
+      if (!focusTarget) {
+        focusTarget = replacementForRow(replacements, focusedRow);
+      }
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        var activeNow = typeof document !== 'undefined' ? document.activeElement : null;
+        var stillFocused =
+          activeNow &&
+          (activeNow === focusTarget ||
+            (typeof focusTarget.contains === 'function' && focusTarget.contains(activeNow)));
+        if (!stillFocused) {
+          try {
+            focusTarget.focus({ preventScroll: true });
+          } catch (err) {
+            focusTarget.focus();
+          }
+          // A runtime that ignores `preventScroll` (or the fallback above) can
+          // pull the scroller toward the restored row; re-assert the offset so
+          // focus restoration never moves the list or poisons cardScrollMemory.
+          if (typeof targetScrollTop === 'number' && isFinite(targetScrollTop)) {
+            restoreListScroll(list, targetScrollTop);
+          }
+        }
+      }
+    }
+
+    var afterScrollTop = readScrollTop(list);
+    if (afterScrollTop !== null) {
+      cardScrollMemory = afterScrollTop;
+    }
+  }
+
+  function renderCardHead(snapshot, items) {
+    var head = cardParts.head;
+    if (!head) {
+      head = el('div', 'card-head');
+      cardParts.head = head;
+    }
+    head.textContent = '';
     head.appendChild(el('div', 'card-title', 'Agent Island'));
     head.appendChild(el('div', 'card-summary', summaryText(snapshot)));
 
@@ -1045,21 +1403,52 @@
       });
       head.appendChild(clear);
     }
-    card.appendChild(head);
+    return head;
+  }
+
+  function renderCard(snapshot, items) {
+    var head = renderCardHead(snapshot, items);
+    var restoreTop = pendingScrollRestore;
+    pendingScrollRestore = null;
+    var list = null;
+    var empty = null;
 
     if (items.length === 0) {
-      card.appendChild(el('div', 'card-empty', '暂无进行中的任务'));
-    } else {
-      var list = el('div', 'card-list');
-      for (var j = 0; j < items.length; j += 1) {
-        list.appendChild(buildRow(items[j]));
+      // Non-empty -> empty: drop the old list (and scroll memory) entirely.
+      cardParts.list = null;
+      cardScrollMemory = null;
+      restoreTop = null;
+      if (!cardParts.empty) {
+        cardParts.empty = el('div', 'card-empty', '暂无进行中的任务');
       }
-      card.appendChild(list);
+      empty = cardParts.empty;
+    } else {
+      if (!cardParts.list) {
+        cardParts.list = el('div', 'card-list');
+      }
+      list = cardParts.list;
+      reconcileCardList(list, items, restoreTop);
     }
 
+    var foot = null;
     if (!state.monitorBot) {
-      card.appendChild(el('div', 'card-foot', 'Bot 监控已关闭（仅提示，不影响 Agent 任务）'));
+      if (!cardParts.foot) {
+        cardParts.foot = el('div', 'card-foot', 'Bot 监控已关闭（仅提示，不影响 Agent 任务）');
+      }
+      foot = cardParts.foot;
     }
+
+    var desired = [head];
+    if (list) {
+      desired.push(list);
+    } else if (empty) {
+      desired.push(empty);
+    }
+    if (foot) {
+      desired.push(foot);
+    }
+    syncChildren(card, desired);
+    refreshElapsed();
   }
 
   /* ---------------- Toast for newly completed items ---------------- */
@@ -1112,8 +1501,16 @@
       card.hidden = false;
       renderCard(snapshot, items);
     } else {
+      // Keep the card DOM while collapsed so re-expanding reuses the same
+      // `.card-list` nodes; remember the hover scroll offset to restore.
+      if (!card.hidden && cardParts.list) {
+        var top = readScrollTop(cardParts.list);
+        if (top !== null) {
+          cardScrollMemory = top;
+        }
+        pendingScrollRestore = cardScrollMemory;
+      }
       card.hidden = true;
-      card.textContent = '';
     }
   }
 
@@ -1134,7 +1531,10 @@
         }
         var time = rows[j].querySelector('.row-time');
         if (time) {
-          time.textContent = formatElapsed(elapsedFor(items[i]));
+          var label = formatElapsed(elapsedFor(items[i]));
+          if (time.textContent !== label) {
+            time.textContent = label;
+          }
         }
         break;
       }

@@ -5,6 +5,21 @@ import { describe, expect, it } from 'vitest'
 
 type Listener = (event: Record<string, unknown>) => void
 
+type FocusOptions = { preventScroll?: boolean }
+
+interface FakeFocusCall {
+  element: FakeElement
+  options: FocusOptions | undefined
+}
+
+interface FakeDocumentHost {
+  activeElement: FakeElement | null
+  focusHook: ((element: FakeElement, options?: FocusOptions) => void) | null
+  rejectFocusOptions: boolean
+  focusLog: FakeFocusCall[]
+  onElementRemoved(node: FakeElement): void
+}
+
 class FakeElement {
   readonly tagName: string
   className = ''
@@ -13,14 +28,20 @@ class FakeElement {
   type = ''
   tabIndex = 0
   innerHTML = ''
+  scrollTop = 0
+  scrollHeight = 0
+  clientHeight = 0
+  focused = false
   readonly style: Record<string, string> = {}
   readonly children: FakeElement[] = []
+  private host: FakeDocumentHost | null
   private readonly attributes = new Map<string, string>()
   private readonly listeners = new Map<string, Listener[]>()
   private text = ''
 
-  constructor(tagName: string) {
+  constructor(tagName: string, host: FakeDocumentHost | null = null) {
     this.tagName = tagName
+    this.host = host
   }
 
   get textContent(): string {
@@ -29,6 +50,9 @@ class FakeElement {
 
   set textContent(value: string) {
     this.text = String(value)
+    for (const child of [...this.children]) {
+      this.host?.onElementRemoved(child)
+    }
     this.children.length = 0
   }
 
@@ -47,8 +71,55 @@ class FakeElement {
   }
 
   appendChild(child: FakeElement): FakeElement {
+    const existing = this.children.indexOf(child)
+    if (existing >= 0) this.children.splice(existing, 1)
     this.children.push(child)
+    child.host = this.host
     return child
+  }
+
+  insertBefore(child: FakeElement, ref: FakeElement | null): FakeElement {
+    if (ref !== null && !this.children.includes(ref)) {
+      throw new Error('insertBefore reference is not a child')
+    }
+    const existing = this.children.indexOf(child)
+    if (existing >= 0) this.children.splice(existing, 1)
+    if (ref === null) {
+      this.children.push(child)
+    } else {
+      const index = this.children.indexOf(ref)
+      this.children.splice(index, 0, child)
+    }
+    child.host = this.host
+    return child
+  }
+
+  removeChild(child: FakeElement): FakeElement {
+    const index = this.children.indexOf(child)
+    if (index < 0) {
+      throw new Error('removeChild target is not a child')
+    }
+    this.children.splice(index, 1)
+    this.host?.onElementRemoved(child)
+    return child
+  }
+
+  focus(options?: FocusOptions): void {
+    if (this.host?.rejectFocusOptions && options && options.preventScroll) {
+      throw new TypeError('focus options are not supported')
+    }
+    this.focused = true
+    const host = this.host
+    if (host) {
+      host.activeElement = this
+      host.focusLog.push({ element: this, options })
+      if (host.focusHook) host.focusHook(this, options)
+    }
+  }
+
+  contains(node: FakeElement): boolean {
+    if (node === this) return true
+    return this.children.some((child) => child.contains(node))
   }
 
   addEventListener(type: string, listener: Listener): void {
@@ -85,11 +156,19 @@ interface BootedApp {
   window: Record<string, unknown> & {
     __agentIsland: { applyState(payload: unknown): void; setAvatar(key: string, dataUri: string): boolean }
   }
-  document: { documentElement: FakeElement; getElementById(id: string): FakeElement | null }
+  document: {
+    documentElement: FakeElement
+    readonly activeElement: FakeElement | null
+    getElementById(id: string): FakeElement | null
+    createElement(tag: string): FakeElement
+  }
   shell: FakeElement
   capsule: FakeElement
   card: FakeElement
   toast: FakeElement
+  focusLog: FakeFocusCall[]
+  setFocusHook(fn: ((element: FakeElement, options?: FocusOptions) => void) | null): void
+  setFocusOptionsSupported(supported: boolean): void
   fireInterval(ms: number): void
   fireTimeout(ms: number): void
   pointerDown(target?: FakeElement): void
@@ -101,14 +180,26 @@ interface BootedApp {
 
 function bootApp(): BootedApp {
   const source = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/app.js'), 'utf8')
-  const shell = new FakeElement('div')
+  const docHost: FakeDocumentHost = {
+    activeElement: null,
+    focusHook: null,
+    rejectFocusOptions: false,
+    focusLog: [],
+    onElementRemoved(node: FakeElement): void {
+      const active = docHost.activeElement
+      if (active && (active === node || node.contains(active))) {
+        docHost.activeElement = null
+      }
+    }
+  }
+  const shell = new FakeElement('div', docHost)
   shell.className = 'shell'
-  const card = new FakeElement('div')
+  const card = new FakeElement('div', docHost)
   card.className = 'card'
   card.hidden = true
-  const capsule = new FakeElement('div')
+  const capsule = new FakeElement('div', docHost)
   capsule.className = 'capsule'
-  const toast = new FakeElement('div')
+  const toast = new FakeElement('div', docHost)
   toast.className = 'toast'
   toast.hidden = true
   // Mirror the real index.html structure so shell-scoped queries find the
@@ -116,7 +207,7 @@ function bootApp(): BootedApp {
   shell.appendChild(capsule)
   shell.appendChild(card)
   shell.appendChild(toast)
-  const documentElement = new FakeElement('html')
+  const documentElement = new FakeElement('html', docHost)
   const byId = new Map<string, FakeElement>([
     ['shell', shell],
     ['card', card],
@@ -125,8 +216,11 @@ function bootApp(): BootedApp {
   ])
   const document = {
     documentElement,
+    get activeElement(): FakeElement | null {
+      return docHost.activeElement
+    },
     getElementById: (id: string): FakeElement | null => byId.get(id) ?? null,
-    createElement: (tag: string): FakeElement => new FakeElement(tag)
+    createElement: (tag: string): FakeElement => new FakeElement(tag, docHost)
   }
   const sent: Record<string, unknown>[] = []
   const windowListeners = new Map<string, Listener[]>()
@@ -217,6 +311,13 @@ function bootApp(): BootedApp {
     capsule,
     card,
     toast,
+    focusLog: docHost.focusLog,
+    setFocusHook: (fn): void => {
+      docHost.focusHook = fn
+    },
+    setFocusOptionsSupported: (supported): void => {
+      docHost.rejectFocusOptions = !supported
+    },
     fireInterval,
     fireTimeout,
     pointerDown,
@@ -763,6 +864,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
         idle_slot: 49,
         badge: 21,
         shadow_pad: 16,
+        pad_top: 0,
+        pad_right: 16,
+        pad_bottom: 16,
+        pad_left: 16,
         card_gap: 6,
         edge_margin: 13,
         card_width: 386,
@@ -778,6 +883,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--idle-slot': '49px',
       '--badge-size': '21px',
       '--shadow-pad': '16px',
+      '--pad-top': '0px',
+      '--pad-right': '16px',
+      '--pad-bottom': '16px',
+      '--pad-left': '16px',
       '--card-gap': '6px',
       '--edge-margin': '13px',
       '--card-width': '386px',
@@ -797,6 +906,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
         idleSlot: 30,
         badgeSize: 13,
         shadowPad: 16,
+        padTop: 0,
+        padRight: 0,
+        padBottom: 16,
+        padLeft: -3,
         cardGap: 6,
         edgeMargin: 8,
         cardWidth: 286,
@@ -812,6 +925,10 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--idle-slot': '30px',
       '--badge-size': '13px',
       '--shadow-pad': '16px',
+      '--pad-top': '0px',
+      '--pad-right': '0px',
+      '--pad-bottom': '16px',
+      '--pad-left': '16px',
       '--card-gap': '6px',
       '--edge-margin': '8px',
       '--card-width': '286px',
@@ -819,14 +936,98 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--card-scale': '0.85'
     })
 
-    // No metrics payload still sets the 0.8 reference variables.
+    // No metrics payload still sets the 0.8 reference variables, including
+    // backward-compatible 16px padding on all four sides.
     const defaults = bootApp()
     defaults.applyState(makePayload(defaults))
     expect(defaults.shell.style['--capsule-thickness']).toBe('48px')
     expect(defaults.shell.style['--slot-size']).toBe('36px')
     expect(defaults.shell.style['--card-width']).toBe('286px')
     expect(defaults.shell.style['--shadow-pad']).toBe('16px')
+    expect(defaults.shell.style['--pad-top']).toBe('16px')
+    expect(defaults.shell.style['--pad-right']).toBe('16px')
+    expect(defaults.shell.style['--pad-bottom']).toBe('16px')
+    expect(defaults.shell.style['--pad-left']).toBe('16px')
     expect(defaults.shell.style['--card-gap']).toBe('6px')
+    expect(defaults.shell.style['--capsule-offset-x']).toBe('')
+    expect(defaults.shell.style['--capsule-offset-y']).toBe('')
+    expect(defaults.shell.classList.contains('has-capsule-offset-x')).toBe(false)
+    expect(defaults.shell.classList.contains('has-capsule-offset-y')).toBe(false)
+  })
+
+  it('syncs optional capsule offsets and strictly rejects invalid pad and offset metrics', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, {
+      expanded: true,
+      metrics: {
+        capsuleOffsetX: 118,
+        capsule_offset_x: 118,
+        capsuleOffsetY: 0,
+        capsule_offset_y: 0
+      }
+    }))
+    expect(app.shell.style['--capsule-offset-x']).toBe('118px')
+    expect(app.shell.style['--capsule-offset-y']).toBe('0px')
+    expect(app.shell.classList.contains('has-capsule-offset-x')).toBe(true)
+    expect(app.shell.classList.contains('has-capsule-offset-y')).toBe(true)
+
+    // snake_case aliases are accepted and fractional offsets stay intact.
+    const snake = bootApp()
+    snake.applyState(makePayload(snake, {
+      metrics: {
+        capsule_offset_x: 12.5,
+        capsule_offset_y: 7
+      }
+    }))
+    expect(snake.shell.style['--capsule-offset-x']).toBe('12.5px')
+    expect(snake.shell.style['--capsule-offset-y']).toBe('7px')
+    expect(snake.shell.classList.contains('has-capsule-offset-x')).toBe(true)
+    expect(snake.shell.classList.contains('has-capsule-offset-y')).toBe(true)
+
+    // Invalid values for metricNonNegative / optional offsets: strings, NaN,
+    // Infinity, negatives and values above the 4000 upper bound. Pads fall
+    // back to 16px and capsule offsets/classes are cleared.
+    const invalidValues: unknown[] = ['16', Number.NaN, Number.POSITIVE_INFINITY, -1, 4001]
+    for (const bad of invalidValues) {
+      const invalid = bootApp()
+      invalid.applyState(makePayload(invalid, {
+        expanded: true,
+        metrics: {
+          capsuleOffsetX: 30,
+          capsuleOffsetY: 12,
+          padTop: 0
+        }
+      }))
+      expect(invalid.shell.classList.contains('has-capsule-offset-x')).toBe(true)
+      expect(invalid.shell.classList.contains('has-capsule-offset-y')).toBe(true)
+      invalid.applyState(makePayload(invalid, {
+        expanded: true,
+        metrics: {
+          capsuleOffsetX: bad,
+          capsuleOffsetY: bad,
+          padTop: bad,
+          padRight: bad,
+          padBottom: bad,
+          padLeft: bad
+        }
+      }))
+      expect(invalid.shell.style['--capsule-offset-x']).toBe('')
+      expect(invalid.shell.style['--capsule-offset-y']).toBe('')
+      expect(invalid.shell.classList.contains('has-capsule-offset-x')).toBe(false)
+      expect(invalid.shell.classList.contains('has-capsule-offset-y')).toBe(false)
+      expect(invalid.shell.style['--pad-top']).toBe('16px')
+      expect(invalid.shell.style['--pad-right']).toBe('16px')
+      expect(invalid.shell.style['--pad-bottom']).toBe('16px')
+      expect(invalid.shell.style['--pad-left']).toBe('16px')
+    }
+
+    // Missing or null offsets (e.g. collapsed payloads / older helpers) also
+    // clear the variables and flags.
+    app.applyState(makePayload(app, { expanded: false, metrics: {} }))
+    expect(app.shell.style['--capsule-offset-x']).toBe('')
+    expect(app.shell.style['--capsule-offset-y']).toBe('')
+    expect(app.shell.classList.contains('has-capsule-offset-x')).toBe(false)
+    expect(app.shell.classList.contains('has-capsule-offset-y')).toBe(false)
   })
 
   it('sets data-card-side from explicit cardSide or the dock edge without moving the capsule on hover', () => {
@@ -1186,5 +1387,463 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     app.sent.length = 0
     app.pointerMove(80, 30)
     expect(app.sent).toEqual([])
+  })
+})
+
+describe('helper app.js hover card incremental rendering and scroll preservation', () => {
+  const rowIds = (app: BootedApp): string[] =>
+    app.card.querySelectorAll('.row').map((row) => row.getAttribute('data-id') ?? '')
+
+  const rowFor = (app: BootedApp, id: string): FakeElement => {
+    const row = app.card.querySelectorAll('.row').find((entry) => entry.getAttribute('data-id') === id)
+    if (!row) throw new Error(`row ${id} not found`)
+    return row
+  }
+
+  const listFor = (app: BootedApp): FakeElement => {
+    const lists = app.card.querySelectorAll('.card-list')
+    expect(lists).toHaveLength(1)
+    return lists[0]
+  }
+
+  const snapshotWith = (
+    app: BootedApp,
+    items: Record<string, unknown>[],
+    overrides: Record<string, unknown> = {}
+  ): Record<string, unknown> => ({
+    ...(makePayload(app).snapshot as Record<string, unknown>),
+    items,
+    ...overrides
+  })
+
+  it('keeps the .card-list node, row nodes and scrollTop across no-op and partial pushes', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 8 }, (_, index) =>
+      makeItem(`row-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+
+    const list = listFor(app)
+    list.scrollHeight = 1000
+    list.clientHeight = 300
+    list.scrollTop = 420
+    const initialRows = app.card.querySelectorAll('.row')
+    const initialById = new Map(initialRows.map((row) => [row.getAttribute('data-id'), row]))
+    expect(rowIds(app)).toEqual(items.map((item) => item.id))
+
+    // Same visible snapshot with a new seq/generatedAt: zero DOM rebuilds.
+    app.applyState(itemsPayload(app, items, {
+      expanded: true,
+      snapshot: snapshotWith(app, items, { seq: 2, generatedAt: app.clock.now + 1000 })
+    }))
+    expect(listFor(app)).toBe(list)
+    expect(list.scrollTop).toBe(420)
+    const afterNoop = app.card.querySelectorAll('.row')
+    expect(afterNoop).toHaveLength(initialRows.length)
+    afterNoop.forEach((row, index) => expect(row).toBe(initialRows[index]))
+
+    // Partial update: only row-3 changes; every other row keeps its node.
+    const updated = items.map((item) =>
+      item.id === 'row-3' ? { ...item, title: '更新后的任务 3' } : { ...item }
+    )
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(list.scrollTop).toBe(420)
+    expect(rowIds(app)).toEqual(items.map((item) => item.id))
+    for (const item of items) {
+      if (item.id === 'row-3') {
+        expect(rowFor(app, 'row-3')).not.toBe(initialById.get('row-3'))
+        expect(rowFor(app, 'row-3').querySelector('.row-title')?.textContent).toBe('更新后的任务 3')
+      } else {
+        const id = item.id as string
+        expect(rowFor(app, id)).toBe(initialById.get(id))
+      }
+    }
+
+    // Clamp to the effective scroll range after a content update.
+    list.scrollTop = 900
+    app.applyState(itemsPayload(app, updated.map((item) => ({ ...item, title: `${item.title}!` })), {
+      expanded: true
+    }))
+    expect(list.scrollTop).toBe(700)
+    list.scrollHeight = 500
+    list.scrollTop = 400
+    app.applyState(itemsPayload(app, updated.map((item) => ({ ...item, title: `${item.title}?` })), {
+      expanded: true
+    }))
+    expect(list.scrollTop).toBe(200)
+
+    // Environments without layout metrics keep the saved offset unchanged.
+    ;(list as unknown as { scrollHeight?: number }).scrollHeight = undefined
+    ;(list as unknown as { clientHeight?: number }).clientHeight = undefined
+    list.scrollTop = 260
+    app.applyState(itemsPayload(app, updated.map((item) => ({ ...item, title: `${item.title}#` })), {
+      expanded: true
+    }))
+    expect(list.scrollTop).toBe(260)
+  })
+
+  it('reconciles added, removed, updated and reordered rows by item id', () => {
+    const app = bootApp()
+    const a = makeItem('a', { title: '任务 a' })
+    const b = makeItem('b', { title: '任务 b' })
+    const c = makeItem('c', { title: '任务 c' })
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 900
+    list.clientHeight = 300
+    list.scrollTop = 300
+    const rowA = rowFor(app, 'a')
+    const rowB = rowFor(app, 'b')
+    const rowC = rowFor(app, 'c')
+
+    // Reorder only: same nodes move, no content rebuild, scroll preserved.
+    app.applyState(itemsPayload(app, [c, a, b], { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(rowIds(app)).toEqual(['c', 'a', 'b'])
+    expect(rowFor(app, 'a')).toBe(rowA)
+    expect(rowFor(app, 'b')).toBe(rowB)
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(300)
+    // Reused row nodes keep their jump handler bound to the same item.
+    app.sent.length = 0
+    rowFor(app, 'c').dispatch('click', {})
+    expect(app.sent).toEqual([{ type: 'jump', id: 'c' }])
+
+    // Add d, remove b, update a, reorder to [d, a, c].
+    const d = makeItem('d', { title: '任务 d' })
+    const aUpdated = { ...a, title: '新任务 a' }
+    app.applyState(itemsPayload(app, [d, aUpdated, c], { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(rowIds(app)).toEqual(['d', 'a', 'c'])
+    expect(app.card.querySelectorAll('.row')).toHaveLength(3)
+    expect(list.children).toHaveLength(3)
+    expect(rowIds(app)).not.toContain('b')
+    expect(rowFor(app, 'd').querySelector('.row-title')?.textContent).toBe('任务 d')
+    expect(rowFor(app, 'a')).not.toBe(rowA)
+    expect(rowFor(app, 'a').querySelector('.row-title')?.textContent).toBe('新任务 a')
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(300)
+
+    // Priority sorting still determines order and keeps unchanged nodes.
+    const blocked = makeItem('urgent', { state: 'blocked', title: '需要你' })
+    const afterPriority = [d, aUpdated, c, blocked]
+    app.applyState(itemsPayload(app, afterPriority, { expanded: true }))
+    expect(rowIds(app)).toEqual(['urgent', 'd', 'a', 'c'])
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(300)
+  })
+
+  it('keeps collapse/expand boundaries clean without stale or duplicate lists', () => {
+    const app = bootApp()
+    const a = makeItem('a', { title: '任务 a' })
+    const b = makeItem('b', { title: '任务 b' })
+    const c = makeItem('c', { title: '任务 c' })
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 900
+    list.clientHeight = 300
+    list.scrollTop = 250
+    const rowA = rowFor(app, 'a')
+    const rowC = rowFor(app, 'c')
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
+
+    // Collapse hides the card but keeps the list node for reuse.
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: false }))
+    expect(app.shell.getAttribute('data-expanded')).toBe('false')
+    expect(app.card.hidden).toBe(true)
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(1)
+
+    // Expand with a changed snapshot: reconcile in place, no stale rows.
+    const aUpdated = { ...a, title: '更新后的 A' }
+    const d = makeItem('d', { title: '任务 d' })
+    const next = [aUpdated, c, d]
+    app.applyState(itemsPayload(app, next, { expanded: true }))
+    expect(app.shell.getAttribute('data-expanded')).toBe('true')
+    expect(app.card.hidden).toBe(false)
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(1)
+    expect(listFor(app)).toBe(list)
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
+    expect(rowIds(app)).toEqual(['a', 'c', 'd'])
+    expect(rowFor(app, 'a')).not.toBe(rowA)
+    expect(rowFor(app, 'a').querySelector('.row-title')?.textContent).toBe('更新后的 A')
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(list.scrollTop).toBe(250)
+
+    // Hover scroll offset survives a collapse/expand where the hidden scroller
+    // reports 0, and is still clamped to the current range.
+    list.scrollTop = 600
+    app.applyState(itemsPayload(app, next, { expanded: false }))
+    list.scrollTop = 0
+    app.applyState(itemsPayload(app, next, { expanded: true }))
+    expect(listFor(app)).toBe(list)
+    expect(list.scrollTop).toBe(600)
+    list.scrollTop = 580
+    app.applyState(itemsPayload(app, next, { expanded: false }))
+    list.scrollTop = 0
+    list.scrollHeight = 500
+    app.applyState(itemsPayload(app, next, { expanded: true }))
+    expect(list.scrollTop).toBe(200)
+
+    // Non-empty -> empty drops the list; empty -> non-empty creates a single
+    // fresh list with only the new rows.
+    app.applyState(itemsPayload(app, [], { expanded: true }))
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(0)
+    expect(app.card.querySelectorAll('.card-empty')).toHaveLength(1)
+    expect(app.card.querySelectorAll('.row')).toHaveLength(0)
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-empty'])
+
+    app.applyState(itemsPayload(app, [makeItem('e'), makeItem('f')], { expanded: true }))
+    const freshList = listFor(app)
+    expect(freshList).not.toBe(list)
+    expect(app.card.querySelectorAll('.card-list')).toHaveLength(1)
+    expect(app.card.querySelectorAll('.card-empty')).toHaveLength(0)
+    expect(rowIds(app)).toEqual(['e', 'f'])
+    expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
+    expect(freshList.children).toHaveLength(2)
+  })
+
+  it('uses the real DOM insertBefore and removeChild branches for reorder, add and remove', () => {
+    const app = bootApp()
+    const a = makeItem('a', { title: '任务 a' })
+    const b = makeItem('b', { title: '任务 b' })
+    const c = makeItem('c', { title: '任务 c' })
+    app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
+    const list = listFor(app)
+    expect(typeof list.insertBefore).toBe('function')
+    expect(typeof list.removeChild).toBe('function')
+
+    let insertCalls = 0
+    let removeCalls = 0
+    const originalInsert = list.insertBefore.bind(list)
+    const originalRemove = list.removeChild.bind(list)
+    list.insertBefore = (child: FakeElement, ref: FakeElement | null): FakeElement => {
+      insertCalls += 1
+      return originalInsert(child, ref)
+    }
+    list.removeChild = (child: FakeElement): FakeElement => {
+      removeCalls += 1
+      return originalRemove(child)
+    }
+    const rowA = rowFor(app, 'a')
+    const rowB = rowFor(app, 'b')
+    const rowC = rowFor(app, 'c')
+
+    // Pure reorder moves existing nodes through insertBefore only.
+    app.applyState(itemsPayload(app, [c, a, b], { expanded: true }))
+    expect(rowIds(app)).toEqual(['c', 'a', 'b'])
+    expect(rowFor(app, 'a')).toBe(rowA)
+    expect(rowFor(app, 'b')).toBe(rowB)
+    expect(rowFor(app, 'c')).toBe(rowC)
+    expect(insertCalls).toBeGreaterThan(0)
+    expect(removeCalls).toBe(0)
+
+    // Replacing a row and removing another exercises both branches.
+    insertCalls = 0
+    removeCalls = 0
+    const d = makeItem('d', { title: '任务 d' })
+    app.applyState(itemsPayload(app, [{ ...a, title: '新 a' }, c, d], { expanded: true }))
+    expect(rowIds(app)).toEqual(['a', 'c', 'd'])
+    expect(insertCalls).toBeGreaterThan(0)
+    expect(removeCalls).toBeGreaterThan(0)
+    expect(list.children).toHaveLength(3)
+  })
+
+  it('restores focus with preventScroll and reasserts scrollTop after focus moves', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 12 }, (_, index) =>
+      makeItem(`row-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 1200
+    list.clientHeight = 300
+    list.scrollTop = 480
+
+    // Focus an offscreen row; the next update rebuilds it as a new node.
+    const focusedBefore = rowFor(app, 'row-10')
+    focusedBefore.focus()
+    expect(app.document.activeElement).toBe(focusedBefore)
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(focusedBefore)
+    app.focusLog.length = 0
+
+    // Simulate a runtime that scrolls the scroller toward the focused row even
+    // when asked not to; the app must put scrollTop back afterward.
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+    const updated = items.map((item) =>
+      item.id === 'row-10' ? { ...item, title: '更新后的任务 10' } : item
+    )
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+
+    const replacement = rowFor(app, 'row-10')
+    expect(replacement).not.toBe(focusedBefore)
+    expect(replacement.querySelector('.row-title')?.textContent).toBe('更新后的任务 10')
+    expect(app.document.activeElement).toBe(replacement)
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(replacement)
+    expect(app.focusLog[0].options).toEqual({ preventScroll: true })
+    expect(list.scrollTop).toBe(480)
+
+    // The post-focus offset (not the 0 the runtime tried to apply) is what the
+    // collapse/expand memory keeps.
+    app.setFocusHook(null)
+    app.applyState(itemsPayload(app, updated, { expanded: false }))
+    list.scrollTop = 0
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+    expect(list.scrollTop).toBe(480)
+  })
+
+  it('falls back to plain focus when focus options are rejected and still restores scroll', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 10 }, (_, index) =>
+      makeItem(`row-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 1000
+    list.clientHeight = 300
+    list.scrollTop = 360
+    rowFor(app, 'row-8').focus()
+    app.focusLog.length = 0
+    app.setFocusOptionsSupported(false)
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+
+    const updated = items.map((item) =>
+      item.id === 'row-8' ? { ...item, title: '回退焦点任务 8' } : item
+    )
+    app.applyState(itemsPayload(app, updated, { expanded: true }))
+
+    const replacement = rowFor(app, 'row-8')
+    expect(replacement.querySelector('.row-title')?.textContent).toBe('回退焦点任务 8')
+    expect(app.document.activeElement).toBe(replacement)
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(replacement)
+    expect(app.focusLog[0].options).toBeUndefined()
+    expect(list.scrollTop).toBe(360)
+  })
+
+  it('reuses duplicate-id rows FIFO and keeps focus on the matching duplicate', () => {
+    const app = bootApp()
+    const d1 = makeItem('dup', { title: '重复 1' })
+    const d2 = makeItem('dup', { title: '重复 2' })
+    const other = makeItem('other', { title: '其他' })
+    app.applyState(itemsPayload(app, [d1, d2, other], { expanded: true }))
+    const list = listFor(app)
+    list.scrollHeight = 900
+    list.clientHeight = 300
+    list.scrollTop = 240
+
+    const dupRows = (): FakeElement[] =>
+      app.card.querySelectorAll('.row').filter((row) => row.getAttribute('data-id') === 'dup')
+    const initial = dupRows()
+    expect(initial).toHaveLength(2)
+    expect(initial.map((row) => row.querySelector('.row-title')?.textContent)).toEqual(['重复 1', '重复 2'])
+    const [dup1, dup2] = initial
+    const otherNode = rowFor(app, 'other')
+
+    // No-op push reuses both duplicate rows in FIFO order.
+    app.applyState(itemsPayload(app, [d1, d2, other], { expanded: true }))
+    const afterNoop = dupRows()
+    expect(afterNoop).toHaveLength(2)
+    expect(afterNoop[0]).toBe(dup1)
+    expect(afterNoop[1]).toBe(dup2)
+    expect(rowFor(app, 'other')).toBe(otherNode)
+    expect(list.scrollTop).toBe(240)
+
+    // Updating the first duplicate replaces only that row.
+    const d1Updated = { ...d1, title: '重复 1 更新' }
+    app.applyState(itemsPayload(app, [d1Updated, d2, other], { expanded: true }))
+    const afterFirstUpdate = dupRows()
+    expect(afterFirstUpdate).toHaveLength(2)
+    expect(afterFirstUpdate[0]).not.toBe(dup1)
+    expect(afterFirstUpdate[0].querySelector('.row-title')?.textContent).toBe('重复 1 更新')
+    expect(afterFirstUpdate[1]).toBe(dup2)
+    expect(list.scrollTop).toBe(240)
+
+    // Focus on the second duplicate stays on that node when the first changes.
+    dup2.focus()
+    app.focusLog.length = 0
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+    const d1Third = { ...d1, title: '重复 1 再次更新' }
+    app.applyState(itemsPayload(app, [d1Third, d2, other], { expanded: true }))
+    expect(dupRows()[1]).toBe(dup2)
+    expect(app.document.activeElement).toBe(dup2)
+    expect(app.focusLog).toHaveLength(0)
+    expect(list.scrollTop).toBe(240)
+
+    // Focus on the first duplicate follows its replacement, never its sibling.
+    app.setFocusHook(null)
+    const firstNow = dupRows()[0]
+    firstNow.focus()
+    app.focusLog.length = 0
+    app.setFocusHook(() => {
+      list.scrollTop = 0
+    })
+    const d1Fourth = { ...d1, title: '重复 1 第四次' }
+    app.applyState(itemsPayload(app, [d1Fourth, d2, other], { expanded: true }))
+    const afterFourth = dupRows()
+    expect(afterFourth[0]).not.toBe(firstNow)
+    expect(afterFourth[1]).toBe(dup2)
+    expect(app.document.activeElement).toBe(afterFourth[0])
+    expect(app.focusLog).toHaveLength(1)
+    expect(app.focusLog[0].element).toBe(afterFourth[0])
+    expect(app.focusLog[0].options).toEqual({ preventScroll: true })
+    expect(list.scrollTop).toBe(240)
+
+    // Removing the focused duplicate clears focus instead of moving it to the
+    // surviving sibling with the same id.
+    app.setFocusHook(null)
+    dup2.focus()
+    app.focusLog.length = 0
+    app.applyState(itemsPayload(app, [d1Fourth, other], { expanded: true }))
+    expect(dupRows()).toHaveLength(1)
+    expect(app.document.activeElement).toBeNull()
+    expect(app.focusLog).toHaveLength(0)
+  })
+})
+
+describe('helper app.js brand token resolution guard', () => {
+  it('rejects long malformed agent tokens quickly while keeping versioned brands', () => {
+    const app = bootApp()
+    const started = Date.now()
+    const items = [
+      // Long digit-ending tokens used to be handed to the suffix regex.
+      makeItem('huge-digit-end', { agent: `${'a'.repeat(20_000)}1` }),
+      // Long digit run followed by a letter (backtracking shape) must be
+      // rejected by the cheap trailing-digit guard before the regex.
+      makeItem('huge-backtrack-shape', { agent: `claude${'9'.repeat(20_000)}b` }),
+      makeItem('long-alias-prefix', { agent: `claude${'9'.repeat(20_000)}` }),
+      makeItem('huge-letters', { agent: 'a'.repeat(20_000) }),
+      // Regression: versioned suffix resolution still works.
+      makeItem('valid-versioned', { agent: 'claude2' }),
+      makeItem('valid-hyphenated', { agent: 'claude-code' })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true }))
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeLessThan(1000)
+
+    const rowFor = (id: string): FakeElement =>
+      app.card.querySelectorAll('.row').find((row) => row.getAttribute('data-id') === id)!
+    for (const id of [
+      'huge-digit-end',
+      'huge-backtrack-shape',
+      'long-alias-prefix',
+      'huge-letters'
+    ]) {
+      expect(rowFor(id).querySelector('.avatar-brand'), id).toBeNull()
+      expect(rowFor(id).querySelector('.avatar-brand-pending'), id).toBeNull()
+    }
+    expect(rowFor('valid-versioned').querySelector('.avatar-brand')).not.toBeNull()
+    expect(rowFor('valid-versioned').querySelector('.avatar-glyph')?.innerHTML).toContain(
+      '<svg class="brand-icon"'
+    )
+    expect(rowFor('valid-hyphenated').querySelector('.avatar-brand')).not.toBeNull()
   })
 })

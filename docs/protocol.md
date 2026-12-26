@@ -337,4 +337,4 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 
 - Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验、`terminal` / `workspace` / `bot_chat` 目标 ID 控制字符拒绝、200 条长快照字节预算裁剪与退化）；`src/jump.ts` / `test/jump.test.ts` 与 `src/main.ts` / `test/runtime.test.ts` 覆盖同一套跳转目标 ID 控制字符拒绝（含 `U+0000`、换行、`U+2028`、`U+2029`、DEL、C1）。
 - Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，含 `bottom`）、`helper/src/state.rs`（revision/seq 单调、可见性状态机、超过 128 个头像时优先淘汰未引用项且被淘汰键可重发）、`helper/src/layout.rs`（布局、`bottom` 向上展开与 `settle_free_drag` 智能定边）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。
-- 测试规模：Worker 侧 `test/` 共 22 个测试文件 695 个 Vitest 用例；Helper 侧 Windows 本地 159 个 Rust 单测（含 `parse_target` 各字段控制字符拒绝用例、`native_hover` 状态机与 `parse_ipc` / `drag` 加固用例）。
+- 测试规模：Worker 侧 `test/` 共 22 个测试文件 696 个 Vitest 用例；Helper 侧 Windows 本地 159 个 Rust 单测（含 `parse_target` 各字段控制字符拒绝用例、`native_hover` 状态机与 `parse_ipc` / `drag` 加固用例）。

@@ -265,7 +265,7 @@ describe('HelperManager download, verify and cache', () => {
     expect(changes).toContain('download-refused')
   })
 
-  it('ships an empty v0.2.1 placeholder default manifest without touching the network on detect', async () => {
+  it('ships the backfilled v0.2.1 default manifest without touching the network on detect', async () => {
     const fetch = createFakeFetch(() => {
       throw new Error('detect must not fetch')
     })
@@ -275,34 +275,34 @@ describe('HelperManager download, verify and cache', () => {
     expect(status).toMatchObject({
       phase: 'idle',
       version: '0.2.1',
-      manifestReady: false,
-      manifestDigest: null
+      manifestReady: true,
+      manifestDigest: HELPER_SHA256['0.2.1']?.['win32-x64']
     })
-    expect(HELPER_SHA256['0.2.1']).toEqual({
-      'win32-x64': '',
-      'darwin-arm64': '',
-      'darwin-x64': ''
-    })
+    expect(status.manifestDigest).toBe(
+      '7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964'
+    )
     expect(fetch.urls).toEqual([])
     expect(spawn.records).toEqual([])
   })
 
-  it('refuses the default v0.2.1 placeholder manifest and injected empty/malformed manifests without fetching or spawning', async () => {
-    const fetchDefault = createFakeFetch(() => {
-      throw new Error('must not fetch')
-    })
-    const spawnDefault = createFakeSpawn()
-    const defaultCase = makeManager({ fetch: fetchDefault.fetch, spawn: spawnDefault.spawn })
-    const defaultStatus = await defaultCase.manager.downloadAndEnable()
-    expect(defaultStatus.phase).toBe('error')
-    expect(defaultStatus.lastError?.code).toBe('manifest_placeholder')
-    expect(defaultStatus.version).toBe(HELPER_VERSION)
-    expect(defaultStatus.version).toBe('0.2.1')
-    expect(defaultStatus.manifestReady).toBe(false)
-    expect(fetchDefault.urls).toEqual([])
-    expect(spawnDefault.records).toEqual([])
-    expect(defaultCase.changes).toContain('download-refused')
+  it('starts the v0.2.1 download from the Release URL with the default manifest and refuses mismatched bytes', async () => {
+    const fetch = createFakeFetch(() => makeResponse(Buffer.from('not-the-verified-helper')))
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({ fetch: fetch.fetch, spawn: spawn.spawn })
+    const status = await manager.downloadAndEnable()
+    expect(fetch.urls).toEqual([helperDownloadUrl('0.2.1', 'win32-x64')])
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('checksum_mismatch')
+    expect(status.running).toBe(false)
+    expect(status.manifestReady).toBe(true)
+    expect(status.manifestDigest).toBe(
+      '7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964'
+    )
+    expect(spawn.records).toEqual([])
+    expect(await partFiles(path.dirname(cachePath()))).toEqual([])
+  })
 
+  it('refuses injected empty or malformed v0.2.1 manifests without fetching or spawning', async () => {
     const manifests: ChecksumManifest[] = [
       { '0.2.1': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } },
       { '0.2.1': { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) } },

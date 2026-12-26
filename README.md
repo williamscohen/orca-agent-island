@@ -21,7 +21,7 @@ Agent Island is a floating-island plugin for **Orca** on **Windows** and **macOS
 - Graceful degraded mode without the Helper: status-bar counts, console panel, and system notifications keep working
 - MIT License
 
-> **Status: v0.2.1 (Stage 1 release preparation).** The TypeScript Worker, console panel, local `orca` CLI wrapper, jump logic, Helper download/verification/process management (`src/`), the Rust native Helper (`helper/`), CI, and the Release workflow (`.github/workflows/`) are implemented. v0.2.1 consolidates the complementary macOS compatibility fixes from #24 and #25 in PR #30 (squash-merged into `main` as `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`, `Fixes #29`, `Refs #24, #25`): macOS GUI CLI path resolution (bundled app CLI via `process.resourcesPath` / `.app` derivation, `which`, and standard `/opt/homebrew`, `/usr/local` and `~/.local` fallbacks), a native AppKit hover state machine for the inactive nonactivating `NSPanel` (60 ms enter / 150 ms leave, manual-collapse suppression, top-most window hit test, pointer-press pause, drag-settle suppression), three-finger drag support with a physical-button latch and safe `drag_end` / pointer-capture timing, and Space switch plus display reconfiguration listeners. Every version marker is aligned to `0.2.1` (`orca-plugin.json`, `package.json`, `helper/Cargo.toml`, `HELPER_VERSION = '0.2.1'`). **Stage 1 only:** `HELPER_SHA256['0.2.1']` holds empty placeholders awaiting the `helper-v0.2.1` Draft Release `SHA256SUMS.txt` backfill in Stage 2, so the default download path is refused with `manifest_placeholder` before any network request until then. **v0.2.0, v0.1.1 and v0.1.0 are published and left untouched**; their three SHA-256 digests stay in `HELPER_SHA256['0.2.0']`, `HELPER_SHA256['0.1.1']` and `HELPER_SHA256['0.1.0']`. Helper binaries are **not** committed to this repository; they are built by the Release workflow from source.
+> **Status: v0.2.1 (Stage 2 checksum backfill PR, awaiting merge).** The TypeScript Worker, console panel, local `orca` CLI wrapper, jump logic, Helper download/verification/process management (`src/`), the Rust native Helper (`helper/`), CI, and the Release workflow (`.github/workflows/`) are implemented. v0.2.1 consolidates the complementary macOS compatibility fixes from #24 and #25 in PR #30 (squash-merged into `main` as `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`, `Fixes #29`, `Refs #24, #25`): macOS GUI CLI path resolution (bundled app CLI via `process.resourcesPath` / `.app` derivation, `which`, and standard `/opt/homebrew`, `/usr/local` and `~/.local` fallbacks), a native AppKit hover state machine for the inactive nonactivating `NSPanel` (60 ms enter / 150 ms leave, manual-collapse suppression, top-most window hit test, pointer-press pause, drag-settle suppression), three-finger drag support with a physical-button latch and safe `drag_end` / pointer-capture timing, and Space switch plus display reconfiguration listeners. Stage 1 merged as `M1_v021 = c8f73ccb9b27ec452aadb9c76b48f8d281ee5ca0` (PR #31 squash; `main` push CI run `51963794662`, 7/7 jobs success); annotated tag `helper-v0.2.1` (tag object `1ed79d911b96da62ccd284364f4b88866d8bbc64`, dereferences to `c8f73ccb…`) triggered Release workflow run `51964063303` (4/4 jobs success), which created Draft Release `v0.2.1` (id `RE_kwDOWfmf284dtv5P`, 4 assets, still draft). **Stage 2 (this PR) backfills `HELPER_SHA256['0.2.1']` with the three digests verified locally against the downloaded Draft Release `v0.2.1` `SHA256SUMS.txt` (311 bytes, SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`); this PR does not merge, tag `v0.2.1`, or change any Release.** Empty or malformed injected manifests are still refused with `manifest_placeholder` before any network request. **v0.2.0, v0.1.1 and v0.1.0 are published and left untouched**; their three SHA-256 digests stay in `HELPER_SHA256['0.2.0']`, `HELPER_SHA256['0.1.1']` and `HELPER_SHA256['0.1.0']`. Helper binaries are **not** committed to this repository; they are built by the Release workflow from source.
 
 ## Screenshots
 
@@ -37,7 +37,7 @@ All screenshots below are rendered from the real `dist/panel.html` and the real 
 | ![Dark console panel with brand icons, Bot avatars, scale slider and running Helper](docs/screenshots/console-dark.png) | ![Light console panel with brand icons, Bot avatars, scale slider and running Helper](docs/screenshots/console-light.png) |
 | Real control panel (retained v0.1.1 store capture) with original Agent brand icons on neutral circles (including Hermes on a light backdrop), a cartoon Bot avatar, island size slider, running Helper status, and the real embedded 0.1.1 SHA-256 manifest digest. | Light theme of the same real control panel with white neutral brand circles. |
 
-These store captures were produced from the published v0.1.1 Helper and are kept byte-for-byte unchanged in v0.2.0 and v0.2.1 Stage 1; `scripts/capture-panel-demo.mjs` still pins the v0.1.1 digest for console reproduction, so any future v0.2.1 screenshot refresh must upgrade that script first. The screenshots, cover, and icon are reproducible with `node scripts/capture-panel-demo.mjs` using a local headless Chromium browser (see [Development and build](#development-and-build)).
+These store captures were produced from the published v0.1.1 Helper and are kept byte-for-byte unchanged in v0.2.0 and v0.2.1 Stages 1 and 2; `scripts/capture-panel-demo.mjs` still pins the v0.1.1 digest for console reproduction, so any future v0.2.1 screenshot refresh must upgrade that script first. The screenshots, cover, and icon are reproducible with `node scripts/capture-panel-demo.mjs` using a local headless Chromium browser (see [Development and build](#development-and-build)).
 
 ## Features
 
@@ -124,7 +124,7 @@ src/
   jump.ts                 click-to-jump orchestration and error classification
   protocol.ts             Worker ⇄ Helper NDJSON protocol (validation, codec, streaming decoder, snapshot budget)
   helper-manager.ts       Helper detection, download, SHA-256 verification, cache, process lifecycle, degradation
-  helper-manifest.ts      asset names, download URLs, cache paths, v0.1.0/v0.1.1/v0.2.0 historical + v0.2.1 Stage 1 placeholder SHA-256 digests
+  helper-manifest.ts      asset names, download URLs, cache paths, v0.1.0/v0.1.1/v0.2.0 historical + v0.2.1 backfilled SHA-256 digests
   helper-errors.ts        launch failure classes and three-step unsigned binary guidance
   settings.ts             setting defaults, validation, patch merge
   panel-contract.ts       panel request/event names and types
@@ -185,7 +185,7 @@ npm run typecheck
 # Build: dist/main.mjs (Worker) and dist/panel.html (inline panel)
 npm run build
 
-# Full unit suite (695 tests in 22 test files; no real Orca or network access)
+# Full unit suite (696 tests in 22 test files; no real Orca or network access)
 npm run test
 
 # Manifest validation (official CLI installed with Orca)
@@ -221,7 +221,7 @@ cargo check --target x86_64-unknown-linux-gnu
 
 - **Preview the island**: setting `AGENT_ISLAND_PREVIEW=1` starts the Helper in idle state so the island is visible even without an Orca window; normal startup stays hidden until Orca window state and `config` arrive.
 - **Protocol smoke test**: from the repo root run `node scripts/helper-smoke.mjs` (uses `helper/target/release/orca-agent-island-helper.exe` / the extensionless macOS binary by default). It starts the real Helper, asserts the first line is `ready`, sends `config/theme/snapshot` and malformed lines, validates JSON output and exit codes, and checks for residual processes. Pass a positional binary path to test another build, e.g. `node scripts/helper-smoke.mjs helper/target/release/orca-agent-island-helper.exe`.
-- **Connect to real Orca**: for local end-to-end testing, set `helperBinaryPath` to `helper/target/release/orca-agent-island-helper(.exe)` in settings (see the manual checklist below). `HELPER_VERSION` is `0.2.1`, but `HELPER_SHA256['0.2.1']` is still an empty Stage 1 placeholder, so the normal download button refuses with `manifest_placeholder` before any network request until Stage 2 backfills the real digests from the `helper-v0.2.1` Draft Release. Historical `HELPER_SHA256['0.2.0']`, `HELPER_SHA256['0.1.1']` and `HELPER_SHA256['0.1.0']` digests remain embedded and ready.
+- **Connect to real Orca**: for local end-to-end testing, set `helperBinaryPath` to `helper/target/release/orca-agent-island-helper(.exe)` in settings (see the manual checklist below). `HELPER_VERSION` is `0.2.1` and `HELPER_SHA256['0.2.1']` holds the three backfilled digests verified against the Draft Release `v0.2.1` `SHA256SUMS.txt` from run `51964063303`; the release is still a draft until Publish, after which the normal download button downloads the v0.2.1 asset, verifies its SHA-256 on disk and only then starts it. Historical `HELPER_SHA256['0.2.0']`, `HELPER_SHA256['0.1.1']` and `HELPER_SHA256['0.1.0']` digests remain embedded and ready.
 - **Regenerate screenshots and store assets**: from the repo root run `node scripts/capture-panel-demo.mjs [outDir]` (default `outDir` is `docs/screenshots`; it also writes `assets/icon.png`). It uses a local headless Chromium (`CHROME_PATH` / `EDGE_PATH` overrides; Chrome/Edge are auto-detected), reads brand data statically from `src/agent-brand-data.json` + `src/agent-brand-icons.generated.json` (no dynamic code evaluation), renders the real `dist/panel.html` and the real `helper/src/ui/` page with mock data, checks browser exit status/signal and image dimensions/byte limits, writes each image to a staged temp file and atomically renames it into place, and prints dimensions/bytes for every image. It never starts the Helper or touches Orca settings/storage; the legacy `console-narrow-520.png` is left untouched.
 
 ### Load in real Orca for debugging
@@ -243,7 +243,7 @@ orca plugin dev unload .
 
 Notes:
 
-- First activation never downloads or starts the Helper automatically; only after clicking **Download & enable desktop island** in the console and a successful start is the enabled state remembered. The normal download verifies the embedded digest for `HELPER_VERSION` and refuses with `manifest_placeholder` before any network request while `HELPER_SHA256['0.2.1']` is a Stage 1 placeholder; after the Stage 2 backfill it downloads the platform asset from the GitHub Release, verifies its SHA-256 on disk, and only then starts it (a custom `helperBinaryPath` still takes precedence for local builds; the published v0.2.0, v0.1.1 and v0.1.0 digests remain embedded for history).
+- First activation never downloads or starts the Helper automatically; only after clicking **Download & enable desktop island** in the console and a successful start is the enabled state remembered. The normal download verifies the embedded digest for `HELPER_VERSION`; `HELPER_SHA256['0.2.1']` now holds the three backfilled digests (Draft Release `v0.2.1` is pending Publish), so after Publish it downloads the platform asset from the GitHub Release, verifies its SHA-256 on disk, and only then starts it. Empty or malformed manifests (for example an injected manifest) are still refused with `manifest_placeholder` before any network request (a custom `helperBinaryPath` still takes precedence for local builds; the published v0.2.0, v0.1.1 and v0.1.0 digests remain embedded for history).
 - Development verification does not fire real notifications: notifications only fire on genuine transitions into `blocked/waiting/done/failed` or the first new Bot `Needs you`, and initial snapshots/first polls stay quiet.
 - `dist/` is built and committed; `.orca/`, `node_modules/`, and `helper/target/` are git-ignored and never committed.
 - All images under `docs/screenshots/` referenced by the manifest (`cover.png`, `island-dark.png`, `island-light.png`, `console-dark.png`, `console-light.png`) are generated by `scripts/capture-panel-demo.mjs` from **fictional demo data** (examples such as `Example Project Alpha`, `Example Project Beta`, `Example Studio Gamma`, `Example Bot`); no real workspace names, paths, PIDs, or account data are present. The legacy `console-narrow-520.png` is retained unchanged and excluded from the store manifest.
@@ -261,9 +261,10 @@ Notes:
 ### v0.2.1 release
 
 - **Consolidation PR #30 (merged):** PR #30 squash-merged into `main` as `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3` (`Fixes #29`, `Refs #24, #25`, preserving attribution to @Pr1p and @YuLinXi in the commit trailers). PR #24 and PR #25 were closed with links to the merge. The `main` push CI run [`51961174684`](https://github.com/williamscohen/orca-agent-island/actions/runs/51961174684) passed 7/7 jobs.
-- **Stage 1 (this branch):** all version markers are bumped to `0.2.1` (`package.json`, `package-lock.json` top-level and root package entries, `orca-plugin.json` version and `cover.alt`, `helper/Cargo.toml`, `helper/Cargo.lock`, `src/helper-manifest.ts` `HELPER_VERSION`, the console topbar subtitle and the build banner), and `helper/README.md` aligns the crate version and the Windows drag timer wording (`8 ms`). `HELPER_SHA256['0.2.1']` holds empty placeholders for all three platforms awaiting the `helper-v0.2.1` Draft Release `SHA256SUMS.txt`; no `helper-v0.2.1` tag has been pushed and no `v0.2.1` tag or Release exists yet.
-- **Stage 1 scope:** version bump, placeholder manifest and tests, documentation sync (22 test files / 695 Vitest cases; 159 Rust unit tests). Merge, the `helper-v0.2.1` / `v0.2.1` tags and the Release are intentionally left to later stages.
-- **Stage 2 (pending):** push `helper-v0.2.1`, download and verify the assets, backfill the three real `0.2.1` digests from the Draft Release's `SHA256SUMS.txt`, merge the release PR, tag `v0.2.1` on the release commit and Publish the Release; never overwrite a published Release asset.
+- **Stage 1 (merged):** PR #31 squash-merged into `main` as `M1_v021 = c8f73ccb9b27ec452aadb9c76b48f8d281ee5ca0` (parent `c4de020e6a0d93fd4fc29859ecbdb12cdd5ab0e3`); the `main` push CI run [`51963794662`](https://github.com/williamscohen/orca-agent-island/actions/runs/51963794662) passed 7/7 jobs. All version markers are `0.2.1` (`package.json`, `package-lock.json`, `orca-plugin.json`, `helper/Cargo.toml`, `helper/Cargo.lock`, `HELPER_VERSION`), with the empty Stage 1 placeholders in `HELPER_SHA256['0.2.1']`, updated tests and documentation (22 test files / 695 Vitest cases at Stage 1; 159 Rust unit tests), and `helper/README.md` aligned (crate version and Windows drag timer `8 ms`).
+- **Helper build and Draft Release:** annotated tag `helper-v0.2.1` (tag object `1ed79d911b96da62ccd284364f4b88866d8bbc64`, dereferences to `c8f73ccb…`) triggered Release workflow run [`51964063303`](https://github.com/williamscohen/orca-agent-island/actions/runs/51964063303) (4/4 jobs success), which created Draft Release `v0.2.1` (id `RE_kwDOWfmf284dtv5P`, 4 assets, still draft). Its 311-byte `SHA256SUMS.txt` (SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`) and all four assets were downloaded outside the repo and verified byte-for-byte against local SHA-256 calculations and the GitHub API `assets[].digest`.
+- **Stage 2 (this PR, pending merge):** backfills `HELPER_SHA256['0.2.1']` with the verified digests (see the table below), updates manifest/manager tests, and syncs documentation; `helper/` is unchanged relative to `M1_v021`.
+- **Remaining after merge:** merge this PR, place annotated tag `v0.2.1` on the release commit, Publish Draft Release `v0.2.1`, then verify the public download URLs, `SHA256SUMS.txt` and a clean-cache download-and-enable run; never overwrite a published Release asset.
 - Historical `HELPER_SHA256['0.2.0']`, `HELPER_SHA256['0.1.1']` and `HELPER_SHA256['0.1.0']` digests remain unchanged and ready.
 
 ### v0.2.0 release
@@ -310,13 +311,27 @@ The generated `SHA256SUMS.txt` contains, in fixed order:
 
 ## Download and SHA-256 verification (v0.2.1; v0.2.0, v0.1.1 and v0.1.0 history kept)
 
-Supported platforms: `win32-x64`, `darwin-arm64`, `darwin-x64`. The v0.2.1 Release assets will be available from:
+Supported platforms: `win32-x64`, `darwin-arm64`, `darwin-x64`. The v0.2.1 Release assets (currently in Draft Release `v0.2.1`, Publish pending after this PR merges and tag `v0.2.1` is placed) are available from:
 
 ```text
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.1/<asset>
 ```
 
-after Stage 2 publishes the `helper-v0.2.1` build. In Stage 1 `HELPER_SHA256['0.2.1']` is empty for all three platforms, so `digestFor('0.2.1', platform)` returns `null`, `isDigestReady('0.2.1', platform)` is `false`, and any download is refused with `manifest_placeholder` before a network request.
+| Platform | Release asset | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| `win32-x64` | `orca-agent-island-helper-win32-x64.exe` | 673,280 | `7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964` |
+| `darwin-arm64` | `orca-agent-island-helper-darwin-arm64` | 908,960 | `025b830cda11cfcf070b4726fd26b2ca9b855ee8d0b525a14b12b320c5574085` |
+| `darwin-x64` | `orca-agent-island-helper-darwin-x64` | 933,008 | `486669b62903fe422d48e687b574557b25ac48725acceef28863b258dbf0f92e` |
+
+`SHA256SUMS.txt` for v0.2.1 (311 bytes, SHA-256 `5f9bdd205b7e1f7ba150af60129ec3e280fa2e8129bfbed2d7633761cf15d84c`, from Release workflow run `51964063303`) contains:
+
+```text
+7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964  orca-agent-island-helper-win32-x64.exe
+025b830cda11cfcf070b4726fd26b2ca9b855ee8d0b525a14b12b320c5574085  orca-agent-island-helper-darwin-arm64
+486669b62903fe422d48e687b574557b25ac48725acceef28863b258dbf0f92e  orca-agent-island-helper-darwin-x64
+```
+
+`HELPER_SHA256['0.2.1']` is backfilled with these three digests, so `digestFor('0.2.1', platform)` and `isDigestReady('0.2.1', platform)` report ready; after Publish the normal download verifies incoming bytes against them.
 
 The published v0.2.0 Release assets (kept as history) are available from:
 
@@ -378,7 +393,7 @@ shasum -a 256 -c SHA256SUMS.txt
 Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 ```
 
-The plugin resolves the current `0.2.1` digests through `digestFor('0.2.1', platform)` / `isDigestReady('0.2.1', platform)`, which report not-ready while the Stage 1 placeholders are empty. The published v0.2.0, v0.1.1 and v0.1.0 digests remain readable and ready through `digestFor('0.2.0', platform)`, `digestFor('0.1.1', platform)` and `digestFor('0.1.0', platform)`. Any empty or malformed digest (for example the Stage 1 placeholder or an injected manifest) is refused with `manifest_placeholder` before any network request or process execution.
+The plugin resolves the current `0.2.1` digests through `digestFor('0.2.1', platform)` / `isDigestReady('0.2.1', platform)`, which report ready with the backfilled Stage 2 digests. The published v0.2.0, v0.1.1 and v0.1.0 digests remain readable and ready through `digestFor('0.2.0', platform)`, `digestFor('0.1.1', platform)` and `digestFor('0.1.0', platform)`. Any empty or malformed digest (for example an injected manifest) is refused with `manifest_placeholder` before any network request or process execution.
 
 Cache locations after a verified download:
 
@@ -414,7 +429,7 @@ Other failure classes (`lastError.code`): `manifest_placeholder`, `unsupported_p
 5. Verify in order: clicking a running item jumps to its terminal/workspace; Bot `Needs you` shows and opens the Bot chat; real Bot avatars (mascot/upload/emoji/Agent/Bot brand icons) and Bot names display; duplicate Bot entries are merged and historical read `done` Bot rows collapse; original Claude, Codex, DeepSeek, Antigravity, Hermes, Gemini, Cursor, OpenCode, Copilot, Kilo, Pi and other brand icons render on clean neutral circles, are recognizable, and are never clipped; the console island-size slider scales live and resets to 80%; finished items show the completion toast and unread dot; jumping clears unread; hover expands the card without moving the capsule and collapses on leave; the `visible` master switch hides immediately; the Helper card shows running status and the real built-in SHA-256 digest.
 6. Confirm system notifications appear only on real transitions (initial load stays quiet), and no real data is written to logs/repo.
 7. Read-only check `orca plugin logs local.agent-island` for no errors, then `orca plugin dev unload .` and confirm the Helper process exits with the Worker.
-8. Confirm the default `0.2.1` placeholder manifest is refused with `manifest_placeholder` without network access or process spawn and that the v0.2.0 / v0.1.1 / v0.1.0 digests remain readable and ready. After Stage 2 merges and Draft Release `v0.2.1` is published, verify the three public v0.2.1 download URLs and `SHA256SUMS.txt` hashes, click **Download & enable desktop island** on a clean cache, and confirm verified download/cache/launch works end-to-end.
+8. Confirm the default `0.2.1` manifest reports ready with the backfilled digests and that the v0.2.0 / v0.1.1 / v0.1.0 digests remain readable and ready; confirm an injected empty/malformed manifest is still refused with `manifest_placeholder` without network access or process spawn. After Stage 2 merges and Draft Release `v0.2.1` is published, verify the three public v0.2.1 download URLs and `SHA256SUMS.txt` hashes, click **Download & enable desktop island** on a clean cache, and confirm verified download/cache/launch works end-to-end.
 9. On macOS hardware (when available): download `darwin-arm64` / `darwin-x64`, follow the Gatekeeper three-step guidance, and verify island visibility, click-to-jump, dragging, and Orca window layering.
 10. Verify the v0.2.0 behaviors: docked/snapped capsules sit flush against the work-area edge; hover expansion does not move the capsule and the hover list keeps its scroll position across state pushes; macOS shows no Dock icon for the Helper; remote Orca Server workspaces and remote Bots appear, remote Bot avatars can be picked from offline mascots and jump to their local desktop window; unified sorting (`status-recent` default) and the 24 h capsule history window apply; switching `en` / `zh-CN` / `ko` / `ja` updates console, status bar, notifications and Helper; the panel stays within the 256 KiB push budget while restoring mascot/avatars.
 11. Verify the v0.2.1 macOS behaviors: Orca launched from Finder/Dock resolves the bundled `orca` CLI; hovering the collapsed island while Orca stays frontmost expands the card after 60 ms and collapses after 150 ms (manual `▲`/`+N` collapse stays until pointer exit/re-entry; pointer press and drag settle pause native hover); three-finger drag moves the island smoothly until pointer-up or the 30 s safety timeout; switching Spaces re-checks Orca visibility and changing displays/monitor scaling relayouts the island immediately.

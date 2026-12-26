@@ -158,17 +158,26 @@ describe('helper release manifest', () => {
     )
   })
 
-  it('ships v0.2.1 placeholder digests awaiting the Stage 2 backfill', () => {
+  it('ships v0.2.1 digests matching the Release run 51964063303 SHA256SUMS.txt', () => {
     expect(HELPER_VERSION).toBe('0.2.1')
-    expect(HELPER_SHA256['0.2.1']).toEqual({
-      'win32-x64': '',
-      'darwin-arm64': '',
-      'darwin-x64': ''
-    })
+    const expected = {
+      'win32-x64': '7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964',
+      'darwin-arm64': '025b830cda11cfcf070b4726fd26b2ca9b855ee8d0b525a14b12b320c5574085',
+      'darwin-x64': '486669b62903fe422d48e687b574557b25ac48725acceef28863b258dbf0f92e'
+    } as const
     const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    const sums = platforms
+      .map((platform) => `${expected[platform]}  ${helperAssetName(platform)}`)
+      .join('\n')
+    const parsed = parseSha256Sums(sums)
+    expect(HELPER_SHA256['0.2.1']).toEqual(expected)
     for (const platform of platforms) {
-      expect(digestFor('0.2.1', platform)).toBeNull()
-      expect(isDigestReady('0.2.1', platform)).toBe(false)
+      const digest = parsed[helperAssetName(platform)]
+      expect(digest).toBe(expected[platform])
+      expect(digest).toMatch(/^[0-9a-f]{64}$/)
+      expect(HELPER_SHA256['0.2.1']?.[platform]).toBe(digest)
+      expect(digestFor('0.2.1', platform)).toBe(digest)
+      expect(isDigestReady('0.2.1', platform)).toBe(true)
     }
     // Historical v0.1.0 / v0.1.1 / v0.2.0 digests remain readable and ready.
     const historical: Record<'0.1.0' | '0.1.1' | '0.2.0', readonly string[]> = {

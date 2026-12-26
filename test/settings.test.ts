@@ -394,7 +394,7 @@ describe('enableRemoteMonitor setting', () => {
     expect(setting).toMatchObject({ key: 'enableRemoteMonitor', type: 'boolean', default: true })
     expect(typeof setting?.title).toBe('string')
     expect(typeof setting?.description).toBe('string')
-    expect(manifest.version).toBe('0.2.1')
+    expect(manifest.version).toBe('0.2.2')
     expect(manifest.capabilities.map((capability) => capability.kind)).toEqual([
       'agent:read',
       'workspace:read',
@@ -459,7 +459,7 @@ describe('enableNotifications default and explicit opt-in preservation', () => {
     expect(String(setting.description)).toContain('完工')
     expect(String(setting.description)).toContain('待确认')
     expect(String(setting.description)).toContain('Bot')
-    expect(manifest.version).toBe('0.2.1')
+    expect(manifest.version).toBe('0.2.2')
     expect(manifest.capabilities.map((capability) => capability.kind)).toEqual([
       'agent:read',
       'workspace:read',

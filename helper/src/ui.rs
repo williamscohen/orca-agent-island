@@ -4,7 +4,9 @@
 
 use serde_json::{json, Value};
 
-use crate::layout::{capsule_rect_logical, default_card_side, CardSide, ScaledMetrics};
+use crate::layout::{
+    capsule_rect_logical, default_card_side, default_pads_for, CardSide, EdgePads, ScaledMetrics,
+};
 use crate::state::SessionState;
 
 pub const INDEX_HTML: &str = include_str!("ui/index.html");
@@ -35,6 +37,14 @@ pub fn escape_script_json(json: &str) -> String {
 }
 
 pub fn metrics_json(metrics: &ScaledMetrics) -> Value {
+    metrics_json_with_offsets(metrics, None, None)
+}
+
+pub fn metrics_json_with_offsets(
+    metrics: &ScaledMetrics,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+) -> Value {
     json!({
         "capsuleThickness": metrics.capsule_thickness,
         "capsule_thickness": metrics.capsule_thickness,
@@ -53,6 +63,18 @@ pub fn metrics_json(metrics: &ScaledMetrics) -> Value {
         "badge_size": metrics.badge,
         "shadowPad": metrics.shadow_pad,
         "shadow_pad": metrics.shadow_pad,
+        "padTop": metrics.pad_top,
+        "pad_top": metrics.pad_top,
+        "padRight": metrics.pad_right,
+        "pad_right": metrics.pad_right,
+        "padBottom": metrics.pad_bottom,
+        "pad_bottom": metrics.pad_bottom,
+        "padLeft": metrics.pad_left,
+        "pad_left": metrics.pad_left,
+        "capsuleOffsetX": capsule_offset_x,
+        "capsule_offset_x": capsule_offset_x,
+        "capsuleOffsetY": capsule_offset_y,
+        "capsule_offset_y": capsule_offset_y,
         "cardGap": metrics.card_gap,
         "card_gap": metrics.card_gap,
         "edgeMargin": metrics.edge_margin,
@@ -77,8 +99,43 @@ pub fn build_state_payload_with_card_side(
     now_ms: f64,
     card_side: CardSide,
 ) -> Value {
+    let pads = default_pads_for(
+        state.config.dock_edge,
+        state.config.position,
+        state.config.scale,
+    );
+    build_state_payload_with_layout(state, island_visible, now_ms, card_side, pads)
+}
+
+pub fn build_state_payload_with_layout(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+) -> Value {
+    build_state_payload_with_layout_offsets(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        None,
+        None,
+    )
+}
+
+pub fn build_state_payload_with_layout_offsets(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+) -> Value {
     let expanded = state.expanded && island_visible;
-    let metrics = ScaledMetrics::for_scale(state.config.scale);
+    let metrics = ScaledMetrics::for_scale(state.config.scale).with_pads(pads);
     let (cap_x, cap_y, cap_w, cap_h) = capsule_rect_logical(
         state.config.dock_edge,
         expanded,
@@ -86,6 +143,13 @@ pub fn build_state_payload_with_card_side(
         &metrics,
         card_side,
     );
+    // Collapsed payloads always clear the cross-axis offsets so `.shell`
+    // returns to its default centered layout.
+    let (capsule_offset_x, capsule_offset_y) = if expanded {
+        (capsule_offset_x, capsule_offset_y)
+    } else {
+        (None, None)
+    };
     let position = match state.config.position {
         Some(pos) => json!({ "x": pos.x, "y": pos.y }),
         None => Value::Null,
@@ -101,7 +165,11 @@ pub fn build_state_payload_with_card_side(
         "visible": island_visible,
         "receivedAtLocal": now_ms,
         "scale": state.config.scale,
-        "metrics": metrics_json(&metrics),
+        "metrics": metrics_json_with_offsets(
+            &metrics,
+            capsule_offset_x,
+            capsule_offset_y,
+        ),
         "position": position,
         "capsuleOffsetX": cap_x,
         "capsuleOffsetY": cap_y,
@@ -122,7 +190,50 @@ pub fn apply_state_script_with_card_side(
     now_ms: f64,
     card_side: CardSide,
 ) -> String {
-    let payload = build_state_payload_with_card_side(state, island_visible, now_ms, card_side);
+    let pads = default_pads_for(
+        state.config.dock_edge,
+        state.config.position,
+        state.config.scale,
+    );
+    apply_state_script_with_layout(state, island_visible, now_ms, card_side, pads)
+}
+
+pub fn apply_state_script_with_layout(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+) -> String {
+    apply_state_script_with_layout_offsets(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        None,
+        None,
+    )
+}
+
+pub fn apply_state_script_with_layout_offsets(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+) -> String {
+    let payload = build_state_payload_with_layout_offsets(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        capsule_offset_x,
+        capsule_offset_y,
+    );
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     format!(
         "window.__agentIsland&&window.__agentIsland.applyState({});",
@@ -226,7 +337,14 @@ mod tests {
     #[test]
     fn shadow_pad_covers_shadow_and_overflow_aligns_to_slot_box() {
         assert!(crate::layout::SHADOW_PAD >= 16.0);
-        assert!(STYLES_CSS.contains("padding: var(--shadow-pad, 16px);"));
+        assert!(STYLES_CSS.contains(
+            "padding: var(--pad-top, var(--shadow-pad, 16px)) var(--pad-right, var(--shadow-pad, 16px)) var(--pad-bottom, var(--shadow-pad, 16px)) var(--pad-left, var(--shadow-pad, 16px));"
+        ));
+        assert!(STYLES_CSS.contains(".shell.has-capsule-offset-x .capsule {"));
+        assert!(STYLES_CSS.contains("align-self: flex-start;"));
+        assert!(STYLES_CSS.contains("margin-left: var(--capsule-offset-x, 0px);"));
+        assert!(STYLES_CSS.contains(".shell.has-capsule-offset-y .capsule {"));
+        assert!(STYLES_CSS.contains("margin-top: var(--capsule-offset-y, 0px);"));
         assert!(STYLES_CSS
             .contains("margin: calc((var(--slot-size, 36px) - var(--avatar-size, 28px)) / 2);"));
         // No translucent backdrop blur: the webview surface must be opaque
@@ -382,6 +500,15 @@ mod tests {
         assert_eq!(payload["metrics"]["idleSlot"], 49);
         assert_eq!(payload["metrics"]["badge"], 21);
         assert_eq!(payload["metrics"]["shadowPad"], 16);
+        // Free position keeps uniform 16px outer padding on all four sides.
+        assert_eq!(payload["metrics"]["padTop"], 16);
+        assert_eq!(payload["metrics"]["padRight"], 16);
+        assert_eq!(payload["metrics"]["padBottom"], 16);
+        assert_eq!(payload["metrics"]["padLeft"], 16);
+        assert_eq!(payload["metrics"]["pad_top"], 16);
+        assert_eq!(payload["metrics"]["pad_right"], 16);
+        assert_eq!(payload["metrics"]["pad_bottom"], 16);
+        assert_eq!(payload["metrics"]["pad_left"], 16);
         assert_eq!(payload["metrics"]["cardGap"], 6);
         assert_eq!(payload["metrics"]["cardWidth"], 386);
         assert_eq!(payload["metrics"]["cardHeight"], 386);
@@ -390,6 +517,12 @@ mod tests {
         assert_eq!(payload["metrics"]["card_scale"], 1.15);
         assert!(payload["capsuleOffsetX"].is_number());
         assert!(payload["capsuleOffsetY"].is_number());
+        // Optional cross-axis capsule offsets are absent (null) unless the
+        // platform reports a clamped expanded placement.
+        assert!(payload["metrics"]["capsuleOffsetX"].is_null());
+        assert!(payload["metrics"]["capsuleOffsetY"].is_null());
+        assert!(payload["metrics"]["capsule_offset_x"].is_null());
+        assert!(payload["metrics"]["capsule_offset_y"].is_null());
         // Raster avatar data never enters the per-state payload.
         state.apply(crate::protocol::WorkerMessage::Avatar {
             key: "mascot:A1".into(),
@@ -420,6 +553,109 @@ mod tests {
     }
 
     #[test]
+    fn docked_payload_flushes_only_the_docked_edge_and_layout_pads_override() {
+        for (edge, expected) in [
+            (crate::protocol::DockEdge::Top, [0, 16, 16, 16]),
+            (crate::protocol::DockEdge::Bottom, [16, 16, 0, 16]),
+            (crate::protocol::DockEdge::Left, [16, 16, 16, 0]),
+            (crate::protocol::DockEdge::Right, [16, 0, 16, 16]),
+        ] {
+            let mut state = state_with_item();
+            state.config.position = None;
+            state.config.dock_edge = edge;
+            let payload = build_state_payload(&state, true, 0.0);
+            assert_eq!(payload["metrics"]["padTop"], expected[0]);
+            assert_eq!(payload["metrics"]["padRight"], expected[1]);
+            assert_eq!(payload["metrics"]["padBottom"], expected[2]);
+            assert_eq!(payload["metrics"]["padLeft"], expected[3]);
+            // Docked capsule offsets collapse the flush side too.
+            let metrics = crate::layout::ScaledMetrics::for_scale(state.config.scale).with_pads(
+                crate::layout::EdgePads {
+                    top: expected[0],
+                    right: expected[1],
+                    bottom: expected[2],
+                    left: expected[3],
+                },
+            );
+            let (cap_x, cap_y, _, _) = capsule_rect_logical(
+                edge,
+                false,
+                state.item_count(),
+                &metrics,
+                default_card_side(edge),
+            );
+            assert_eq!(payload["capsuleOffsetX"], cap_x);
+            assert_eq!(payload["capsuleOffsetY"], cap_y);
+            if edge == crate::protocol::DockEdge::Top {
+                assert_eq!(cap_y, 0.0);
+            }
+            if edge == crate::protocol::DockEdge::Right {
+                assert_eq!(cap_x, 16.0);
+            }
+        }
+
+        // An explicit platform placement (e.g. free position snapped flush to
+        // the bottom) wins over the position-based default.
+        let mut state = state_with_item();
+        state.config.position = Some(crate::protocol::CustomPosition { x: 400.0, y: 0.0 });
+        let pads = crate::layout::EdgePads {
+            top: 16,
+            right: 0,
+            bottom: 0,
+            left: 16,
+        };
+        let payload = build_state_payload_with_layout(&state, true, 0.0, CardSide::Left, pads);
+        assert_eq!(payload["metrics"]["padTop"], 16);
+        assert_eq!(payload["metrics"]["padRight"], 0);
+        assert_eq!(payload["metrics"]["padBottom"], 0);
+        assert_eq!(payload["metrics"]["padLeft"], 16);
+        let script = apply_state_script_with_layout(&state, true, 0.0, CardSide::Left, pads);
+        assert!(script.contains("\"pad_bottom\":0"));
+        assert!(payload["metrics"]["capsuleOffsetX"].is_null());
+        assert!(payload["metrics"]["capsuleOffsetY"].is_null());
+
+        // Expanded placements mirror optional capsule offsets in camelCase and
+        // snake_case; collapsed placements clear them even if supplied.
+        state.expanded = true;
+        let expanded = build_state_payload_with_layout_offsets(
+            &state,
+            true,
+            0.0,
+            CardSide::Left,
+            pads,
+            Some(118.0),
+            None,
+        );
+        assert_eq!(expanded["metrics"]["capsuleOffsetX"], 118.0);
+        assert_eq!(expanded["metrics"]["capsule_offset_x"], 118.0);
+        assert!(expanded["metrics"]["capsuleOffsetY"].is_null());
+        assert!(expanded["metrics"]["capsule_offset_y"].is_null());
+        let script = apply_state_script_with_layout_offsets(
+            &state,
+            true,
+            0.0,
+            CardSide::Left,
+            pads,
+            Some(118.0),
+            Some(5.0),
+        );
+        assert!(script.contains("\"capsuleOffsetX\":118.0"));
+        assert!(script.contains("\"capsule_offset_y\":5.0"));
+        state.expanded = false;
+        let collapsed = build_state_payload_with_layout_offsets(
+            &state,
+            true,
+            0.0,
+            CardSide::Left,
+            pads,
+            Some(118.0),
+            Some(5.0),
+        );
+        assert!(collapsed["metrics"]["capsuleOffsetX"].is_null());
+        assert!(collapsed["metrics"]["capsuleOffsetY"].is_null());
+    }
+
+    #[test]
     fn avatar_script_is_independent_and_safely_escaped() {
         let script = set_avatar_script("mascot:A1", "data:image/png;base64,AAAA");
         assert_eq!(
@@ -441,6 +677,13 @@ mod tests {
         assert!(APP_JS.contains("data-card-side"));
         assert!(APP_JS.contains("--slot-size"));
         assert!(APP_JS.contains("--card-width"));
+        assert!(APP_JS.contains("--capsule-offset-x"));
+        assert!(APP_JS.contains("--capsule-offset-y"));
+        assert!(APP_JS.contains("has-capsule-offset-x"));
+        assert!(APP_JS.contains("has-capsule-offset-y"));
+        assert!(APP_JS.contains("capsuleOffsetX"));
+        assert!(APP_JS.contains("capsule_offset_x"));
+        assert!(APP_JS.contains("metricOptionalNonNegative"));
         assert!(APP_JS.contains("capsule.addEventListener('pointerdown', beginDrag)"));
         assert!(APP_JS.contains("capsule.addEventListener('pointerenter', requestExpand)"));
         assert!(APP_JS.contains("capsule.addEventListener('wheel'"));

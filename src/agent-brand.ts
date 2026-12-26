@@ -18,7 +18,7 @@ export interface AgentBrandSvgSpec {
 
 interface AgentBrandData {
   readonly svg: Record<string, AgentBrandSvgSpec>
-  readonly png: Record<string, { lightBackdrop: boolean }>
+  readonly png: Record<string, { lightBackdrop: boolean; fullBleed?: boolean }>
   readonly aliases: Record<string, string>
 }
 
@@ -46,6 +46,17 @@ export const AGENT_BRAND_PNG_LIGHT_BACKDROP: Readonly<Record<string, boolean>> =
   nullProtoFrozen(
     Object.fromEntries(
       Object.keys(data.png).map((key) => [key, data.png[key]?.lightBackdrop === true])
+    )
+  )
+
+/** PNG brand marks adapted to a full-bleed circular avatar (100% `cover`
+ *  like real Bot avatars) instead of the default 68% contained mark on a
+ *  neutral circle. Used for opaque / rounded-square app-icon PNGs whose
+ *  square tile or baked-in frame would otherwise show inside the circle. */
+export const AGENT_BRAND_PNG_FULL_BLEED: Readonly<Record<string, boolean>> =
+  nullProtoFrozen(
+    Object.fromEntries(
+      Object.keys(data.png).map((key) => [key, data.png[key]?.fullBleed === true])
     )
   )
 
@@ -105,6 +116,12 @@ export function resolveAgentBrandKey(value: unknown): string | null {
     if (resolved) return resolved
   }
   return null
+}
+
+/** Whether a `brand:<key>` avatar key is a full-bleed circular PNG mark. */
+export function isFullBleedBrandAvatarKey(avatarKey: unknown): boolean {
+  if (typeof avatarKey !== 'string' || !avatarKey.startsWith('brand:')) return false
+  return AGENT_BRAND_PNG_FULL_BLEED[avatarKey.slice('brand:'.length)] === true
 }
 
 /** Builds the static inline `<svg>` for a canonical SVG brand key. */

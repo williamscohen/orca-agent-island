@@ -17,6 +17,14 @@ async function tick(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const start = Date.now()
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('waitUntil timed out')
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+}
+
 function bot(name: string, partial: Partial<CliBotInfo> = {}): CliBotInfo {
   return { id: `id-${name}`, name, agent: 'claude', paused: false, remote: false, ...partial }
 }
@@ -52,11 +60,13 @@ function chat(id: string, partial: Partial<CliBotChat> = {}): CliBotChat {
   }
 }
 
+type MaybeAsync<T> = T | (() => T | Promise<T>)
+
 interface FakeCli extends BotCli {
   calls: { listBots: number; listItems: { bot: string; options: unknown }[]; listChats: { bot: string; options: unknown }[] }
-  bots: CliBotInfo[] | (() => Promise<CliBotInfo[]>)
-  items: Record<string, CliItem[] | (() => Promise<CliItem[]>)>
-  chats: Record<string, CliBotChat[] | (() => Promise<CliBotChat[]>)>
+  bots: MaybeAsync<CliBotInfo[]>
+  items: Record<string, MaybeAsync<CliItem[]>>
+  chats: Record<string, MaybeAsync<CliBotChat[]>>
 }
 
 function makeCli(): FakeCli {
@@ -231,12 +241,12 @@ describe('BotTracker polling', () => {
     expect(cli.calls.listChats).toEqual([{ bot: 'reviewer', options: undefined }])
 
     const items = tracker.getEntries()
-    // Rank: blocked, then working (ties broken by id: bot:chat < bot:item), then waiting.
+    // Rank (status-recent): needs-you (blocked + waiting, id tie-break), then working (id tie-break).
     expect(items.map((i) => i.id)).toEqual([
       'bot:item:reviewer:1',
+      'bot:item:reviewer:3',
       'bot:chat:reviewer:chat-active',
-      'bot:item:reviewer:2',
-      'bot:item:reviewer:3'
+      'bot:item:reviewer:2'
     ])
 
     expect(items[0]).toMatchObject({
@@ -250,15 +260,18 @@ describe('BotTracker polling', () => {
       itemNumber: 1,
       target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-1' }
     })
-    // Missing item chat → falls back to the bot's home chat.
     expect(items[1]).toMatchObject({
+      state: 'waiting',
+      target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-3' }
+    })
+    expect(items[2]).toMatchObject({
       source: 'bot_chat',
       state: 'working',
       title: '活跃会话',
       target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-active' }
     })
-    expect(items[2]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
-    expect(items[3]).toMatchObject({ state: 'waiting', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'chat-3' } })
+    // Missing item chat → falls back to the bot's home chat.
+    expect(items[3]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
 
     expect(tracker.getCounts()).toMatchObject({ blocked: 1, waiting: 1, working: 2, total: 4 })
     expect(tracker.getStatus()).toMatchObject({
@@ -447,14 +460,16 @@ describe('BotTracker polling', () => {
         resolveBots = resolve
       })
     const { tracker } = makeTracker(cli)
+    tracker.start()
     const first = tracker.pollNow()
     const second = tracker.pollNow()
     expect(second).toBe(first)
     resolveBots([])
     await first
     // The pending flag schedules exactly one follow-up run, not one per caller.
-    await tick()
+    await waitUntil(() => cli.calls.listBots === 2)
     expect(cli.calls.listBots).toBe(2)
+    tracker.stop()
   })
 
   it('respects the maxBots cap and skips paused bots', async () => {
@@ -465,16 +480,16 @@ describe('BotTracker polling', () => {
     expect(cli.calls.listItems.map((c) => c.bot)).toEqual(['p', 'b'])
   })
 
-  it('filters remote paired bots before slicing maxBots and never polls them', async () => {
+  it('filters remote paired bots when enableRemoteMonitor is false and never polls them', async () => {
     const cli = makeCli()
     cli.bots = [
-      bot('remote-1', { remote: true }),
-      bot('remote-2', { remote: true }),
+      bot('remote-1', { remote: true, server: { name: 'remote-a', on: 'remote-a' } }),
+      bot('remote-2', { remote: true, server: { name: 'remote-a', on: 'remote-a' } }),
       bot('local-a'),
       bot('local-b')
     ]
     cli.chats = { 'local-a': [], 'local-b': [] }
-    const { tracker } = makeTracker(cli, { maxBots: 2 })
+    const { tracker } = makeTracker(cli, { maxBots: 2, enableRemoteMonitor: false })
     await tracker.pollNow()
     expect(cli.calls.listItems.map((c) => c.bot)).toEqual(['local-a', 'local-b'])
     expect(cli.calls.listChats.map((c) => c.bot)).toEqual(['local-a', 'local-b'])
@@ -494,6 +509,715 @@ describe('BotTracker polling', () => {
     await tracker.pollNow()
     expect(tracker.getEntries().map((i) => i.id)).toEqual(['bot:chat:reviewer:home'])
     expect(tracker.getEntries()[0]).toMatchObject({ state: 'working', target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home' } })
+  })
+})
+
+function remoteBot(name: string, server = { name: 'remote-a', on: 'remote-a' }, partial: Partial<CliBotInfo> = {}): CliBotInfo {
+  return bot(name, { remote: true, server, ...partial })
+}
+
+describe('BotTracker remote bots', () => {
+  it('polls paired remote bots with --environment and labels their rows', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot'), remoteBot('RemoteBot')]
+    cli.chats = {
+      'local-bot': [],
+      RemoteBot: [
+        chat('chat-r', { title: '远程会话', lastAsked: '整理发布说明', lastSaid: null, lastActivityAt: T0 - 1000 })
+      ]
+    }
+    cli.items = {
+      'local-bot': [],
+      RemoteBot: [
+        item('RemoteBot', 4, {
+          status: 'needs_you',
+          title: '远程确认',
+          question: '现在执行吗？',
+          chat: { id: 'chat-4', title: '远程任务' }
+        })
+      ]
+    }
+    const { tracker, notified } = makeTracker(cli)
+    await tracker.pollNow()
+
+    const entries = tracker.getEntries()
+    const itemRow = entries.find((row) => row.id === 'bot:item:remote-a:RemoteBot:4')!
+    expect(itemRow).toMatchObject({
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'blocked',
+      title: '远程确认',
+      question: '现在执行吗？',
+      hostLabel: 'remote-a',
+      botName: 'RemoteBot',
+      itemNumber: 4,
+      agent: 'claude',
+      target: { type: 'bot_chat', bot: 'RemoteBot', chatId: 'chat-4', environment: 'remote-a' }
+    })
+    expect(itemRow.subtitle).toContain('远程 remote-a')
+    expect(itemRow.subtitle).toContain('RemoteBot')
+
+    const chatRow = entries.find((row) => row.id === 'bot:chat:remote-a:RemoteBot:chat-r')!
+    expect(chatRow).toMatchObject({
+      state: 'working',
+      hostLabel: 'remote-a',
+      target: { type: 'bot_chat', bot: 'RemoteBot', chatId: 'chat-r', environment: 'remote-a' }
+    })
+    expect(chatRow.subtitle).toContain('远程 remote-a')
+
+    expect(cli.calls.listChats).toContainEqual({ bot: 'RemoteBot', options: { environment: 'remote-a' } })
+    expect(cli.calls.listItems).toContainEqual({
+      bot: 'RemoteBot',
+      options: { limit: 50, environment: 'remote-a' }
+    })
+    // Local bot calls keep the original options shape.
+    expect(cli.calls.listChats).toContainEqual({ bot: 'local-bot', options: undefined })
+    expect(cli.calls.listItems).toContainEqual({ bot: 'local-bot', options: { limit: 50 } })
+    expect(tracker.getStatus()).toMatchObject({ ok: true, bots: 2, remoteBots: 1 })
+    // First poll stays quiet.
+    expect(notified).toEqual([])
+  })
+
+  it('keeps local and remote quotas isolated and bounded by concurrency', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('local-a'),
+      bot('local-b'),
+      remoteBot('remote-1'),
+      remoteBot('remote-2')
+    ]
+    const active = { current: 0, max: 0, order: [] as string[] }
+    const originalChats = cli.listChats.bind(cli)
+    const originalItems = cli.listItems.bind(cli)
+    cli.listChats = async (name, options) => {
+      active.order.push(name)
+      active.current += 1
+      active.max = Math.max(active.max, active.current)
+      await new Promise((resolve) => setTimeout(resolve, 4))
+      active.current -= 1
+      return originalChats(name, options)
+    }
+    cli.listItems = async (name, options) => {
+      active.current += 1
+      active.max = Math.max(active.max, active.current)
+      await new Promise((resolve) => setTimeout(resolve, 4))
+      active.current -= 1
+      return originalItems(name, options)
+    }
+    const { tracker } = makeTracker(cli, { maxBots: 1, maxRemoteBots: 1, concurrency: 4, remoteConcurrency: 3 })
+    await tracker.pollNow()
+    expect(cli.calls.listItems.map((c) => c.bot).sort()).toEqual(['local-a', 'remote-1'])
+    expect(active.max).toBeLessThanOrEqual(4)
+    expect(tracker.getStatus()).toMatchObject({ bots: 2, remoteBots: 1 })
+  })
+
+  it('P1-4 commits local bots/notifications immediately and keeps local polling while a remote bot hangs', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-a'), remoteBot('remote-1')]
+    cli.chats = { 'local-a': [] }
+    cli.items = { 'local-a': [] }
+    let firstRemote = true
+    let releaseRemote: () => void = () => {}
+    cli.chats['remote-1'] = () => {
+      if (!firstRemote) return []
+      firstRemote = false
+      return new Promise<CliBotChat[]>((resolve) => {
+        releaseRemote = () => resolve([])
+      })
+    }
+    const { tracker, timers, notified } = makeTracker(cli)
+    tracker.start()
+    await waitUntil(() => timers.timers.length > 0 && cli.calls.listItems.some((c) => c.bot === 'local-a'))
+    expect(cli.calls.listChats.filter((c) => c.bot === 'remote-1')).toHaveLength(1)
+
+    // New local Needs you item while the first remote poll is still hanging.
+    cli.items['local-a'] = [item('local-a', 1, { status: 'needs_you', title: '本地待确认' })]
+    timers.timers[0].cleared = true
+    timers.timers[0].callback()
+    await waitUntil(() => notified.length === 1)
+    expect(notified[0][0]).toMatchObject({ id: 'bot:item:local-a:1', state: 'blocked' })
+    expect(tracker.getEntries().some((entry) => entry.id === 'bot:item:local-a:1')).toBe(true)
+    // The next local poll ran despite the hanging remote server.
+    expect(cli.calls.listItems.filter((c) => c.bot === 'local-a').length).toBeGreaterThanOrEqual(2)
+
+    releaseRemote()
+    await tick()
+    tracker.stop()
+    expect(timers.timers[1].cleared).toBe(true)
+  })
+
+  it('backs off per remote server (30s -> 60s -> 120s cap) without blocking local bots or flooding logs', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot'), remoteBot('RemoteBot', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats = { 'local-bot': [] }
+    cli.items = { 'local-bot': [] }
+    const offline = async (): Promise<CliBotChat[]> => {
+      throw new Error('remote-a unreachable')
+    }
+    cli.chats['RemoteBot'] = offline
+    cli.items['RemoteBot'] = async () => {
+      throw new Error('remote-a unreachable')
+    }
+    const logs: string[] = []
+    const { tracker, nowRef } = makeTracker(cli, { log: (message) => logs.push(message) })
+
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'local-bot')).toHaveLength(1)
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(1)
+    expect(tracker.getStatus().lastError).toContain('remote-a unreachable')
+    expect(tracker.getStatus()).toMatchObject({ bots: 2, remoteBots: 1 })
+    expect(logs).toHaveLength(1)
+
+    // Within the 30s backoff window the offline server is skipped entirely,
+    // while the local bot keeps polling.
+    nowRef.value = T0 + 29_999
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(1)
+    expect(cli.calls.listChats.filter((c) => c.bot === 'local-bot')).toHaveLength(2)
+    expect(logs).toHaveLength(1)
+    expect(tracker.getStatus().lastError).toContain('remote-a unreachable')
+    expect(tracker.getStatus().ok).toBe(false)
+
+    // Failure 2 -> 60s backoff.
+    nowRef.value = T0 + 30_000
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(2)
+    expect(logs).toHaveLength(2)
+    nowRef.value = T0 + 30_000 + 59_999
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(2)
+
+    // Failure 3 -> 120s cap.
+    nowRef.value = T0 + 30_000 + 60_000
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(3)
+    expect(logs).toHaveLength(3)
+    nowRef.value = T0 + 30_000 + 60_000 + 119_999
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(3)
+
+    // Further failures at the 120s cap stay silent.
+    nowRef.value = T0 + 30_000 + 60_000 + 120_000
+    await tracker.pollNow()
+    nowRef.value = T0 + 30_000 + 60_000 + 240_000
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(5)
+    expect(logs).toHaveLength(3)
+
+    // Recovery resets the server and clears the backoff.
+    cli.chats['RemoteBot'] = [chat('chat-r', { title: '恢复', lastAsked: '回来了', lastSaid: null, lastActivityAt: nowRef.value - 1000 })]
+    cli.items['RemoteBot'] = []
+    nowRef.value += 120_000
+    await tracker.pollNow()
+    expect(tracker.getStatus().lastError).toBeNull()
+    expect(tracker.getEntries().some((row) => row.id === 'bot:chat:remote-a:RemoteBot:chat-r')).toBe(true)
+  })
+
+  it('does not read local ~/.orca/bots avatars for remote bots', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot'), remoteBot('RemoteBot')]
+    cli.items = {
+      'local-bot': [item('local-bot', 1, { status: 'in_progress', chat: null })],
+      RemoteBot: [item('RemoteBot', 2, { status: 'in_progress', chat: null })]
+    }
+    const record = {
+      id: 'id-local-bot',
+      name: 'local-bot',
+      folder: 'local-bot',
+      avatarKey: 'mascot:A1',
+      avatarEmoji: '🤖'
+    }
+    const remoteRecord = {
+      id: 'id-RemoteBot',
+      name: 'RemoteBot',
+      folder: 'RemoteBot',
+      avatarKey: 'mascot:A2',
+      avatarEmoji: '🛰️'
+    }
+    const avatars = {
+      async refresh() {
+        return {
+          byId: new Map([
+            [record.id, record],
+            [remoteRecord.id, remoteRecord]
+          ]),
+          byName: new Map([
+            [record.name, record],
+            [remoteRecord.name, remoteRecord]
+          ]),
+          dataUris: {}
+        }
+      }
+    }
+    const { tracker } = makeTracker(cli, { avatars })
+    await tracker.pollNow()
+    const rows = tracker.getEntries()
+    const localRow = rows.find((row) => row.id === 'bot:item:local-bot:1')!
+    const remoteRow = rows.find((row) => row.id === 'bot:item:remote-a:RemoteBot:2')!
+    expect(localRow.avatarKey).toBe('mascot:A1')
+    expect(localRow.avatarEmoji).toBe('🤖')
+    expect(remoteRow.avatarKey).toBeUndefined()
+    expect(remoteRow.avatarEmoji).toBeUndefined()
+    expect(remoteRow.agent).toBe('claude')
+  })
+
+  it('respects the enableRemoteMonitor toggle at runtime', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot'), remoteBot('RemoteBot')]
+    cli.items = {
+      'local-bot': [],
+      RemoteBot: [item('RemoteBot', 3, { status: 'in_progress', chat: null })]
+    }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries().some((row) => row.hostLabel === 'remote-a')).toBe(true)
+
+    tracker.setRemoteMonitorEnabled(false)
+    expect(tracker.getEntries().some((row) => row.hostLabel === 'remote-a')).toBe(false)
+    expect(tracker.getStatus().remoteBots).toBe(0)
+    const beforeRemoteCalls = cli.calls.listChats.filter((c) => c.bot === 'RemoteBot').length
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(beforeRemoteCalls)
+
+    tracker.setRemoteMonitorEnabled(true)
+    await tracker.pollNow()
+    expect(tracker.getEntries().some((row) => row.id === 'bot:item:remote-a:RemoteBot:3')).toBe(true)
+  })
+
+  it('rejects invalid remote server selectors without spawning remote calls', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot'), remoteBot('RemoteBot', { name: 'bad name', on: 'bad name' })]
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(cli.calls.listChats.some((c) => c.bot === 'RemoteBot')).toBe(false)
+    expect(tracker.getStatus().lastError).toContain('无效的远程服务器选择器')
+    expect(tracker.getEntries()).toEqual([])
+  })
+})
+
+describe('BotTracker P1/P2 regressions', () => {
+  it('P1-2 preserves previousNeedsYou across failures/backoff and never re-notifies on recovery', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local'), remoteBot('RemoteBot', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats = { local: [] }
+    cli.items = { local: [] }
+    let online = true
+    cli.chats['RemoteBot'] = async () => {
+      if (!online) throw new Error('remote-a down')
+      return []
+    }
+    cli.items['RemoteBot'] = async () => {
+      if (!online) throw new Error('remote-a down')
+      return [item('RemoteBot', 1, { status: 'needs_you', title: '远程确认' })]
+    }
+    const { tracker, notified, nowRef } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getEntries().some((row) => row.id === 'bot:item:remote-a:RemoteBot:1')).toBe(true)
+    expect(notified).toEqual([])
+
+    online = false
+    nowRef.value = T0 + 1_000
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
+    expect(notified).toEqual([])
+
+    // Skipped inside the 30 s backoff window.
+    const callsBeforeSkip = cli.calls.listChats.filter((c) => c.bot === 'RemoteBot').length
+    nowRef.value = T0 + 10_000
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(callsBeforeSkip)
+
+    // Recovery at failure-completion + 30 s returns the same Needs you item silently.
+    online = true
+    nowRef.value = T0 + 31_000
+    await tracker.pollNow()
+    expect(tracker.getEntries().some((row) => row.id === 'bot:item:remote-a:RemoteBot:1')).toBe(true)
+    expect(notified).toEqual([])
+  })
+
+  it('P1-2/P2 does not re-notify existing Needs you items when remote monitoring is toggled back on', async () => {
+    const cli = makeCli()
+    cli.bots = [remoteBot('RemoteBot', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats = { RemoteBot: [] }
+    cli.items = { RemoteBot: [item('RemoteBot', 1, { status: 'needs_you' })] }
+    const { tracker, notified } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(notified).toEqual([])
+
+    tracker.setRemoteMonitorEnabled(false)
+    expect(tracker.getEntries()).toEqual([])
+    tracker.setRemoteMonitorEnabled(true)
+    await tracker.pollNow()
+    expect(tracker.getEntries().some((row) => row.id === 'bot:item:remote-a:RemoteBot:1')).toBe(true)
+    expect(notified).toEqual([])
+  })
+
+  it('P1-3 discards in-flight polls after setEnabled(false), stop() and setRemoteMonitorEnabled(false)', async () => {
+    // setEnabled(false) while listBots is pending.
+    const cli = makeCli()
+    let resolveBots: (value: CliBotInfo[]) => void = () => {}
+    cli.bots = () =>
+      new Promise<CliBotInfo[]>((resolve) => {
+        resolveBots = resolve
+      })
+    const { tracker } = makeTracker(cli)
+    const pending = tracker.pollNow()
+    await waitUntil(() => cli.calls.listBots === 1)
+    tracker.setEnabled(false)
+    resolveBots([bot('local-a')])
+    await pending
+    expect(tracker.getEntries()).toEqual([])
+    expect(tracker.getStatus()).toMatchObject({ enabled: false, items: 0 })
+
+    // stop() while started poll is pending.
+    const cli2 = makeCli()
+    let resolveBots2: (value: CliBotInfo[]) => void = () => {}
+    cli2.bots = () =>
+      new Promise<CliBotInfo[]>((resolve) => {
+        resolveBots2 = resolve
+      })
+    const { tracker: t2 } = makeTracker(cli2)
+    t2.start()
+    const pending2 = t2.pollNow()
+    await waitUntil(() => cli2.calls.listBots === 1)
+    t2.stop()
+    resolveBots2([bot('local-a')])
+    await pending2
+    expect(t2.getEntries()).toEqual([])
+    expect(t2.isStarted).toBe(false)
+
+    // Disabling remote monitoring while a remote bot call is pending must not
+    // let the late remote row commit; the local row already committed stays.
+    const cli3 = makeCli()
+    cli3.bots = [bot('local-a'), remoteBot('RemoteBot', { name: 'remote-a', on: 'remote-a' })]
+    cli3.chats = { 'local-a': [], RemoteBot: [] }
+    cli3.items = {
+      'local-a': [item('local-a', 1, { status: 'in_progress', chat: null })],
+      RemoteBot: [item('RemoteBot', 2, { status: 'needs_you' })]
+    }
+    let remoteChatCalls = 0
+    let resolveRemoteChats: () => void = () => {}
+    cli3.chats['RemoteBot'] = () => {
+      remoteChatCalls += 1
+      if (remoteChatCalls > 1) return []
+      return new Promise<CliBotChat[]>((resolve) => {
+        resolveRemoteChats = () => resolve([])
+      })
+    }
+    const { tracker: t3 } = makeTracker(cli3)
+    const pending3 = t3.pollNow()
+    await waitUntil(() => t3.getEntries().some((row) => row.id === 'bot:item:local-a:1'))
+    await waitUntil(() => remoteChatCalls === 1)
+    t3.setRemoteMonitorEnabled(false)
+    resolveRemoteChats()
+    await pending3
+    expect(t3.getEntries().some((row) => row.hostLabel)).toBe(false)
+    expect(t3.getEntries().some((row) => row.id === 'bot:item:local-a:1')).toBe(true)
+    expect(remoteChatCalls).toBe(1)
+  })
+
+  it('P1-4 measures remote bot backoff from failure completion time', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local'), remoteBot('RemoteBot', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats = { local: [] }
+    cli.items = { local: [] }
+    let rejectChats: (error: unknown) => void = () => {}
+    let rejectItems: (error: unknown) => void = () => {}
+    cli.chats['RemoteBot'] = () =>
+      new Promise<CliBotChat[]>((_resolve, reject) => {
+        rejectChats = reject
+      })
+    cli.items['RemoteBot'] = () =>
+      new Promise<CliItem[]>((_resolve, reject) => {
+        rejectItems = reject
+      })
+    const { tracker, nowRef } = makeTracker(cli)
+    const pending = tracker.pollNow()
+    await waitUntil(() => cli.calls.listChats.filter((c) => c.bot === 'RemoteBot').length === 1)
+    // The remote call hangs for 20 s before failing.
+    nowRef.value = T0 + 20_000
+    rejectChats(new Error('timeout'))
+    await waitUntil(() => cli.calls.listItems.filter((c) => c.bot === 'RemoteBot').length === 1)
+    rejectItems(new Error('timeout'))
+    await pending
+    expect(tracker.getStatus().lastError).toContain('timeout')
+
+    // If backoff used pollStart (T0), a retry would be allowed at T0 + 30 s.
+    // Using failure completion (T0 + 20 s), it must still be skipped at +49.999 s.
+    nowRef.value = T0 + 49_999
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(1)
+
+    cli.chats['RemoteBot'] = () => []
+    cli.items['RemoteBot'] = () => []
+    nowRef.value = T0 + 50_000
+    await tracker.pollNow()
+    expect(cli.calls.listChats.filter((c) => c.bot === 'RemoteBot')).toHaveLength(2)
+  })
+
+  it('P1-4 uses independent local (4)/remote (3) concurrency gates', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('local-1'),
+      remoteBot('remote-1'),
+      remoteBot('remote-2'),
+      remoteBot('remote-3')
+    ]
+    const localActive = { current: 0, max: 0 }
+    const remoteActive = { current: 0, max: 0 }
+    cli.listChats = async (name) => {
+      const counter = name.startsWith('remote') ? remoteActive : localActive
+      counter.current += 1
+      counter.max = Math.max(counter.max, counter.current)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      counter.current -= 1
+      return []
+    }
+    cli.listItems = async () => []
+    const { tracker } = makeTracker(cli, { concurrency: 1, remoteConcurrency: 3 })
+    await tracker.pollNow()
+    expect(localActive.max).toBe(1)
+    expect(remoteActive.max).toBeLessThanOrEqual(3)
+    expect(remoteActive.max).toBeGreaterThanOrEqual(2)
+  })
+
+  it('P1-4/P2 keeps 16 local + 16 remote quotas and validates selectors before slicing', async () => {
+    const cli = makeCli()
+    const localBots = Array.from({ length: 18 }, (_, index) => bot(`local-${index}`))
+    const remoteBots = Array.from({ length: 18 }, (_, index) =>
+      remoteBot(`remote-${index}`, { name: `remote-${index}`, on: `remote-${index}` })
+    )
+    cli.bots = [remoteBot('bad', { name: 'bad name', on: 'bad name' }), ...remoteBots, ...localBots]
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    const polledLocal = cli.calls.listItems.filter((c) => c.bot.startsWith('local-'))
+    const polledRemote = cli.calls.listItems.filter((c) => c.bot.startsWith('remote-'))
+    expect(polledLocal).toHaveLength(16)
+    expect(polledRemote).toHaveLength(16)
+    expect(cli.calls.listItems.some((c) => c.bot === 'bad')).toBe(false)
+    expect(tracker.getStatus()).toMatchObject({ bots: 32, remoteBots: 16 })
+    expect(tracker.getStatus().lastError).toContain('无效的远程服务器选择器')
+  })
+
+  it('P2 falls back from empty/invalid server.on to server.name consistently with RemoteTracker', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      remoteBot('RB1', { name: 'remote-a', on: '' }),
+      remoteBot('RB2', { name: 'remote-b', on: 'bad/selector' })
+    ]
+    cli.items = {
+      RB1: [item('RB1', 1, { status: 'in_progress', chat: { id: 'chat-r1', title: 'r1' } })],
+      RB2: [item('RB2', 2, { status: 'in_progress', chat: { id: 'chat-r2', title: 'r2' } })]
+    }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(cli.calls.listChats).toContainEqual({ bot: 'RB1', options: { environment: 'remote-a' } })
+    expect(cli.calls.listChats).toContainEqual({ bot: 'RB2', options: { environment: 'remote-b' } })
+    const row1 = tracker.getEntries().find((row) => row.botName === 'RB1')!
+    const row2 = tracker.getEntries().find((row) => row.botName === 'RB2')!
+    expect(row1).toMatchObject({
+      hostLabel: 'remote-a',
+      target: { type: 'bot_chat', environment: 'remote-a' }
+    })
+    expect(row2).toMatchObject({
+      hostLabel: 'remote-b',
+      target: { type: 'bot_chat', environment: 'remote-b' }
+    })
+  })
+
+  it('P2 prunes stale remote backoff records when a server disappears and clears status errors', async () => {
+    const cli = makeCli()
+    cli.bots = [remoteBot('RemoteBot', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats['RemoteBot'] = async () => {
+      throw new Error('remote-a down')
+    }
+    cli.items['RemoteBot'] = async () => {
+      throw new Error('remote-a down')
+    }
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getStatus().lastError).toContain('remote-a down')
+
+    cli.bots = [bot('local')]
+    cli.chats['local'] = []
+    cli.items['local'] = []
+    await tracker.pollNow()
+    expect(tracker.getStatus()).toMatchObject({ ok: true, lastError: null, remoteBots: 0 })
+  })
+})
+
+describe('BotTracker remote target ids and environment resolution (Issue #21)', () => {
+  it('adds botId and resolved environmentId to remote bot_chat and bot_item targets', async () => {
+    const cli = makeCli()
+    cli.bots = [remoteBot('RemoteAlpha', { name: 'remote-a', on: 'runtime:env-a' })]
+    cli.chats = {
+      RemoteAlpha: [
+        chat('chat-r', { title: '远程会话', lastAsked: '整理发布', lastSaid: null, lastActivityAt: T0 - 1000 })
+      ]
+    }
+    cli.items = {
+      RemoteAlpha: [
+        item('RemoteAlpha', 4, {
+          status: 'needs_you',
+          title: '远程确认',
+          chat: { id: 'chat-4', title: '远程任务' }
+        })
+      ]
+    }
+    const resolved: string[] = []
+    const { tracker } = makeTracker(cli, {
+      resolveEnvironmentId: (selector) => {
+        resolved.push(selector)
+        return selector === 'runtime:env-a' ? 'env-a' : undefined
+      }
+    })
+    await tracker.pollNow()
+
+    expect(resolved).toContain('runtime:env-a')
+    const itemRow = tracker.getEntries().find((row) => row.id === 'bot:item:runtime:env-a:RemoteAlpha:4')!
+    expect(itemRow.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-4',
+      environment: 'runtime:env-a',
+      botId: 'id-RemoteAlpha',
+      environmentId: 'env-a'
+    })
+    const chatRow = tracker.getEntries().find((row) => row.id === 'bot:chat:runtime:env-a:RemoteAlpha:chat-r')!
+    expect(chatRow.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-r',
+      environment: 'runtime:env-a',
+      botId: 'id-RemoteAlpha',
+      environmentId: 'env-a'
+    })
+  })
+
+  it('omits environmentId when the resolver is missing or returns undefined', async () => {
+    const cli = makeCli()
+    cli.bots = [remoteBot('RemoteAlpha', { name: 'remote-a', on: 'remote-a' })]
+    cli.chats = {
+      RemoteAlpha: [
+        chat('chat-r', { lastAsked: '整理发布', lastSaid: null, lastActivityAt: T0 - 1000 })
+      ]
+    }
+    const { tracker } = makeTracker(cli, { resolveEnvironmentId: () => undefined })
+    await tracker.pollNow()
+    const chatRow = tracker.getEntries().find((row) => row.id === 'bot:chat:remote-a:RemoteAlpha:chat-r')!
+    expect(chatRow.target).toMatchObject({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-r',
+      environment: 'remote-a',
+      botId: 'id-RemoteAlpha'
+    })
+    expect(chatRow.target && 'environmentId' in chatRow.target).toBe(false)
+  })
+
+  it('keeps local Bot targets intact with botId and no environment fields', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('local-bot')]
+    cli.items = {
+      'local-bot': [
+        item('local-bot', 1, { status: 'needs_you', chat: { id: 'chat-1', title: '本地任务' } })
+      ]
+    }
+    const { tracker } = makeTracker(cli, { resolveEnvironmentId: () => 'should-not-apply' })
+    await tracker.pollNow()
+    const row = tracker.getEntries().find((entry) => entry.id === 'bot:item:local-bot:1')!
+    expect(row.target).toEqual({
+      type: 'bot_chat',
+      bot: 'local-bot',
+      chatId: 'chat-1',
+      botId: 'id-local-bot'
+    })
+  })
+
+  it('resolves remote Bot ids by selector for RemoteTracker callbacks', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('local-bot'),
+      remoteBot('RemoteAlpha', { name: 'server-a', on: 'runtime:env-a' }),
+      remoteBot('RemoteBeta', { name: 'server-b', on: '' })
+    ]
+    const { tracker } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getRemoteBotId('runtime:env-a', 'RemoteAlpha')).toBe('id-RemoteAlpha')
+    // Resolution is consistent whether the selector came from RemoteTracker's
+    // environment name or the bot's server.on form.
+    expect(tracker.getRemoteBotId('server-a', 'RemoteAlpha')).toBe('id-RemoteAlpha')
+    expect(tracker.getRemoteBotId('server-b', 'RemoteBeta')).toBe('id-RemoteBeta')
+    expect(tracker.getRemoteBotId('runtime:env-a', 'RemoteBeta')).toBeUndefined()
+    expect(tracker.getRemoteBotId('unknown-server', 'RemoteAlpha')).toBeUndefined()
+    expect(tracker.getRemoteBotId('local', 'local-bot')).toBeUndefined()
+    expect(tracker.getRemoteBotId('', 'RemoteAlpha')).toBeUndefined()
+    expect(tracker.getRemoteBotId('runtime:env-a', '')).toBeUndefined()
+  })
+})
+describe('BotTracker remote Bot discovery and avatar fields', () => {
+  it('retains avatar/avatarColor in latestBots and exposes only discovered remote Bots', async () => {
+    const cli = makeCli()
+    cli.bots = [
+      bot('local-bot', { avatar: 'mascot:A1', avatarColor: '#112233' }),
+      remoteBot('RemoteAlpha', { name: 'server-a', on: 'server-a' }, {
+        avatar: 'mascot:B2',
+        avatarColor: '#aabbcc'
+      }),
+      remoteBot('RemoteEmoji', { name: 'server-b', on: 'server-b' }, { avatar: '🦄' }),
+      remoteBot('PausedRemote', { name: 'server-a', on: 'server-a' }, {
+        avatar: 'mascot:A1',
+        paused: true
+      }),
+      bot('BadSelector', {
+        remote: true,
+        server: { name: 'bad server!', on: 'bad server!' },
+        avatar: 'mascot:A1'
+      })
+    ]
+    cli.items = { 'local-bot': [], RemoteAlpha: [], RemoteEmoji: [], PausedRemote: [] }
+    cli.chats = { 'local-bot': [], RemoteAlpha: [], RemoteEmoji: [], PausedRemote: [] }
+    const { tracker } = makeTracker(cli)
+    expect(tracker.getRemoteBots()).toEqual([])
+
+    await tracker.pollNow()
+    expect(tracker.getRemoteBots()).toEqual([
+      {
+        id: 'id-RemoteAlpha',
+        name: 'RemoteAlpha',
+        server: { name: 'server-a', on: 'server-a' },
+        selector: 'server-a',
+        avatar: 'mascot:B2',
+        avatarColor: '#aabbcc'
+      },
+      {
+        id: 'id-RemoteEmoji',
+        name: 'RemoteEmoji',
+        server: { name: 'server-b', on: 'server-b' },
+        selector: 'server-b',
+        avatar: '🦄'
+      },
+      {
+        id: 'id-PausedRemote',
+        name: 'PausedRemote',
+        server: { name: 'server-a', on: 'server-a' },
+        selector: 'server-a',
+        avatar: 'mascot:A1'
+      }
+    ])
+    expect(tracker.getRemoteBots().some((entry) => entry.name === 'local-bot')).toBe(false)
+    expect(tracker.getRemoteBots().some((entry) => entry.name === 'BadSelector')).toBe(false)
+
+    // A failed poll keeps the previously discovered remote bots and their avatar fields.
+    cli.bots = async () => {
+      throw new Error('cli failed')
+    }
+    await tracker.pollNow()
+    expect(tracker.getRemoteBots().map((entry) => [entry.name, entry.avatar])).toEqual([
+      ['RemoteAlpha', 'mascot:B2'],
+      ['RemoteEmoji', '🦄'],
+      ['PausedRemote', 'mascot:A1']
+    ])
   })
 })
 

@@ -2,7 +2,11 @@
 // side-effect free (no DOM, no network) so the exact production templates can
 // be rendered and inspected in unit tests; `main.ts` wires events and state.
 
-import { buildAgentBrandSvgMarkup, resolveAgentBrandKey } from '../agent-brand'
+import {
+  buildAgentBrandSvgMarkup,
+  isFullBleedBrandAvatarKey,
+  resolveAgentBrandKey
+} from '../agent-brand'
 import {
   DEFAULT_ISLAND_SCALE,
   DEFAULT_UI_LANGUAGE,
@@ -13,23 +17,35 @@ import {
   isAvatarDataUri,
   isAvatarEmoji,
   isAvatarKey,
+  type AvailableMascot,
   type HelperStatusView,
   type IslandItemView,
   type IslandSettings,
   type IslandStateView,
+  type RemoteBotSummary,
   type UiLanguage
 } from '../types'
 import { helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
 import {
+  CAPSULE_HISTORY_WINDOW_LABELS,
+  DOCK_LABELS,
+  SORT_MODE_LABELS,
+  VISIBILITY_LABELS,
+  capsuleHistoryWindowLabel,
+  sortModeLabel,
   botHint,
   dockLabel,
   escapeHtml,
   formatElapsed,
+  formatRelativeTime,
   formatTokens,
   isUnreadFinished,
   phaseLabel,
   phaseTone,
   platformLabel,
+  remoteHint,
+  remoteServerStateLabel,
+  remoteServerStateTone,
   sourceLabel,
   stateLabel,
   stateTone,
@@ -51,6 +67,12 @@ export interface PanelRenderContext {
   pathDraft?: string | null
   pathDirty?: boolean
   now?: number
+  /** Remote Bot keys whose inline avatar picker is expanded. */
+  remoteBotExpanded?: ReadonlySet<string>
+  /** Per-remote-Bot readable error text from a failed avatar request. */
+  remoteBotErrors?: Readonly<Record<string, string>>
+  /** Locally selected mascot keys (kept for color clicks before state refresh). */
+  remoteBotSelectedMascots?: Readonly<Record<string, string>>
 }
 
 const EMPTY_PENDING: ReadonlySet<string> = new Set()
@@ -83,8 +105,6 @@ export function renderAgentBrandSvg(agent: string, _bgStyle?: string): string | 
 }
 
 const ICON_PATHS: Record<string, string> = {
-  island:
-    '<path d="M12 3l8 4.5-8 4.5-8-4.5L12 3z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/>',
   refresh:
     '<path d="M20 11a8 8 0 0 0-14.9-3.9"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3.9"/><path d="M20 20v-4h-4"/>',
   restart:
@@ -119,6 +139,48 @@ function icon(name: string, size = 14): string {
   return `<span class="icon" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`
 }
 
+/** Static inline Agent Island brand mark: a task card on the left and a tall
+ *  floating capsule with status dots on the right, echoing `assets/icon.png`.
+ *  Pure decorative vectors — no xmlns, links, scripts or external resources. */
+const BRAND_MARK_SVG =
+  '<svg class="brand-mark-svg" viewBox="0 0 30 30" width="30" height="30" aria-hidden="true">' +
+  '<rect x="2.2" y="2.2" width="25.6" height="25.6" rx="7.6" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="0.7"/>' +
+  '<circle cx="6.4" cy="5.5" r="0.85" fill="#a5d4ff" fill-opacity="0.9"/>' +
+  '<circle cx="26.7" cy="24.7" r="0.75" fill="#c7c3ff" fill-opacity="0.85"/>' +
+  '<rect x="4.4" y="8.2" width="11.8" height="14.6" rx="2.7" fill="#0b1f3f" stroke="#ffffff" stroke-opacity="0.14" stroke-width="0.55"/>' +
+  '<rect x="6" y="10.3" width="7.6" height="1.5" rx="0.75" fill="#eaf2ff"/>' +
+  '<rect x="6" y="12.6" width="6.6" height="0.95" rx="0.475" fill="#8fa7c9"/>' +
+  '<rect x="6" y="14.1" width="4.6" height="0.95" rx="0.475" fill="#7189ad"/>' +
+  '<circle cx="6.95" cy="17.2" r="1.05" fill="#ff7a45"/>' +
+  '<rect x="8.65" y="16.72" width="4.9" height="0.95" rx="0.475" fill="#c3d3ea"/>' +
+  '<rect x="8.65" y="18.12" width="3" height="0.95" rx="0.475" fill="#8fa7c9"/>' +
+  '<circle cx="6.95" cy="20.7" r="1.05" fill="#4d9bff"/>' +
+  '<rect x="8.65" y="20.22" width="4.3" height="0.95" rx="0.475" fill="#c3d3ea"/>' +
+  '<rect x="8.65" y="21.62" width="2.5" height="0.95" rx="0.475" fill="#8fa7c9"/>' +
+  '<rect x="18" y="5.6" width="6.8" height="18.4" rx="3.4" fill="#f7fbff"/>' +
+  '<circle cx="21.4" cy="9.6" r="1.8" fill="#ff7a45"/>' +
+  '<circle cx="21.4" cy="15" r="2.55" fill="none" stroke="#9fe7df" stroke-width="0.75"/>' +
+  '<circle cx="21.4" cy="15" r="1.9" fill="#12b8a6"/>' +
+  '<circle cx="21.4" cy="20.4" r="1.8" fill="#3f8cff"/>' +
+  '<circle cx="25.2" cy="6.7" r="1.7" fill="#2bd17e" stroke="#e2f1ff" stroke-width="0.9"/>' +
+  '</svg>'
+
+export function renderBrandMark(): string {
+  return `<div class="brand-mark" aria-hidden="true">${BRAND_MARK_SVG}</div>`
+}
+
+/** Six soft Orca-style mascot background colours offered by the picker. */
+export const REMOTE_BOT_AVATAR_COLORS = [
+  '#b3dbf4',
+  '#f4c4cf',
+  '#c9b8e8',
+  '#bfe5c8',
+  '#f7dfb0',
+  '#d6d9e0'
+] as const
+
+export const REMOTE_BOT_MASCOT_KEY_PATTERN = /^mascot:[A-Z][0-9]{1,2}$/
+
 // ---------------------------------------------------------------------------
 // Templates
 // ---------------------------------------------------------------------------
@@ -144,25 +206,57 @@ export function isSafePanelAvatarUri(value: unknown): value is string {
   return isAvatarDataUri(value)
 }
 
-function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string {
+/** Resolves one avatar key for the panel: `state.avatars` (own properties,
+ *  validated) wins, then the sanitized local mascot catalog. Returns undefined
+ *  unless the final URI passes the strict base64 PNG/WebP data-URI check. */
+export function lookupPanelAvatarUri(
+  key: unknown,
+  state: IslandStateView,
+  mascots?: readonly AvailableMascot[]
+): string | undefined {
+  if (!isAvatarKey(key)) return undefined
   const rawAvatars = state.avatars
   const avatars =
     rawAvatars !== null && typeof rawAvatars === 'object' && !Array.isArray(rawAvatars)
       ? rawAvatars
       : {}
+  const avatarUri = Object.prototype.hasOwnProperty.call(avatars, key)
+    ? avatars[key]
+    : undefined
+  if (isSafePanelAvatarUri(avatarUri)) return avatarUri
+  const list = mascots ?? sanitizePanelMascots(state)
+  const mascotUri = list.find((mascot) => mascot.key === key)?.dataUri
+  return isSafePanelAvatarUri(mascotUri) ? mascotUri : undefined
+}
+
+/** Static inline Bot glyph for dedicated Bot fallbacks (no xmlns, URLs or
+ *  handlers; reuses the existing neutral `bot` icon path). */
+function renderBotFallbackGlyph(className: string): string {
+  return `<span class="${className}" aria-hidden="true"><svg class="item-avatar-bot-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS.bot}</svg></span>`
+}
+
+function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string {
   const key = isAvatarKey(item.avatarKey) ? item.avatarKey : ''
-  const uri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : undefined
+  const uri = lookupPanelAvatarUri(key, state)
   const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : ''
   const bgStyle = bg ? ` style="background-color:${bg}"` : ''
   const isBrandKey = key.startsWith('brand:')
   if (isSafePanelAvatarUri(uri)) {
     if (isBrandKey) {
-      return `<span class="item-avatar item-avatar-brand-img" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
+      const fullBleedClass = isFullBleedBrandAvatarKey(key)
+        ? ' item-avatar-brand-fullbleed'
+        : ''
+      return `<span class="item-avatar item-avatar-brand-img${fullBleedClass}" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
     }
     return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
   }
   if (isAvatarEmoji(item.avatarEmoji)) {
     return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`
+  }
+  if (item.kind === 'bot') {
+    // Bots never fall back to a Coding Agent brand mark; use the dedicated
+    // Bot glyph on a soft circular badge (theme-aware via CSS).
+    return renderBotFallbackGlyph('item-avatar item-avatar-bot-fallback')
   }
   if (isBrandKey) {
     // Brand PNG data URI not delivered yet: neutral placeholder, never the
@@ -201,6 +295,36 @@ function dockHint(
   }
 }
 
+function sortModeHint(
+  mode: IslandSettings['sortMode'],
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
+  switch (mode) {
+    case 'unread-first':
+      return t(language, 'settings.sortModeHint.unread-first')
+    case 'recent':
+      return t(language, 'settings.sortModeHint.recent')
+    case 'status-recent':
+    default:
+      return t(language, 'settings.sortModeHint.status-recent')
+  }
+}
+
+function capsuleHistoryWindowHint(
+  window: IslandSettings['capsuleHistoryWindow'],
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
+  switch (window) {
+    case '7d':
+      return t(language, 'settings.capsuleHistoryHint.7d')
+    case 'all':
+      return t(language, 'settings.capsuleHistoryHint.all')
+    case '24h':
+    default:
+      return t(language, 'settings.capsuleHistoryHint.24h')
+  }
+}
+
 export function renderTopbar(state: IslandStateView, pending: ReadonlySet<string> = EMPTY_PENDING): string {
   const h = state.helper
   const language = languageOf(state)
@@ -217,7 +341,7 @@ export function renderTopbar(state: IslandStateView, pending: ReadonlySet<string
   })
   return `<header class="topbar">
     <div class="brand">
-      <div class="brand-mark">${icon('island', 17)}</div>
+      ${renderBrandMark()}
       <div class="brand-text">
         <span class="brand-title">Agent Island</span>
         <span class="brand-sub">${escapeHtml(subtitle)}</span>
@@ -323,6 +447,7 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
         <span class="item-title">${escapeHtml(item.title || t(language, 'item.untitled'))}</span>
         <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state, language))}</span>
         ${item.kind === 'bot' ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ''}</span>` : ''}
+        ${item.hostLabel ? `<span class="badge" data-tone="neutral">${escapeHtml(t(language, 'item.remoteBadge', { host: item.hostLabel }))}</span>` : ''}
         ${unread ? `<span class="badge" data-tone="success">${escapeHtml(t(language, 'item.unread'))}</span>` : ''}
       </div>
       ${sub ? `<div class="item-sub">${escapeHtml(sub)}</div>` : ''}
@@ -533,8 +658,11 @@ export function renderSettings(
   const toggleDisabled = pending.has('toggle')
   const visibilityDisabled = pending.has('visibility')
   const dockDisabled = pending.has('dockEdge')
+  const sortDisabled = pending.has('sortMode')
+  const capsuleWindowDisabled = pending.has('capsuleHistoryWindow')
   const languageDisabled = pending.has('language')
   const botDisabled = pending.has('botMonitor')
+  const remoteDisabled = pending.has('remoteMonitor')
   const notifyDisabled = pending.has('notifications')
   const visibilityOptions = ['when-minimized', 'when-unfocused', 'always']
     .map(
@@ -546,6 +674,20 @@ export function renderSettings(
     .map(
       (edge) =>
         `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? ' selected' : ''}>${escapeHtml(dockLabel(edge as IslandSettings['dockEdge'], language))}</option>`
+    )
+    .join('')
+  const sortOptions = (Object.keys(SORT_MODE_LABELS) as IslandSettings['sortMode'][])
+    .map(
+      (mode) =>
+        `<option value="${escapeHtml(mode)}"${s.sortMode === mode ? ' selected' : ''}>${escapeHtml(sortModeLabel(mode, language))}</option>`
+    )
+    .join('')
+  const capsuleWindowOptions = (
+    Object.keys(CAPSULE_HISTORY_WINDOW_LABELS) as IslandSettings['capsuleHistoryWindow'][]
+  )
+    .map(
+      (range) =>
+        `<option value="${escapeHtml(range)}"${s.capsuleHistoryWindow === range ? ' selected' : ''}>${escapeHtml(capsuleHistoryWindowLabel(range, language))}</option>`
     )
     .join('')
   const customPosition = state.customPosition ?? null
@@ -624,11 +766,38 @@ export function renderSettings(
     </div>
     <div class="setting-row">
       <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, 'settings.sortMode'))}</div>
+        <div class="setting-hint">${escapeHtml(sortModeHint(s.sortMode, language))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select" id="setting-sortMode" data-setting="sortMode" aria-label="${escapeHtml(t(language, 'settings.sortMode'))}" ${sortDisabled ? 'disabled' : ''}>${sortOptions}</select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, 'settings.capsuleHistoryWindow'))}</div>
+        <div class="setting-hint">${escapeHtml(capsuleHistoryWindowHint(s.capsuleHistoryWindow, language))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select" id="setting-capsuleHistoryWindow" data-setting="capsuleHistoryWindow" aria-label="${escapeHtml(t(language, 'settings.capsuleHistoryWindow'))}" ${capsuleWindowDisabled ? 'disabled' : ''}>${capsuleWindowOptions}</select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
         <div class="setting-label">${escapeHtml(t(language, 'settings.botMonitor'))}</div>
         <div class="setting-hint">${botHint(state.botMonitor, now, language)}</div>
       </div>
       <div class="setting-control">
         <input class="switch" id="toggle-bot-monitor" type="checkbox" data-action="toggle-bot-monitor" aria-label="${escapeHtml(t(language, 'settings.botMonitor'))}" ${s.enableBotMonitor ? 'checked' : ''} ${botDisabled ? 'disabled' : ''}>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, 'settings.remoteMonitor'))}</div>
+        <div class="setting-hint">${escapeHtml(s.enableRemoteMonitor ? t(language, 'settings.remoteMonitorHintOn') : t(language, 'settings.remoteMonitorHintOff'))}</div>
+      </div>
+      <div class="setting-control">
+        <input class="switch" id="toggle-remote-monitor" type="checkbox" data-action="toggle-remote-monitor" aria-label="${escapeHtml(t(language, 'settings.remoteMonitor'))}" ${s.enableRemoteMonitor ? 'checked' : ''} ${remoteDisabled ? 'disabled' : ''}>
       </div>
     </div>
     <div class="setting-row">
@@ -734,6 +903,200 @@ export function renderHelper(
   </section>`
 }
 
+export interface RemoteServerRenderOptions {
+  now?: number
+  expandedRemoteBots?: ReadonlySet<string>
+  remoteBotErrors?: Readonly<Record<string, string>>
+  remoteBotSelectedMascots?: Readonly<Record<string, string>>
+}
+
+export function sanitizePanelMascots(state: IslandStateView): AvailableMascot[] {
+  const raw = Array.isArray(state.availableMascots) ? state.availableMascots : []
+  const seen = new Set<string>()
+  const out: AvailableMascot[] = []
+  for (const mascot of raw) {
+    if (!mascot || typeof mascot !== 'object') continue
+    const key = mascot.key
+    if (!isAvatarKey(key) || !REMOTE_BOT_MASCOT_KEY_PATTERN.test(key)) continue
+    if (!isSafePanelAvatarUri(mascot.dataUri)) continue
+    if (seen.has(key)) continue
+    seen.add(key)
+    const id = typeof mascot.id === 'string' && mascot.id ? mascot.id : key.slice('mascot:'.length)
+    out.push({ id, key, dataUri: mascot.dataUri })
+  }
+  return out
+}
+
+function renderRemoteBotPreview(
+  bot: RemoteBotSummary,
+  state: IslandStateView,
+  mascots: readonly AvailableMascot[]
+): string {
+  const key = isAvatarKey(bot.effectiveAvatarKey) ? bot.effectiveAvatarKey : ''
+  // Idle remote Bots have no row in `state.items`, so `state.avatars` (which
+  // intentionally only carries referenced keys) may omit their key. The shared
+  // lookup falls back to the already-sanitized available mascot list.
+  const uri = lookupPanelAvatarUri(key, state, mascots)
+  if (isSafePanelAvatarUri(uri)) {
+    const bg = isAvatarBg(bot.effectiveAvatarBg) ? bot.effectiveAvatarBg : ''
+    const bgStyle = bg ? ` style="background-color:${bg}"` : ''
+    return `<span class="remote-bot-avatar-preview" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`
+  }
+  if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
+    return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`
+  }
+  return renderBotFallbackGlyph('remote-bot-avatar-preview remote-bot-avatar-fallback')
+}
+
+function renderRemoteBotPicker(
+  bot: RemoteBotSummary,
+  mascots: readonly AvailableMascot[],
+  selectedMascotKey: string,
+  keyAttr: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
+  const mascotButtons = mascots
+    .map((mascot) => {
+      const selected = selectedMascotKey === mascot.key
+      return `<button class="mascot-option" type="button" data-action="remote-bot-avatar-mascot" data-remote-bot-key="${keyAttr}" data-mascot-key="${escapeHtml(mascot.key)}" data-selected="${selected ? 'true' : 'false'}" aria-pressed="${selected ? 'true' : 'false'}" aria-label="${escapeHtml(t(language, 'remoteBots.selectMascot', { id: mascot.id }))}" title="${escapeHtml(mascot.id)}${selected ? escapeHtml(t(language, 'remoteBots.currentSuffix')) : ''}"><img class="item-avatar-img" src="${escapeHtml(mascot.dataUri)}" alt="" width="28" height="28" decoding="sync"></button>`
+    })
+    .join('')
+  const noMascots = mascots.length === 0
+  const currentBg = isAvatarBg(bot.effectiveAvatarBg) ? bot.effectiveAvatarBg.toLowerCase() : ''
+  const swatches = REMOTE_BOT_AVATAR_COLORS.map((color) => {
+    const current = currentBg === color
+    return `<button class="color-swatch" type="button" data-action="remote-bot-avatar-color" data-remote-bot-key="${keyAttr}" data-avatar-color="${escapeHtml(color)}" style="background-color:${color}" aria-label="${escapeHtml(t(language, 'remoteBots.swatchLabel', { color }))}" title="${escapeHtml(color)}"${current ? ' data-current="true"' : ''}${noMascots ? ' disabled' : ''}></button>`
+  }).join('')
+  return `<div class="remote-bot-picker" data-remote-bot-key="${keyAttr}">
+    ${
+      noMascots
+        ? `<div class="remote-bot-hint">${escapeHtml(t(language, 'remoteBots.pickerNoMascots'))}</div>`
+        : `<div class="mascot-grid" role="group" aria-label="${escapeHtml(t(language, 'remoteBots.mascotGroup'))}">${mascotButtons}</div>`
+    }
+    <div class="color-swatches" role="group" aria-label="${escapeHtml(t(language, 'remoteBots.swatchGroup'))}">${swatches}</div>
+  </div>`
+}
+
+/** Compact "远程 Bot 头像" area shown inside the remote server card. Every
+ *  dynamic field is escaped and only validated local data URIs become images. */
+export function renderRemoteBotAvatars(
+  state: IslandStateView,
+  options: RemoteServerRenderOptions = {}
+): string {
+  const language = languageOf(state)
+  const bots = Array.isArray(state.remoteBots) ? state.remoteBots : []
+  if (bots.length === 0) return ''
+  const expanded = options.expandedRemoteBots ?? EMPTY_PENDING
+  const errors = options.remoteBotErrors ?? {}
+  const selectedMascots = options.remoteBotSelectedMascots ?? {}
+  const mascots = sanitizePanelMascots(state)
+  const mascotKeys = new Set(mascots.map((mascot) => mascot.key))
+  const rows = bots
+    .map((bot) => {
+      const key = typeof bot.key === 'string' ? bot.key : ''
+      if (!key) return ''
+      const keyAttr = escapeHtml(key)
+      const isExpanded = expanded.has(key)
+      const selectedCandidate = selectedMascots[key] || bot.effectiveAvatarKey || ''
+      const selectedMascotKey = mascotKeys.has(selectedCandidate) ? selectedCandidate : ''
+      const error = typeof errors[key] === 'string' ? errors[key] : ''
+      return `<div class="remote-bot-row" data-remote-bot-key="${keyAttr}" data-remote-bot-override="${bot.hasOverride ? 'true' : 'false'}">
+        <div class="remote-bot-main">
+          ${renderRemoteBotPreview(bot, state, mascots)}
+          <div class="remote-bot-text">
+            <div class="remote-bot-name">${escapeHtml(bot.name || 'Bot')}</div>
+            <div class="remote-bot-server">${escapeHtml(bot.serverName || bot.selector || t(language, 'remote.serverFallback'))}</div>
+          </div>
+          <div class="remote-bot-actions">
+            <button class="btn btn-sm${isExpanded ? '' : ' btn-ghost'}" type="button" data-action="remote-bot-avatar-toggle" data-remote-bot-key="${keyAttr}" aria-expanded="${isExpanded ? 'true' : 'false'}">${escapeHtml(t(language, 'remoteBots.changeAvatar'))}</button>
+            ${
+              bot.hasOverride
+                ? `<button class="btn btn-sm btn-ghost" type="button" data-action="remote-bot-avatar-reset" data-remote-bot-key="${keyAttr}">${escapeHtml(t(language, 'remoteBots.resetAuto'))}</button>`
+                : ''
+            }
+          </div>
+        </div>
+        ${error ? `<div class="remote-bot-error" role="alert">${escapeHtml(error)}</div>` : ''}
+        ${isExpanded ? renderRemoteBotPicker(bot, mascots, selectedMascotKey, keyAttr, language) : ''}
+      </div>`
+    })
+    .filter(Boolean)
+    .join('')
+  return `<div class="remote-bots" id="remote-bots">
+    <div class="remote-bots-title">${escapeHtml(t(language, 'remoteBots.title'))}</div>
+    <div class="remote-bots-hint">${escapeHtml(t(language, 'remoteBots.hint'))}</div>
+    ${rows}
+  </div>`
+}
+
+/** Concise Remote Orca Server status block: online/backoff state, remote
+ *  agent/bot counts, last poll time and sanitized per-server errors. Every
+ *  dynamic field is HTML-escaped. */
+export function renderRemoteServers(
+  state: IslandStateView,
+  options: RemoteServerRenderOptions = {}
+): string {
+  const language = languageOf(state)
+  const now = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now()
+  const remote = state.remoteMonitor
+  const enabled = remote ? remote.enabled : state.settings.enableRemoteMonitor
+  const servers = Array.isArray(remote?.serverList) ? remote.serverList : []
+  const online = servers.filter((server) => server.state === 'online').length
+  const hint = remote
+    ? remoteHint(remote, now, language)
+    : state.settings.enableRemoteMonitor
+      ? t(language, 'remote.hint.noServer')
+      : t(language, 'remote.hint.disabled')
+  const pillTone = !enabled ? 'neutral' : servers.length === 0 ? 'neutral' : online === servers.length ? 'success' : 'warning'
+  const pillText = !enabled
+    ? t(language, 'remote.pillOff')
+    : servers.length === 0
+      ? t(language, 'remote.pillNone')
+      : t(language, 'remote.pillOnline', { online, total: servers.length })
+  const rows = servers
+    .map((server) => {
+      const tone = remoteServerStateTone(server.state)
+      const label = remoteServerStateLabel(server.state, language)
+      const parts: string[] = []
+      if (server.agents > 0) {
+        parts.push(escapeHtml(t(language, 'remote.agentsCount', { count: server.agents })))
+      }
+      if (server.consecutiveFailures > 0) {
+        parts.push(
+          escapeHtml(
+            t(language, 'remote.consecutiveFailures', { count: server.consecutiveFailures })
+          )
+        )
+      }
+      if (server.nextRetryAt !== null) {
+        parts.push(
+          `${escapeHtml(t(language, 'remote.nextRetryLabel'))} <span data-remote-retry-ts="${escapeHtml(server.nextRetryAt)}">${escapeHtml(formatRelativeTime(server.nextRetryAt, now, '—', language))}</span>`
+        )
+      }
+      return `<div class="setting-row" data-remote-server="true" data-server-state="${escapeHtml(server.state)}">
+        <div class="setting-text">
+          <div class="setting-label">${escapeHtml(server.name || server.id || t(language, 'remote.serverFallback'))}</div>
+          <div class="setting-hint">${parts.length > 0 ? parts.join(' · ') : escapeHtml(t(language, 'remote.noAgents'))}</div>
+          ${server.lastError ? `<div class="remote-error mono">${escapeHtml(server.lastError)}</div>` : ''}
+        </div>
+        <div class="setting-control">
+          <span class="badge" data-tone="${tone}">${escapeHtml(label)}</span>
+        </div>
+      </div>`
+    })
+    .join('')
+  const botAvatars = renderRemoteBotAvatars(state, options)
+  return `<section class="card" id="remote-card">
+    <div class="card-header">
+      <div class="card-title">${icon('shield', 14)}${escapeHtml(t(language, 'remote.title'))} <span class="card-subtitle">${escapeHtml(pillText)}</span></div>
+      <span class="pill" data-tone="${pillTone}"><span class="pill-dot"></span>${escapeHtml(pillText)}</span>
+    </div>
+    <div class="remote-hint">${hint}</div>
+    ${rows}
+    ${botAvatars}
+  </section>`
+}
+
 export function renderView(state: IslandStateView, context: PanelRenderContext = {}): string {
   const language = languageOf(state)
   const pending = context.pending ?? EMPTY_PENDING
@@ -741,6 +1104,14 @@ export function renderView(state: IslandStateView, context: PanelRenderContext =
   const pathDraft = context.pathDraft ?? null
   const pathDirty = context.pathDirty === true
   const now = typeof context.now === 'number' && Number.isFinite(context.now) ? context.now : Date.now()
+  const remoteOptions: RemoteServerRenderOptions = {
+    now,
+    ...(context.remoteBotExpanded ? { expandedRemoteBots: context.remoteBotExpanded } : {}),
+    ...(context.remoteBotErrors ? { remoteBotErrors: context.remoteBotErrors } : {}),
+    ...(context.remoteBotSelectedMascots
+      ? { remoteBotSelectedMascots: context.remoteBotSelectedMascots }
+      : {})
+  }
   return `${renderTopbar(state, pending)}
   ${renderNotice(notice, language)}
   ${state.degraded ? renderBanner(language) : ''}
@@ -750,7 +1121,7 @@ export function renderView(state: IslandStateView, context: PanelRenderContext =
       ${renderItems(state, pending)}
     </div>
     <div class="col">
-      ${renderSettings(state, { pending, pathDirty, now })}
+      ${`${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}`}
       ${renderHelper(state, { pending, pathDraft, pathDirty })}
     </div>
   </div>
@@ -810,13 +1181,21 @@ export function renderPanelSections(
   const pathDraft = context.pathDraft ?? null
   const pathDirty = context.pathDirty === true
   const now = typeof context.now === 'number' && Number.isFinite(context.now) ? context.now : Date.now()
+  const remoteOptions: RemoteServerRenderOptions = {
+    now,
+    ...(context.remoteBotExpanded ? { expandedRemoteBots: context.remoteBotExpanded } : {}),
+    ...(context.remoteBotErrors ? { remoteBotErrors: context.remoteBotErrors } : {}),
+    ...(context.remoteBotSelectedMascots
+      ? { remoteBotSelectedMascots: context.remoteBotSelectedMascots }
+      : {})
+  }
   return {
     'slot-topbar': renderTopbar(state, pending),
     'slot-notice': renderNotice(notice, language),
     'slot-banner': state.degraded ? renderBanner(language) : '',
     'slot-kpis': renderKpis(state),
     'slot-items': renderItems(state, pending),
-    'slot-settings': renderSettings(state, { pending, pathDirty, now }),
+    'slot-settings': `${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}`,
     'slot-helper': renderHelper(state, { pending, pathDraft, pathDirty }),
     'slot-footer': renderFooter(language)
   }
@@ -833,10 +1212,19 @@ export function normalizePanelSectionHtml(slot: PanelSlotId, html: string): stri
     )
   }
   if (slot === 'slot-settings') {
-    return html.replace(
-      /<span data-relative-ts="[^"]*">[^<]*<\/span>/g,
-      '<span data-relative-ts="·">·</span>'
-    )
+    return html
+      .replace(
+        /<span data-relative-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-relative-ts="·">·</span>'
+      )
+      .replace(
+        /<span data-remote-relative-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-remote-relative-ts="·">·</span>'
+      )
+      .replace(
+        /<span data-remote-retry-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-remote-retry-ts="·">·</span>'
+      )
   }
   return html
 }

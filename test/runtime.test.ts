@@ -1,14 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import type { OrcaWorkerApi } from 'orca/worker'
+import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
 import type { OrcaCli } from '../src/cli'
 import type { BotChat, BotInfo, OrcaCliItem, PluginListEntry } from '../src/cli'
 import {
   HELPER_ENABLED_STORAGE_KEY,
+  MAX_REMOTE_BOT_AVATAR_OVERRIDES,
   PANEL_ID,
   POSITION_STORAGE_KEY,
+  REMOTE_BOT_AVATARS_STORAGE_KEY,
   STATUS_BAR_ID,
   THEME_STORAGE_KEY,
   VISIBLE_STORAGE_KEY,
@@ -16,13 +18,25 @@ import {
   botChatIdFromPane,
   deactivate,
   dedupeBotItems,
+  describeRemoteBotItem,
+  isValidRemoteBotAvatarKey,
+  isRemoteBotItem,
+  makeRemoteBotKey,
   matchBotRecordForAgentItem,
   panelStateSignature,
+  sanitizeRemoteBotAvatars,
+  toSnapshotItem,
+  withBrandAvatarFallback,
   type AgentIslandRuntime,
   type RuntimeOverrides
 } from '../src/main'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
-import type { BotAvatarRecord, BotAvatarSnapshot } from '../src/bot-avatar'
+import {
+  DEFAULT_MASCOT_BG,
+  resetAvailableMascotsCache,
+  type BotAvatarRecord,
+  type BotAvatarSnapshot
+} from '../src/bot-avatar'
 import { AGENT_BRAND_PNG_DATA_URIS } from '../src/agent-brand-icons.generated'
 import { MAX_LINE_BYTES, decodeHelperLine, decodeWorkerLine } from '../src/protocol'
 import type {
@@ -325,9 +339,12 @@ describe('activation — snapshot and degraded mode', () => {
       visibility: 'when-minimized',
       dockEdge: 'right',
       enableBotMonitor: true,
+      enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
       islandScale: 0.8,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h',
       language: 'zh-CN'
     })
   })
@@ -548,7 +565,7 @@ describe('agent events, unread marks and notifications', () => {
     })
     await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-new:t9'))
     const created = runtime.getState().items.find((item) => item.id === 'agent:w-new:t9')!
-    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working' })
+    expect(created).toMatchObject({ title: '新终端', workspaceName: 'beta', state: 'working', agent: 'codex' })
     expect(created.target).toEqual({ type: 'terminal', workspaceId: 'w-new', terminalId: 't9' })
 
     // Removing the first workspace drops its entries.
@@ -725,9 +742,12 @@ describe('panel requests', () => {
       visibility: 'always',
       dockEdge: 'left',
       enableBotMonitor: false,
+      enableRemoteMonitor: true,
       enableNotifications: false,
       helperBinaryPath: '',
       islandScale: 0.8,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h',
       language: 'zh-CN'
     })
     expect(mock.settingsStore).toMatchObject({
@@ -1370,6 +1390,363 @@ describe('settings change listener', () => {
 })
 
 // ---------------------------------------------------------------------------
+// Unified sorting modes and capsule history window
+// ---------------------------------------------------------------------------
+
+describe('unified sorting modes and capsule history window', () => {
+  const HOUR = 3_600_000
+  const DAY = 86_400_000
+
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'sorting-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function readySpawn() {
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+  }
+
+  function snapshotsFrom(
+    child: FakeChildType
+  ): Array<{ counts: Record<string, number>; items: IslandItemView[] }> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type?: string
+            counts?: Record<string, number>
+            items?: IslandItemView[]
+          }
+      )
+      .filter((message) => message.type === 'snapshot')
+      .map((message) => ({ counts: message.counts ?? {}, items: message.items ?? [] }))
+  }
+
+  function workspace(id: string, lastActivityAt: number, unread = false): Record<string, unknown> {
+    return {
+      id,
+      kind: 'worktree',
+      name: id,
+      path: `/work/${id}`,
+      branch: 'main',
+      hostId: 'local',
+      status: {
+        state: unread ? 'active' : 'done',
+        unread,
+        terminalCount: 1,
+        lastActivityAt
+      }
+    }
+  }
+
+  function agent(
+    terminalId: string,
+    state: 'working' | 'blocked' | 'waiting' | 'done',
+    stateStartedAt: number
+  ): Record<string, unknown> {
+    return {
+      terminalId,
+      title: terminalId,
+      agent: 'claude',
+      state,
+      stateStartedAt,
+      sessionId: null,
+      task: null
+    }
+  }
+
+  function capsuleFixture(): SnapshotData {
+    return {
+      workspaces: [
+        workspace('w-active', clock.t - 10 * DAY),
+        workspace('w-unread', clock.t - 10 * DAY, true),
+        workspace('w-2h', clock.t - 2 * HOUR),
+        workspace('w-2d', clock.t - 2 * DAY),
+        workspace('w-10d', clock.t - 10 * DAY),
+        workspace('w-failed', clock.t - 2 * DAY)
+      ],
+      agents: {
+        'w-active': [agent('t-active', 'working', clock.t - 10 * DAY)],
+        'w-unread': [agent('t-unread', 'done', clock.t - 10 * DAY)],
+        'w-2h': [agent('t-2h', 'done', clock.t - 2 * HOUR)],
+        'w-2d': [agent('t-2d', 'done', clock.t - 2 * DAY)],
+        'w-10d': [agent('t-10d', 'done', clock.t - 10 * DAY)],
+        'w-failed': []
+      },
+      sessions: []
+    }
+  }
+
+  it('filters stale read terminal entries for the helper per capsuleHistoryWindow and keeps full console state', async () => {
+    const expected: Record<
+      '24h' | '7d' | 'all',
+      { ids: string[]; counts: Record<string, number> }
+    > = {
+      '24h': {
+        ids: ['agent:w-active:t-active', 'agent:w-unread:t-unread', 'agent:w-2h:t-2h'],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 2,
+          failed: 0,
+          unreadDone: 1,
+          needsYou: 0,
+          total: 3
+        }
+      },
+      '7d': {
+        ids: [
+          'agent:w-active:t-active',
+          'agent:w-unread:t-unread',
+          'agent:w-2h:t-2h',
+          'agent:w-2d:t-2d',
+          'agent:w-failed:t-failed'
+        ],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 3,
+          failed: 1,
+          unreadDone: 1,
+          needsYou: 0,
+          total: 5
+        }
+      },
+      all: {
+        ids: [
+          'agent:w-active:t-active',
+          'agent:w-unread:t-unread',
+          'agent:w-2h:t-2h',
+          'agent:w-2d:t-2d',
+          'agent:w-failed:t-failed',
+          'agent:w-10d:t-10d'
+        ],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 4,
+          failed: 1,
+          unreadDone: 1,
+          needsYou: 0,
+          total: 6
+        }
+      }
+    }
+    const fullCounts = {
+      working: 1,
+      blocked: 0,
+      waiting: 0,
+      done: 4,
+      failed: 1,
+      unreadDone: 1,
+      needsYou: 0,
+      total: 6
+    }
+
+    for (const window of ['24h', '7d', 'all'] as const) {
+      const custom = await createCustomHelper()
+      const mock = createMockOrca({
+        settings: { helperBinaryPath: custom, capsuleHistoryWindow: window },
+        storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+      })
+      addSnapshotHost(mock, capsuleFixture())
+      const spawn = readySpawn()
+      const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+      expect(runtime.getState().helper.running).toBe(true)
+
+      // A read failed entry two days old (created through a live event, then dismissed).
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w-failed',
+          paneKey: 'pane-failed',
+          terminalId: 't-failed',
+          title: 'failed 2d',
+          state: 'done',
+          outcome: 'failure',
+          receivedAt: clock.t - 2 * DAY
+        })
+      )
+      await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-failed:t-failed'))
+      const dismissed = (await mock.request('island.dismiss', {
+        id: 'agent:w-failed:t-failed'
+      })) as IslandActionResult
+      expect(dismissed.ok).toBe(true)
+      const failed = runtime.getState().items.find((item) => item.id === 'agent:w-failed:t-failed')!
+      expect(failed).toMatchObject({
+        state: 'failed',
+        unread: false,
+        updatedAt: clock.t - 2 * DAY
+      })
+
+      runtime.pushState('capsule-window-test')
+      const child: FakeChildType = spawn.records[0].child
+      const snapshots = snapshotsFrom(child)
+      expect(snapshots.length).toBeGreaterThan(0)
+      const last = snapshots[snapshots.length - 1]
+      expect(last.items.map((item) => item.id), window).toEqual(expected[window].ids)
+      expect(last.counts, window).toEqual(expected[window].counts)
+
+      // Active + unread entries are always kept even when weeks old.
+      expect(last.items.map((item) => item.id)).toContain('agent:w-active:t-active')
+      expect(last.items.map((item) => item.id)).toContain('agent:w-unread:t-unread')
+
+      // The console/state view always keeps every entry and the full counts.
+      const state = runtime.getState()
+      expect(state.items, window).toHaveLength(6)
+      expect(state.counts, window).toEqual(fullCounts)
+    }
+  })
+
+  it('orders merged items by sortMode in getState and forwards the same order to the helper', async () => {
+    const expected: Record<'status-recent' | 'unread-first' | 'recent', string[]> = {
+      'status-recent': [
+        'agent:w-wait:t-wait',
+        'agent:w-block:t-block',
+        'agent:w-work:t-work',
+        'agent:w-unread:t-unread',
+        'agent:w-read:t-read'
+      ],
+      'unread-first': [
+        'agent:w-wait:t-wait',
+        'agent:w-block:t-block',
+        'agent:w-unread:t-unread',
+        'agent:w-work:t-work',
+        'agent:w-read:t-read'
+      ],
+      recent: [
+        'agent:w-wait:t-wait',
+        'agent:w-block:t-block',
+        'agent:w-work:t-work',
+        'agent:w-unread:t-unread',
+        'agent:w-read:t-read'
+      ]
+    }
+    for (const mode of ['status-recent', 'unread-first', 'recent'] as const) {
+      const custom = await createCustomHelper()
+      const mock = createMockOrca({
+        settings: { helperBinaryPath: custom, sortMode: mode },
+        storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+      })
+      addSnapshotHost(mock, {
+        workspaces: [
+          workspace('w-work', clock.t),
+          workspace('w-unread', clock.t - 1000, true),
+          workspace('w-read', clock.t - 2000),
+          workspace('w-block', clock.t - 3000),
+          workspace('w-wait', clock.t - 500)
+        ],
+        agents: {
+          'w-work': [agent('t-work', 'working', clock.t)],
+          'w-unread': [agent('t-unread', 'done', clock.t - 1000)],
+          'w-read': [agent('t-read', 'done', clock.t - 2000)],
+          'w-block': [],
+          'w-wait': []
+        },
+        sessions: []
+      })
+      const spawn = readySpawn()
+      const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+      expect(runtime.getState().helper.running).toBe(true)
+
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w-block',
+          paneKey: 'pane-block',
+          terminalId: 't-block',
+          title: 'blocked task',
+          state: 'blocked',
+          receivedAt: clock.t - 3000
+        })
+      )
+      await mock.emit(
+        'agent.status.changed',
+        agentEvent({
+          workspaceId: 'w-wait',
+          paneKey: 'pane-wait',
+          terminalId: 't-wait',
+          title: 'waiting task',
+          state: 'waiting',
+          receivedAt: clock.t - 500
+        })
+      )
+
+      const state = runtime.getState()
+      expect(state.items.map((item) => item.id), mode).toEqual(expected[mode])
+
+      runtime.pushState('sort-mode-test')
+      const last = snapshotsFrom(spawn.records[0].child).at(-1)!
+      expect(last.items.map((item) => item.id), mode).toEqual(expected[mode])
+    }
+  })
+
+  it('persists sortMode and capsuleHistoryWindow through settings.update and rejects invalid values', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const runtime = await boot(mock, createFakeCli())
+
+    for (const bad of ['oldest-first', '', 1, null]) {
+      const result = (await mock.request('island.settings.update', {
+        sortMode: bad
+      })) as IslandActionResult
+      expect(result.ok, String(bad)).toBe(false)
+      expect(result.error).toContain('status-recent')
+    }
+    for (const bad of ['30d', '1h', '', 24, null]) {
+      const result = (await mock.request('island.settings.update', {
+        capsuleHistoryWindow: bad
+      })) as IslandActionResult
+      expect(result.ok, String(bad)).toBe(false)
+      expect(result.error).toContain('24h')
+    }
+    expect(runtime.getState().settings).toMatchObject({
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h'
+    })
+
+    const updated = (await mock.request('island.settings.update', {
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })) as IslandActionResult
+    expect(updated.ok).toBe(true)
+    expect(updated.state.settings).toMatchObject({
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })
+    expect(mock.settingsStore).toMatchObject({
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })
+    expect(runtime.getState().settings).toMatchObject({
+      sortMode: 'unread-first',
+      capsuleHistoryWindow: '7d'
+    })
+    expect(mock.host.callsOf('settings.set')).toContainEqual({
+      key: 'sortMode',
+      value: 'unread-first'
+    })
+    expect(mock.host.callsOf('settings.set')).toContainEqual({
+      key: 'capsuleHistoryWindow',
+      value: '7d'
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Storage persistence across activation
 // ---------------------------------------------------------------------------
 
@@ -1713,7 +2090,7 @@ describe('free drag position, island scale and Bot avatars', () => {
     }
   })
 
-  it('falls back BotTracker rows without local avatars or emoji to PNG brand marks', async () => {
+  it('never falls back BotTracker rows without avatars to Coding Agent brand marks', async () => {
     const mock = createMockOrca()
     addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
     const bots: BotInfo[] = [
@@ -1782,22 +2159,24 @@ describe('free drag position, island scale and Bot avatars', () => {
     const state = runtime.getState()
     const byId = new Map(state.items.map((item) => [item.id, item]))
 
-    const antigravity = byId.get('bot:item:Antigravity Bot:1')!
-    expect(antigravity).toMatchObject({ kind: 'bot', avatarKey: 'brand:antigravity' })
-    expect(antigravity.avatarBg).toBeUndefined()
+    for (const id of [
+      'bot:item:Antigravity Bot:1',
+      'bot:item:DeepSeek Bot:1',
+      'bot:item:Hermes Bot:1',
+      'bot:item:Claude Bot:1'
+    ]) {
+      const item = byId.get(id)!
+      expect(item.kind).toBe('bot')
+      expect(item.avatarKey, id).toBeUndefined()
+      expect(item.avatarEmoji, id).toBeUndefined()
+      expect(item.avatarBg, id).toBeUndefined()
+    }
     expect(byId.get('bot:chat:Antigravity Bot:chat-active')).toMatchObject({
       kind: 'bot',
-      source: 'bot_chat',
-      avatarKey: 'brand:antigravity'
+      source: 'bot_chat'
     })
-    const deepseek = byId.get('bot:item:DeepSeek Bot:1')!
-    expect(deepseek).toMatchObject({ avatarKey: 'brand:dsh' })
-    expect(deepseek.avatarBg).toBeUndefined()
-    expect(byId.get('bot:item:Hermes Bot:1')).toMatchObject({
-      avatarKey: 'brand:hermes',
-      avatarBg: '#f8fafc'
-    })
-    // Local raster avatars, emoji and SVG brands are never overwritten.
+    expect(byId.get('bot:chat:Antigravity Bot:chat-active')?.avatarKey).toBeUndefined()
+    // Local raster avatars and emoji are still preserved.
     expect(byId.get('bot:item:Mascot Bot:1')).toMatchObject({
       avatarKey: 'mascot:M1',
       avatarBg: '#112233'
@@ -1805,16 +2184,11 @@ describe('free drag position, island scale and Bot avatars', () => {
     const emojiItem = byId.get('bot:item:Emoji Bot:1')!
     expect(emojiItem).toMatchObject({ avatarEmoji: '🦄' })
     expect(emojiItem.avatarKey).toBeUndefined()
-    const svgItem = byId.get('bot:item:Claude Bot:1')!
-    expect(svgItem.avatarKey).toBeUndefined()
-    expect(svgItem.avatarEmoji).toBeUndefined()
 
-    expect(state.avatars).toEqual({
-      'brand:antigravity': AGENT_BRAND_PNG_DATA_URIS.antigravity,
-      'brand:dsh': AGENT_BRAND_PNG_DATA_URIS.dsh,
-      'brand:hermes': AGENT_BRAND_PNG_DATA_URIS.hermes,
-      'mascot:M1': PNG_URI
-    })
+    expect(state.avatars).toEqual({ 'mascot:M1': PNG_URI })
+    expect(state.avatars).not.toHaveProperty('brand:antigravity')
+    expect(state.avatars).not.toHaveProperty('brand:dsh')
+    expect(state.avatars).not.toHaveProperty('brand:hermes')
     expect(state.avatars).not.toHaveProperty('brand:claude')
   })
 })
@@ -2516,6 +2890,39 @@ describe('bot item dedupe rules', () => {
     expect(kept[0].avatarEmoji).toBeUndefined()
   })
 
+  it('keeps a live Agent SVG brand ahead of an inherited Bot chat avatar', () => {
+    // Claude/Codex-style SVG brands render inline from the live Agent kind,
+    // so an inherited PNG/mascot/emoji avatar must never hide them.
+    const claudeAgent = agentPane({ id: 'agent:pane:claude-svg', agent: 'claude' })
+    const inherited = dedupeBotItems(
+      [claudeAgent],
+      [botChat({ avatarKey: 'brand:antigravity', avatarBg: '#f8fafc', avatarEmoji: '🦄' })]
+    )
+    expect(inherited).toHaveLength(1)
+    expect(inherited[0]).toMatchObject({ id: 'agent:pane:claude-svg', agent: 'claude' })
+    expect(inherited[0].avatarKey).toBeUndefined()
+    expect(inherited[0].avatarBg).toBeUndefined()
+    expect(inherited[0].avatarEmoji).toBeUndefined()
+
+    const codexAgent = agentPane({ id: 'agent:pane:codex-svg', agent: 'codex' })
+    const withPngBot = dedupeBotItems(
+      [codexAgent],
+      [botChat({ avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })]
+    )
+    expect(withPngBot[0]).toMatchObject({ id: 'agent:pane:codex-svg', agent: 'codex' })
+    expect(withPngBot[0].avatarKey).toBeUndefined()
+
+    // PNG brand marks arrive as avatarKey on the live row and still win too.
+    const pngAgent = agentPane({
+      id: 'agent:pane:hermes-png',
+      agent: 'hermes',
+      avatarKey: 'brand:hermes',
+      avatarBg: '#f8fafc'
+    })
+    const keptPng = dedupeBotItems([pngAgent], [botChat({ avatarKey: 'brand:antigravity' })])
+    expect(keptPng[0]).toMatchObject({ avatarKey: 'brand:hermes', avatarBg: '#f8fafc' })
+  })
+
   it('never folds ordinary Coding Agent multi-workspace rows without a bot_chat target', () => {
     const ordinary = [
       {
@@ -2858,6 +3265,1554 @@ describe('panel push dedupe and stable state signature', () => {
     // A repeat push with no further change stays deduplicated.
     await runtime.flushState()
     expect(panelPosts(mock)).toHaveLength(0)
+  })
+})
+
+describe('remote Bot kind, snapshot target and dedupe rules (Issue #21)', () => {
+  const remoteHomeRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'remote:agent:remote-a:pane-bot',
+    kind: 'bot',
+    source: 'terminal',
+    state: 'working',
+    unread: false,
+    title: '远程 Bot 任务',
+    subtitle: '远程 remote-a · RemoteAlpha',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    workspaceId: 'wt-bot',
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      workspaceId: 'wt-bot',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+  const remoteBotItemRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:item:remote-a:RemoteAlpha:7',
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'blocked',
+    unread: false,
+    title: '远程 Bot 事项',
+    subtitle: '远程 remote-a · Bot · RemoteAlpha · #7',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    itemNumber: 7,
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+  const remoteBotChatRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:chat:remote-a:RemoteAlpha:chat-1',
+    kind: 'bot',
+    source: 'bot_chat',
+    state: 'working',
+    unread: false,
+    title: '远程会话标题',
+    subtitle: '远程 remote-a · Bot 会话 · RemoteAlpha',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  it('forces kind bot in snapshots for Bot rows while keeping ordinary agents', () => {
+    const home = remoteHomeRow({
+      kind: 'agent',
+      id: 'remote:agent:remote-a:pane-raw',
+      title: '远程 Bot 任务'
+    })
+    const snapshot = toSnapshotItem(home)
+    expect(snapshot.kind).toBe('bot')
+    expect(snapshot.botName).toBe('RemoteAlpha')
+    expect(snapshot.target).toEqual(home.target)
+
+    expect(toSnapshotItem(remoteBotItemRow({ kind: 'agent' })).kind).toBe('bot')
+    expect(toSnapshotItem(remoteBotChatRow({ kind: 'agent' })).kind).toBe('bot')
+
+    const plainAgent: IslandItemView = {
+      id: 'agent:ws-1:t1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '普通 Agent',
+      agent: 'claude',
+      startedAt: clock.t,
+      updatedAt: clock.t,
+      elapsedMs: 0,
+      target: { type: 'terminal', workspaceId: 'ws-1', terminalId: 't1' }
+    }
+    expect(toSnapshotItem(plainAgent).kind).toBe('agent')
+    const botChatWithoutName: IslandItemView = {
+      ...plainAgent,
+      id: 'agent:ws-1:t2',
+      target: { type: 'bot_chat', bot: 'x', chatId: 'c1' }
+    }
+    expect(toSnapshotItem(botChatWithoutName).kind).toBe('agent')
+  })
+
+  it('sanitizes remote bot_chat targets with optional chatId and bounded ids', () => {
+    const { chatId: _chatId, ...noChatTarget } = remoteHomeRow().target as Extract<
+      IslandItemView['target'],
+      { type: 'bot_chat' }
+    >
+    const noChat = toSnapshotItem(remoteHomeRow({ target: { ...noChatTarget } }))
+    expect(noChat.target).toEqual(noChatTarget)
+
+    const longIds = toSnapshotItem(
+      remoteHomeRow({
+        target: {
+          type: 'bot_chat',
+          bot: 'RemoteAlpha',
+          environment: 'remote-a',
+          botId: 'b'.repeat(400),
+          environmentId: 'e'.repeat(400),
+          workspaceId: 'w'.repeat(700)
+        }
+      })
+    )
+    expect(longIds.target).toMatchObject({ type: 'bot_chat', environment: 'remote-a' })
+    const target = longIds.target as Extract<IslandItemView['target'], { type: 'bot_chat' }>
+    expect(target.chatId).toBeUndefined()
+    expect(target.botId?.length).toBeLessThanOrEqual(256)
+    expect(target.environmentId?.length).toBeLessThanOrEqual(256)
+    expect(target.workspaceId?.length).toBeLessThanOrEqual(512)
+
+    const withControls = toSnapshotItem(
+      remoteHomeRow({
+        target: {
+          type: 'bot_chat',
+          bot: 'RemoteAlpha',
+          environment: 'remote-a',
+          botId: 'bad\u0000id',
+          environmentId: 'bad\u0001id',
+          workspaceId: 'bad\u0002id'
+        }
+      })
+    )
+    expect(withControls.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      environment: 'remote-a'
+    })
+
+    // Local bot_chat targets still require a chat id.
+    const localNoChat: IslandItemView = {
+      ...remoteHomeRow(),
+      target: { type: 'bot_chat', bot: 'LocalBot', botId: 'bot-l' }
+    }
+    expect(toSnapshotItem(localNoChat).target).toBeUndefined()
+    const localChat: IslandItemView = {
+      ...localNoChat,
+      target: { type: 'bot_chat', bot: 'LocalBot', chatId: 'chat-l', botId: 'bot-l' }
+    }
+    expect(toSnapshotItem(localChat).target).toEqual({
+      type: 'bot_chat',
+      bot: 'LocalBot',
+      chatId: 'chat-l',
+      botId: 'bot-l'
+    })
+  })
+
+  it('keeps the richer remote bot item and hides duplicate home rows except failed ones', () => {
+    const rich = remoteBotItemRow()
+    const hidden = remoteHomeRow()
+    const onlyRich = dedupeBotItems([], [rich], [hidden])
+    expect(onlyRich.map((row) => row.id)).toEqual([rich.id])
+    expect(onlyRich[0]).toMatchObject({
+      source: 'bot_item',
+      title: '远程 Bot 事项',
+      itemNumber: 7,
+      state: 'blocked'
+    })
+
+    const failedHome = remoteHomeRow({
+      id: 'remote:agent:remote-a:pane-failed',
+      state: 'failed',
+      unread: true
+    })
+    const withFailed = dedupeBotItems([], [rich], [failedHome, hidden])
+    expect(withFailed.map((row) => row.id).sort()).toEqual([rich.id, failedHome.id].sort())
+  })
+
+  it('merges a live remote bot chat into its remote home row and suppresses the bot chat row', () => {
+    const home = remoteHomeRow({ agent: undefined, title: '远程 Bot 任务' })
+    const merged = dedupeBotItems([], [remoteBotChatRow()], [home])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({
+      id: home.id,
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'RemoteAlpha',
+      title: '远程会话标题',
+      subtitle: '远程 remote-a · Bot 会话 · RemoteAlpha',
+      agent: 'claude',
+      state: 'working',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-bot',
+        botId: 'bot-1'
+      }
+    })
+    expect(merged.map((row) => row.id)).not.toContain(remoteBotChatRow().id)
+
+    // Placeholder session titles never overwrite the remote task title.
+    const placeholder = dedupeBotItems(
+      [],
+      [remoteBotChatRow({ title: '未命名 Bot 会话' })],
+      [remoteHomeRow({ title: '真实远程任务' })]
+    )
+    expect(placeholder).toHaveLength(1)
+    expect(placeholder[0].title).toBe('真实远程任务')
+  })
+
+  it('does not cross-dedupe Bots on different remote environments', () => {
+    const otherEnvItem = remoteBotItemRow({
+      id: 'bot:item:remote-b:RemoteAlpha:7',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-b',
+        environmentId: 'env-b',
+        botId: 'bot-2'
+      }
+    })
+    const deduped = dedupeBotItems([], [otherEnvItem], [remoteHomeRow()])
+    expect(deduped.map((row) => row.id).sort()).toEqual(
+      [otherEnvItem.id, remoteHomeRow().id].sort()
+    )
+
+    const otherEnvChat = remoteBotChatRow({
+      id: 'bot:chat:remote-b:RemoteAlpha:chat-1',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-b',
+        environmentId: 'env-b',
+        botId: 'bot-2'
+      }
+    })
+    const kept = dedupeBotItems([], [otherEnvChat], [remoteHomeRow()])
+    expect(kept.map((row) => row.id).sort()).toEqual([otherEnvChat.id, remoteHomeRow().id].sort())
+  })
+
+  it('folds stale read-done remote Bot home history per environment and Bot name', () => {
+    const older = remoteHomeRow({
+      id: 'remote:agent:remote-a:old',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 3000
+    })
+    const newer = remoteHomeRow({
+      id: 'remote:agent:remote-a:new',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 1000
+    })
+    const folded = dedupeBotItems([], [], [older, newer])
+    expect(folded.map((row) => row.id)).toEqual([newer.id])
+
+    // An active/unread BotTracker row for the same (environment, botName) hides
+    // the read history, while failed rows are never hidden.
+    const active = remoteBotItemRow({
+      state: 'blocked',
+      unread: false,
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-1'
+      }
+    })
+    const failed = remoteHomeRow({
+      id: 'remote:agent:remote-a:failed',
+      state: 'failed',
+      unread: false,
+      updatedAt: clock.t - 5000
+    })
+    const withActive = dedupeBotItems([], [active], [older, newer, failed])
+    expect(withActive.map((row) => row.id).sort()).toEqual([active.id, failed.id].sort())
+
+    const unreadHome = remoteHomeRow({
+      id: 'remote:agent:remote-a:unread',
+      state: 'done',
+      unread: true,
+      updatedAt: clock.t
+    })
+    const withUnread = dedupeBotItems([], [], [older, newer, unreadHome])
+    expect(withUnread.map((row) => row.id)).toEqual([unreadHome.id])
+  })
+
+  it('keeps local history folding keyed by Bot name and does not cross-fold remote history', () => {
+    const remoteOlder = remoteHomeRow({
+      id: 'remote:agent:remote-a:old',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 3000
+    })
+    const remoteNewer = remoteHomeRow({
+      id: 'remote:agent:remote-a:new',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 1000
+    })
+    // An active local Bot row with the same Bot name must not hide remote history.
+    const localActive = remoteBotItemRow({
+      id: 'bot:item:RemoteAlpha:3',
+      botName: 'RemoteAlpha',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-local',
+        botId: 'bot-local'
+      }
+    })
+    const mixed = dedupeBotItems([], [localActive], [remoteOlder, remoteNewer])
+    expect(mixed.map((row) => row.id).sort()).toEqual(
+      [localActive.id, remoteNewer.id].sort()
+    )
+
+    // An active row on a different remote environment does not hide remote-a history.
+    const otherEnvActive = remoteBotItemRow({
+      id: 'bot:item:remote-b:RemoteAlpha:9',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-b',
+        environment: 'remote-b',
+        environmentId: 'env-b',
+        botId: 'bot-2'
+      }
+    })
+    const separate = dedupeBotItems([], [otherEnvActive], [remoteOlder, remoteNewer])
+    expect(separate.map((row) => row.id).sort()).toEqual(
+      [otherEnvActive.id, remoteNewer.id].sort()
+    )
+  })
+})
+
+describe('round 2 remote Bot dedupe across environment spellings (Issue #21)', () => {
+  const homeRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'remote:agent:remote-a:pane-bot',
+    kind: 'bot',
+    source: 'terminal',
+    state: 'working',
+    unread: false,
+    title: '远程 Bot 任务',
+    subtitle: '远程 remote-a · RemoteAlpha',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    workspaceId: 'wt-bot',
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      workspaceId: 'wt-bot',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  const botItemRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:item:runtime:env-a:RemoteAlpha:7',
+    kind: 'bot',
+    source: 'bot_item',
+    state: 'blocked',
+    unread: false,
+    title: '远程 Bot 事项',
+    subtitle: '远程 remote-a · Bot · RemoteAlpha · #7',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    itemNumber: 7,
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'runtime:env-a',
+      environmentId: 'env-a',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  const botChatRow = (overrides: Partial<IslandItemView> = {}): IslandItemView => ({
+    id: 'bot:chat:runtime:env-a:RemoteAlpha:chat-1',
+    kind: 'bot',
+    source: 'bot_chat',
+    state: 'working',
+    unread: false,
+    title: '远程会话标题',
+    subtitle: '远程 remote-a · Bot 会话 · RemoteAlpha',
+    agent: 'claude',
+    botName: 'RemoteAlpha',
+    hostLabel: 'remote-a',
+    startedAt: clock.t - 1000,
+    updatedAt: clock.t,
+    elapsedMs: 0,
+    target: {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-1',
+      environment: 'runtime:env-a',
+      environmentId: 'env-a',
+      botId: 'bot-1'
+    },
+    ...overrides
+  })
+
+  it('dedupes BotTracker runtime:env-a rows with RemoteTracker remote-a rows by environmentId', () => {
+    const rich = botItemRow()
+    const deduped = dedupeBotItems([], [rich], [homeRow()])
+    expect(deduped.map((row) => row.id)).toEqual([rich.id])
+
+    const merged = dedupeBotItems([], [botChatRow()], [homeRow({ agent: undefined })])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({
+      id: homeRow().id,
+      kind: 'bot',
+      botName: 'RemoteAlpha',
+      title: '远程会话标题',
+      agent: 'claude',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        environmentId: 'env-a'
+      }
+    })
+    expect(merged.map((row) => row.id)).not.toContain(botChatRow().id)
+  })
+
+  it('folds remote history across environment spellings and isolates other environment ids', () => {
+    const older = homeRow({
+      id: 'remote:agent:remote-a:old',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 3000
+    })
+    const newer = homeRow({
+      id: 'remote:agent:remote-a:new',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 1000
+    })
+    const active = botItemRow({
+      id: 'bot:item:runtime:env-a:RemoteAlpha:9',
+      state: 'blocked',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'runtime:env-a',
+        environmentId: 'env-a',
+        botId: 'bot-1'
+      }
+    })
+    const withActive = dedupeBotItems([], [active], [older, newer])
+    expect(withActive.map((row) => row.id)).toEqual([active.id])
+
+    const otherEnvActive = botItemRow({
+      id: 'bot:item:runtime:env-b:RemoteAlpha:9',
+      state: 'blocked',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'runtime:env-b',
+        environmentId: 'env-b',
+        botId: 'bot-2'
+      }
+    })
+    const isolated = dedupeBotItems([], [otherEnvActive], [older, newer])
+    expect(isolated.map((row) => row.id).sort()).toEqual([otherEnvActive.id, newer.id].sort())
+  })
+
+  it('falls back to the raw selector when environmentId is missing', () => {
+    const older = homeRow({
+      id: 'remote:agent:remote-a:old',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 3000,
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        botId: 'bot-1'
+      }
+    })
+    const newer = homeRow({
+      id: 'remote:agent:remote-a:new',
+      state: 'done',
+      unread: false,
+      updatedAt: clock.t - 1000,
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-1',
+        environment: 'remote-a',
+        botId: 'bot-1'
+      }
+    })
+    // Different spellings without an environmentId stay separate, so the
+    // runtime:env-a active row does not hide remote-a history.
+    const otherSpelling = botItemRow({
+      id: 'bot:item:runtime:env-a:RemoteAlpha:9',
+      state: 'blocked',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-9',
+        environment: 'runtime:env-a',
+        botId: 'bot-1'
+      }
+    })
+    const folded = dedupeBotItems([], [otherSpelling], [older, newer])
+    expect(folded.map((row) => row.id).sort()).toEqual([otherSpelling.id, newer.id].sort())
+  })
+
+  it('drops flag-like chat ids in snapshot targets', () => {
+    const remote = toSnapshotItem(
+      homeRow({
+        target: {
+          type: 'bot_chat',
+          bot: 'RemoteAlpha',
+          chatId: '-flag',
+          environment: 'remote-a',
+          botId: 'bot-1'
+        }
+      })
+    )
+    expect(remote.target).toEqual({
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      environment: 'remote-a',
+      botId: 'bot-1'
+    })
+    const local = toSnapshotItem(
+      homeRow({
+        target: { type: 'bot_chat', bot: 'LocalBot', chatId: '-flag', botId: 'bot-local' }
+      })
+    )
+    expect(local.target).toBeUndefined()
+  })
+})
+// ---------------------------------------------------------------------------
+// Remote Bot avatars: auto resolution, console overrides and Bot fallback
+// ---------------------------------------------------------------------------
+
+describe('remote Bot avatars, overrides and dedicated fallback', () => {
+  const WEBP_A = Buffer.from('RIFF\x10\x00\x00\x00WEBPremote-a', 'latin1')
+  const WEBP_B = Buffer.from('RIFF\x10\x00\x00\x00WEBPremote-b', 'latin1')
+  const WEBP_URI_A = `data:image/webp;base64,${WEBP_A.toString('base64')}`
+  const WEBP_URI_B = `data:image/webp;base64,${WEBP_B.toString('base64')}`
+  const REMOTE_KEY = 'bot:bot-remote-alpha'
+  const REMOTE_BETA_KEY = 'bot:bot-remote-beta'
+
+  function remoteBot(partial: Partial<BotInfo> = {}): BotInfo {
+    return {
+      id: 'bot-remote-alpha',
+      name: 'RemoteAlpha',
+      agent: 'claude',
+      paused: false,
+      remote: true,
+      server: { name: 'server-a', on: 'server-a' },
+      ...partial
+    }
+  }
+
+  function remoteItem(botName: string, number: number, partial: Partial<OrcaCliItem> = {}): OrcaCliItem {
+    return {
+      uid: `uid-${botName}-${number}`,
+      number,
+      owner: { name: botName },
+      title: `远程任务 ${number}`,
+      description: null,
+      status: 'in_progress',
+      rawStatus: 'in_progress',
+      chat: { id: `chat-${number}`, title: `会话 ${number}` },
+      question: null,
+      createdAt: clock.t - 60_000,
+      updatedAt: clock.t - 10_000,
+      ...partial
+    }
+  }
+
+  async function writeMascotAssets(): Promise<string> {
+    const dir = path.join(tempRoot, 'remote-assets')
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, 'A1-alpha.webp'), WEBP_A)
+    await writeFile(path.join(dir, 'B2-beta.webp'), WEBP_B)
+    return dir
+  }
+
+  function installSettingsHost(mock: MockOrca): void {
+    mock.host.on('settings.set', (params) => {
+      const record = params as { key?: string; value?: unknown }
+      if (record.key) mock.settingsStore[record.key] = record.value as JsonValue
+      return { ok: true }
+    })
+  }
+
+  function readySpawn() {
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+  }
+
+  function allLines(child: FakeChildType): Array<Record<string, unknown>> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+  }
+
+  function panelPosts(mock: MockOrca): IslandStateView[] {
+    return mock.posts
+      .filter((post) => post.event === PANEL_STATE_EVENT)
+      .map((post) => post.payload as IslandStateView)
+  }
+
+  afterEach(() => {
+    resetAvailableMascotsCache()
+  })
+
+  it('sanitizes persisted overrides: caps at 64, drops invalid keys/avatars/colors and corrupt JSON', () => {
+    const raw = {
+      [REMOTE_KEY]: { avatar: 'mascot:A1', avatarColor: '#AaBbCc' },
+      'remote:server-a:RemoteBeta': { avatar: 'mascot:B2', avatarColor: null },
+      'bad key': { avatar: 'mascot:A1' },
+      'bad\nkey': { avatar: 'mascot:A1' },
+      '../escape': { avatar: 'mascot:A1' },
+      '<script>': { avatar: 'mascot:A1' },
+      ['x'.repeat(257)]: { avatar: 'mascot:A1' },
+      'bad-avatar-url': { avatar: 'https://example.invalid/a.webp' },
+      'bad-avatar-emoji': { avatar: '🦄' },
+      'bad-mascot': { avatar: 'mascot:bad id' },
+      'bad-color': { avatar: 'mascot:A1', avatarColor: 'red' },
+      'short-color': { avatar: 'mascot:A1', avatarColor: '#123' },
+      'not-object': 'mascot:A1',
+      arrayEntry: []
+    }
+    expect(sanitizeRemoteBotAvatars(raw)).toEqual({
+      [REMOTE_KEY]: { avatar: 'mascot:A1', avatarColor: '#AaBbCc' },
+      'remote:server-a:RemoteBeta': { avatar: 'mascot:B2' }
+    })
+    expect(sanitizeRemoteBotAvatars(JSON.stringify({ [REMOTE_KEY]: { avatar: 'mascot:A1' } }))).toEqual({
+      [REMOTE_KEY]: { avatar: 'mascot:A1' }
+    })
+    for (const bad of ['{not json', 'null', '[]', '42', null, undefined, [], 42]) {
+      expect(sanitizeRemoteBotAvatars(bad)).toEqual({})
+    }
+    expect(sanitizeRemoteBotAvatars('x'.repeat(200_000))).toEqual({})
+
+    const many: Record<string, { avatar: string }> = {}
+    for (let i = 0; i < MAX_REMOTE_BOT_AVATAR_OVERRIDES + 6; i += 1) {
+      many[`bot:bot-${String(i).padStart(3, '0')}`] = { avatar: 'mascot:A1' }
+    }
+    const capped = sanitizeRemoteBotAvatars(many)
+    expect(Object.keys(capped)).toHaveLength(MAX_REMOTE_BOT_AVATAR_OVERRIDES)
+    expect(Object.keys(capped).every((key) => isValidRemoteBotAvatarKey(key))).toBe(true)
+  })
+
+  it('builds stable remote keys and classifies remote Bot rows', () => {
+    expect(
+      makeRemoteBotKey({ botId: 'bot-1', selector: 'server-a', name: 'RemoteAlpha' })
+    ).toBe('bot:bot-1')
+    expect(makeRemoteBotKey({ selector: 'server-a', name: 'RemoteAlpha' })).toBe(
+      'remote:server-a:RemoteAlpha'
+    )
+    expect(makeRemoteBotKey({ hostLabel: 'server-a', name: 'RemoteAlpha' })).toBe(
+      'remote:server-a:RemoteAlpha'
+    )
+    expect(makeRemoteBotKey({ name: 'Remote Alpha!' })).toBe('remote:Remote_Alpha')
+    expect(makeRemoteBotKey({ itemId: 'remote:bot:x' })).toBe('remote:remote:bot:x')
+    const long = makeRemoteBotKey({ name: 'A'.repeat(400) })
+    expect(long.length).toBeLessThanOrEqual(256)
+    expect(isValidRemoteBotAvatarKey(long)).toBe(true)
+    expect(isValidRemoteBotAvatarKey('bad key')).toBe(false)
+    expect(isValidRemoteBotAvatarKey('../x')).toBe(false)
+    expect(isValidRemoteBotAvatarKey('x'.repeat(257))).toBe(false)
+    expect(isValidRemoteBotAvatarKey('__proto__')).toBe(false)
+
+    const base: IslandItemView = {
+      id: 'bot:item:server-a:RemoteAlpha:1',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Task',
+      botName: 'RemoteAlpha',
+      botId: 'bot-remote-alpha',
+      hostLabel: 'server-a',
+      startedAt: 1,
+      updatedAt: 2,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: 'RemoteAlpha', chatId: 'chat-1', environment: 'server-a' }
+    }
+    expect(isRemoteBotItem(base)).toBe(true)
+    expect(
+      isRemoteBotItem({ ...base, id: 'bot:item:LocalBot:1', botId: undefined, hostLabel: undefined, target: undefined })
+    ).toBe(false)
+    // A local Bot name containing ':' is not treated as remote without
+    // explicit remote evidence (hostLabel, target.environment or remote: id).
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'bot:item:Ops:Prod:12',
+        botId: undefined,
+        hostLabel: undefined,
+        target: undefined
+      })
+    ).toBe(false)
+    expect(isRemoteBotItem({ ...base, hostLabel: undefined, target: undefined })).toBe(false)
+    expect(
+      isRemoteBotItem({ ...base, id: 'remote:bot:server-a:RemoteAlpha', hostLabel: undefined, target: undefined })
+    ).toBe(true)
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'bot:home:server-a:RemoteAlpha',
+        hostLabel: undefined,
+        target: undefined
+      })
+    ).toBe(false)
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'remote:bot:server-a:RemoteAlpha',
+        hostLabel: 'server-a',
+        target: undefined
+      })
+    ).toBe(true)
+    expect(
+      isRemoteBotItem({
+        ...base,
+        id: 'local-style-id',
+        hostLabel: undefined,
+        target: { type: 'bot_chat', bot: 'RemoteAlpha', chatId: 'chat-1', environment: 'server-a' }
+      })
+    ).toBe(true)
+    const described = describeRemoteBotItem(base)
+    expect(described).toMatchObject({
+      key: REMOTE_KEY,
+      botId: 'bot-remote-alpha',
+      name: 'RemoteAlpha',
+      serverName: 'server-a',
+      selector: 'server-a'
+    })
+    expect(describeRemoteBotItem({ ...base, botId: undefined }).key).toBe(
+      'remote:server-a:RemoteAlpha'
+    )
+    expect(
+      describeRemoteBotItem({
+        ...base,
+        botId: undefined,
+        target: undefined
+      }).key
+    ).toBe('remote:server-a:RemoteAlpha')
+    expect(
+      describeRemoteBotItem({
+        ...base,
+        id: 'remote:bot:server-a:RemoteHome',
+        botId: undefined,
+        hostLabel: undefined,
+        target: undefined,
+        botName: 'RemoteHome'
+      }).key
+    ).toBe('remote:server-a:RemoteHome')
+    expect(
+      describeRemoteBotItem({
+        ...base,
+        id: 'bot:home:server-a:RemoteHome',
+        botId: undefined,
+        hostLabel: undefined,
+        target: undefined,
+        botName: 'RemoteHome'
+      }).key
+    ).toBe('remote:server-a:RemoteHome')
+    expect(
+      describeRemoteBotItem({
+        ...base,
+        id: 'remote:home-x',
+        botId: undefined,
+        hostLabel: '远程 server-a',
+        target: undefined,
+        botName: 'RemoteHome'
+      }).key
+    ).toBe('remote:server-a:RemoteHome')
+    // PR #23 botHome rows may carry botId on the bot_chat target instead of
+    // on the item itself.
+    const targetBotRow = (botId: unknown) =>
+      ({
+        ...base,
+        botId: undefined,
+        target: {
+          type: 'bot_chat',
+          bot: 'RemoteAlpha',
+          chatId: 'chat-1',
+          environment: 'server-a',
+          botId
+        } as unknown as IslandItemView['target']
+      })
+    expect(describeRemoteBotItem(targetBotRow('  bot-remote-alpha  '))).toMatchObject({
+      key: REMOTE_KEY,
+      botId: 'bot-remote-alpha'
+    })
+    for (const bad of ['', '   ', 'bot-remote-alpha\u0000', 'bot\nid', 42, null, {}]) {
+      const describedBad = describeRemoteBotItem(targetBotRow(bad))
+      expect(describedBad.key, JSON.stringify(bad)).toBe('remote:server-a:RemoteAlpha')
+      expect(describedBad.botId, JSON.stringify(bad)).toBeUndefined()
+    }
+    // An explicit item.botId still takes precedence over target.botId.
+    expect(
+      describeRemoteBotItem({
+        ...targetBotRow('bot-from-target'),
+        botId: 'bot-from-item'
+      })
+    ).toMatchObject({ key: 'bot:bot-from-item', botId: 'bot-from-item' })
+    const longTarget = describeRemoteBotItem(targetBotRow('b'.repeat(300)))
+    expect(longTarget.botId?.length).toBe(256)
+    expect(longTarget.key.length).toBeLessThanOrEqual(256)
+    expect(longTarget.key.startsWith('bot:')).toBe(true)
+  })
+
+  it('never assigns Coding Agent brand marks to Bot rows through withBrandAvatarFallback', () => {
+    const bot = {
+      id: 'bot:item:server-a:RemoteAlpha:1',
+      kind: 'bot' as const,
+      source: 'bot_item' as const,
+      state: 'working' as const,
+      unread: false,
+      title: 'Task',
+      agent: 'antigravity',
+      botName: 'RemoteAlpha',
+      startedAt: 1,
+      updatedAt: 2,
+      elapsedMs: 0
+    }
+    expect(withBrandAvatarFallback(bot)).toBe(bot)
+    expect(withBrandAvatarFallback(bot).avatarKey).toBeUndefined()
+    const localBot = { ...bot, id: 'bot:item:LocalBot:1', hostLabel: undefined }
+    expect(withBrandAvatarFallback(localBot).avatarKey).toBeUndefined()
+    const agent = { ...bot, id: 'agent:w:t', kind: 'agent' as const, source: 'terminal' as const }
+    expect(withBrandAvatarFallback(agent)).toMatchObject({ avatarKey: 'brand:antigravity' })
+  })
+
+  it('resolves auto avatars, manual overrides and fallback for botItems and remoteItems', async () => {
+    const assetsDir = await writeMascotAssets()
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [
+        remoteBot(),
+        remoteBot({
+          id: 'bot-remote-beta',
+          name: 'RemoteBeta',
+          server: { name: 'server-a', on: 'server-a' },
+          avatar: '🦄'
+        }),
+        remoteBot({
+          id: 'bot-remote-gamma',
+          name: 'RemoteGamma',
+          server: { name: 'server-a', on: 'server-a' },
+          agent: 'antigravity'
+        }),
+        remoteBot({
+          id: 'bot-remote-delta',
+          name: 'RemoteDelta',
+          server: { name: 'server-a', on: 'server-a' },
+          avatar: 'https://example.invalid/a.webp'
+        })
+      ],
+      items: (botName) => [remoteItem(botName, 1)],
+      chats: () => []
+    })
+    cli.state.bots[0] = { ...cli.state.bots[0], avatar: 'mascot:A1', avatarColor: '#aabbcc' }
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir
+    })
+    await waitFor(() => runtime.getState().items.filter((item) => item.kind === 'bot').length === 4)
+    const state = runtime.getState()
+    const byId = new Map(state.items.map((item) => [item.id, item]))
+
+    // Auto mascot spec resolves to a local WebP + background.
+    const alpha = byId.get('bot:item:server-a:RemoteAlpha:1')!
+    expect(alpha).toMatchObject({
+      kind: 'bot',
+      botId: 'bot-remote-alpha',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#aabbcc'
+    })
+    // Auto emoji spec becomes avatarEmoji with no raster key.
+    const beta = byId.get('bot:item:server-a:RemoteBeta:1')!
+    expect(beta).toMatchObject({ kind: 'bot', avatarEmoji: '🦄' })
+    expect(beta.avatarKey).toBeUndefined()
+    // Missing/invalid auto specs and known agents never receive brand marks.
+    for (const name of ['RemoteGamma', 'RemoteDelta']) {
+      const row = byId.get(`bot:item:server-a:${name}:1`)!
+      expect(row.kind).toBe('bot')
+      expect(row.avatarKey, name).toBeUndefined()
+      expect(row.avatarEmoji, name).toBeUndefined()
+    }
+    expect(state.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
+    expect(state.availableMascots?.map((mascot) => mascot.key)).toEqual(['mascot:A1', 'mascot:B2'])
+    const summaries = new Map((state.remoteBots ?? []).map((bot) => [bot.key, bot]))
+    expect(summaries.get(REMOTE_KEY)).toMatchObject({
+      key: REMOTE_KEY,
+      botId: 'bot-remote-alpha',
+      name: 'RemoteAlpha',
+      serverName: 'server-a',
+      selector: 'server-a',
+      autoAvatar: 'mascot:A1',
+      autoAvatarColor: '#aabbcc',
+      effectiveAvatarKey: 'mascot:A1',
+      effectiveAvatarBg: '#aabbcc',
+      hasOverride: false
+    })
+    expect(summaries.get(REMOTE_BETA_KEY)).toMatchObject({
+      autoAvatar: '🦄',
+      effectiveAvatarEmoji: '🦄',
+      hasOverride: false
+    })
+    expect(summaries.get(REMOTE_BETA_KEY)?.effectiveAvatarKey).toBeUndefined()
+    expect(summaries.get('bot:bot-remote-gamma')).toMatchObject({ hasOverride: false })
+    expect(summaries.get('bot:bot-remote-gamma')?.effectiveAvatarKey).toBeUndefined()
+
+    // Manual override beats auto resolution and only referenced mascots are sent.
+    const overridden = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: 'mascot:B2',
+      avatarColor: '#112233'
+    })) as IslandActionResult
+    expect(overridden.ok).toBe(true)
+    expect(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY]).toEqual({
+      [REMOTE_KEY]: { avatar: 'mascot:B2', avatarColor: '#112233' }
+    })
+    const afterOverride = runtime.getState()
+    expect(afterOverride.items.find((item) => item.id === 'bot:item:server-a:RemoteAlpha:1')).toMatchObject({
+      avatarKey: 'mascot:B2',
+      avatarBg: '#112233'
+    })
+    expect(afterOverride.avatars).toEqual({ 'mascot:B2': WEBP_URI_B })
+    expect(afterOverride.remoteBots?.find((bot) => bot.key === REMOTE_KEY)).toMatchObject({
+      autoAvatar: 'mascot:A1',
+      autoAvatarColor: '#aabbcc',
+      effectiveAvatarKey: 'mascot:B2',
+      effectiveAvatarBg: '#112233',
+      hasOverride: true
+    })
+    expect(overridden.state.remoteBots?.find((bot) => bot.key === REMOTE_KEY)?.hasOverride).toBe(true)
+    expect(panelPosts(mock).at(-1)?.remoteBots?.find((bot) => bot.key === REMOTE_KEY)?.hasOverride).toBe(true)
+    // Helper-facing avatars only ever include referenced keys.
+    expect(Object.keys(overridden.state.avatars ?? {})).toEqual(['mascot:B2'])
+
+    // An override whose local mascot is missing still wins over auto and falls
+    // back cleanly to the dedicated Bot glyph.
+    const missing = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: 'mascot:Z9'
+    })) as IslandActionResult
+    expect(missing.ok).toBe(true)
+    const afterMissing = missing.state
+    expect(afterMissing.items.find((item) => item.id === 'bot:item:server-a:RemoteAlpha:1')?.avatarKey).toBeUndefined()
+    expect(afterMissing.items.find((item) => item.id === 'bot:item:server-a:RemoteAlpha:1')?.avatarEmoji).toBeUndefined()
+    expect(afterMissing.avatars).toEqual({})
+    expect(afterMissing.remoteBots?.find((bot) => bot.key === REMOTE_KEY)).toMatchObject({
+      hasOverride: true,
+      autoAvatar: 'mascot:A1'
+    })
+    expect(afterMissing.remoteBots?.find((bot) => bot.key === REMOTE_KEY)?.effectiveAvatarKey).toBeUndefined()
+
+    // reset removes the override and restores the auto avatar.
+    const reset = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: null
+    })) as IslandActionResult
+    expect(reset.ok).toBe(true)
+    expect(reset.state.items.find((item) => item.id === 'bot:item:server-a:RemoteAlpha:1')).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: '#aabbcc'
+    })
+    expect(reset.state.remoteBots?.find((bot) => bot.key === REMOTE_KEY)).toMatchObject({
+      hasOverride: false,
+      effectiveAvatarKey: 'mascot:A1'
+    })
+    expect(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY]).toEqual({})
+    expect(reset.state.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
+  })
+
+  it('applies the same priority to remoteTracker bot rows (botHome) including meta matching', async () => {
+    const assetsDir = await writeMascotAssets()
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [
+        remoteBot({
+          id: 'bot-remote-home',
+          name: 'RemoteHome',
+          avatar: 'mascot:A1',
+          avatarColor: '#112233'
+        }),
+        remoteBot({
+          id: 'bot-remote-noid',
+          name: 'RemoteNoId',
+          avatar: 'mascot:B2'
+        })
+      ],
+      items: () => [],
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir
+    })
+    await waitFor(() => runtime.getState().remoteBots?.length === 2)
+    const homeRow: IslandItemView = {
+      id: 'remote:bot:server-a:RemoteHome',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Home 任务',
+      subtitle: '远程 server-a · Bot',
+      hostLabel: 'server-a',
+      botName: 'RemoteHome',
+      botId: 'bot-remote-home',
+      startedAt: clock.t,
+      updatedAt: clock.t,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: 'RemoteHome', chatId: 'home', environment: 'server-a' }
+    }
+    const noIdRow: IslandItemView = {
+      ...homeRow,
+      id: 'remote:bot:server-a:RemoteNoId',
+      botName: 'RemoteNoId',
+      botId: undefined,
+      title: 'NoId 任务'
+    }
+    const unknownRow: IslandItemView = {
+      ...homeRow,
+      id: 'remote:bot:server-a:RemoteUnknown',
+      botName: 'RemoteUnknown',
+      botId: undefined,
+      title: 'Unknown 任务'
+    }
+    const tracker = (runtime as unknown as {
+      remoteTracker: { getEntries: () => IslandItemView[] }
+    }).remoteTracker
+    tracker.getEntries = () => [homeRow, noIdRow, unknownRow]
+    const state = runtime.getState()
+    const byId = new Map(state.items.map((item) => [item.id, item]))
+    expect(byId.get(homeRow.id)).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: '#112233'
+    })
+    expect(byId.get(noIdRow.id)).toMatchObject({ avatarKey: 'mascot:B2' })
+    expect(byId.get(unknownRow.id)?.avatarKey).toBeUndefined()
+    expect(byId.get(unknownRow.id)?.avatarEmoji).toBeUndefined()
+    const summaries = new Map((state.remoteBots ?? []).map((bot) => [bot.key, bot]))
+    expect(summaries.get('bot:bot-remote-home')).toMatchObject({
+      effectiveAvatarKey: 'mascot:A1',
+      hasOverride: false
+    })
+    // A botHome row without botId matches its discovered meta by server/name.
+    expect(summaries.get('bot:bot-remote-noid')).toMatchObject({
+      name: 'RemoteNoId',
+      effectiveAvatarKey: 'mascot:B2',
+      hasOverride: false
+    })
+    // Unknown remote rows still get a deterministic selector/name key.
+    expect(summaries.get('remote:server-a:RemoteUnknown')).toMatchObject({
+      name: 'RemoteUnknown',
+      serverName: 'server-a',
+      selector: 'server-a',
+      hasOverride: false
+    })
+
+    const overrideKey = 'remote:server-a:RemoteUnknown'
+    const result = (await mock.request('island.remoteBotAvatar.set', {
+      key: overrideKey,
+      avatar: 'mascot:B2',
+      avatarColor: '#f4c4cf'
+    })) as IslandActionResult
+    expect(result.ok).toBe(true)
+    const updated = runtime.getState()
+    expect(updated.items.find((item) => item.id === unknownRow.id)).toMatchObject({
+      avatarKey: 'mascot:B2',
+      avatarBg: '#f4c4cf'
+    })
+    expect(updated.avatars).toEqual({
+      'mascot:A1': WEBP_URI_A,
+      'mascot:B2': WEBP_URI_B
+    })
+    expect(updated.remoteBots?.find((bot) => bot.key === overrideKey)).toMatchObject({
+      hasOverride: true,
+      effectiveAvatarBg: '#f4c4cf'
+    })
+  })
+
+  it('reads optional target.botId for override lookup and meta matching before discovery', async () => {
+    const assetsDir = await writeMascotAssets()
+    const mock = createMockOrca({
+      storage: {
+        [REMOTE_BOT_AVATARS_STORAGE_KEY]: {
+          'bot:bot-remote-alpha': { avatar: 'mascot:B2', avatarColor: '#112233' }
+        }
+      }
+    })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({ bots: [], items: () => [], chats: () => [] })
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir
+    })
+    const botTracker = (runtime as unknown as {
+      botTracker: { pollNow: () => Promise<void>; getRemoteBots: () => unknown[] }
+    }).botTracker
+    await botTracker.pollNow()
+    expect(botTracker.getRemoteBots()).toEqual([])
+    expect(runtime.getState().remoteBots).toEqual([])
+
+    const remoteTracker = (runtime as unknown as {
+      remoteTracker: { getEntries: () => IslandItemView[] }
+    }).remoteTracker
+    const baseRow: IslandItemView = {
+      id: 'remote:bot:server-a:RemoteAlpha',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Home 任务',
+      subtitle: '远程 server-a · Bot',
+      hostLabel: 'server-a',
+      botName: 'RemoteAlpha',
+      startedAt: clock.t,
+      updatedAt: clock.t,
+      elapsedMs: 0
+    }
+    const targetRow: IslandItemView = {
+      ...baseRow,
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-home-1',
+        environment: 'server-a',
+        botId: 'bot-remote-alpha'
+      } as unknown as IslandItemView['target']
+    }
+    remoteTracker.getEntries = () => [targetRow]
+    const beforeDiscovery = runtime.getState()
+    expect(botTracker.getRemoteBots()).toEqual([])
+    expect(beforeDiscovery.items.find((item) => item.id === targetRow.id)).toMatchObject({
+      kind: 'bot',
+      avatarKey: 'mascot:B2',
+      avatarBg: '#112233'
+    })
+    expect(beforeDiscovery.remoteBots).toEqual([
+      expect.objectContaining({
+        key: 'bot:bot-remote-alpha',
+        botId: 'bot-remote-alpha',
+        name: 'RemoteAlpha',
+        serverName: 'server-a',
+        selector: 'server-a',
+        effectiveAvatarKey: 'mascot:B2',
+        effectiveAvatarBg: '#112233',
+        hasOverride: true
+      })
+    ])
+    expect(beforeDiscovery.avatars).toEqual({ 'mascot:B2': WEBP_URI_B })
+
+    // Once BotTracker discovers matching metadata, target.botId (with no
+    // item.botId) selects the meta's auto avatar fields by id.
+    cli.state.bots = [
+      remoteBot({
+        id: 'bot-remote-meta',
+        name: 'RemoteMeta',
+        avatar: 'mascot:A1',
+        avatarColor: '#aabbcc'
+      })
+    ]
+    await botTracker.pollNow()
+    expect(botTracker.getRemoteBots()).toHaveLength(1)
+    const metaRow: IslandItemView = {
+      ...baseRow,
+      id: 'remote:bot:server-a:RemoteMeta',
+      title: 'Meta Home',
+      botName: 'RemoteMeta',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteMeta',
+        chatId: 'chat-home-2',
+        environment: 'server-a',
+        botId: 'bot-remote-meta'
+      } as unknown as IslandItemView['target']
+    }
+    remoteTracker.getEntries = () => [metaRow]
+    const withMeta = runtime.getState()
+    expect(withMeta.items.find((item) => item.id === metaRow.id)).toMatchObject({
+      kind: 'bot',
+      avatarKey: 'mascot:A1',
+      avatarBg: '#aabbcc'
+    })
+    expect(withMeta.remoteBots?.find((bot) => bot.key === 'bot:bot-remote-meta')).toMatchObject({
+      key: 'bot:bot-remote-meta',
+      botId: 'bot-remote-meta',
+      name: 'RemoteMeta',
+      autoAvatar: 'mascot:A1',
+      autoAvatarColor: '#aabbcc',
+      effectiveAvatarKey: 'mascot:A1',
+      effectiveAvatarBg: '#aabbcc',
+      hasOverride: false
+    })
+    expect(withMeta.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
+  })
+
+  it('validates island.remoteBotAvatar.set strictly without writing storage on error', async () => {
+    const assetsDir = await writeMascotAssets()
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [remoteBot({ avatar: 'mascot:A1' })],
+      items: (botName) => [remoteItem(botName, 1)],
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli, { skipSnapshot: true, avatarAssetsDir: assetsDir })
+    await waitFor(() => runtime.getState().items.some((item) => item.kind === 'bot'))
+    const postsBefore = panelPosts(mock).length
+
+    const invalidInputs: unknown[] = [
+      null,
+      'text',
+      [],
+      {},
+      { key: 'bad key', avatar: 'mascot:A1' },
+      { key: '../escape', avatar: 'mascot:A1' },
+      { key: 'x'.repeat(257), avatar: 'mascot:A1' },
+      { key: '__proto__', avatar: 'mascot:A1' },
+      { key: REMOTE_KEY },
+      { key: REMOTE_KEY, avatar: undefined },
+      { key: REMOTE_KEY, avatar: '🦄' },
+      { key: REMOTE_KEY, avatar: 'https://example.invalid/a.webp' },
+      { key: REMOTE_KEY, avatar: 'mascot:bad id' },
+      { key: REMOTE_KEY, avatar: 'mascot:A1', avatarColor: 'red' },
+      { key: REMOTE_KEY, avatar: 'mascot:A1', avatarColor: '#12345' },
+      { key: REMOTE_KEY, avatar: 'mascot:A1', avatarColor: 42 },
+      { key: REMOTE_KEY, avatar: null, avatarColor: 'red' }
+    ]
+    for (const input of invalidInputs) {
+      const result = (await mock.request('island.remoteBotAvatar.set', input)) as IslandActionResult
+      expect(result.ok, JSON.stringify(input)).toBe(false)
+      expect(typeof result.error, JSON.stringify(input)).toBe('string')
+      expect((result.error ?? '').length).toBeGreaterThan(0)
+      expect(result.state).toBeDefined()
+    }
+    expect(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY]).toBeUndefined()
+    expect(panelPosts(mock).length).toBe(postsBefore)
+
+    // Valid override without a colour stores only the avatar (default bg applies).
+    const stored = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: 'mascot:B2'
+    })) as IslandActionResult
+    expect(stored.ok).toBe(true)
+    expect(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY]).toEqual({
+      [REMOTE_KEY]: { avatar: 'mascot:B2' }
+    })
+    expect(stored.state.items.find((item) => item.id === 'bot:item:server-a:RemoteAlpha:1')).toMatchObject({
+      avatarKey: 'mascot:B2',
+      avatarBg: DEFAULT_MASCOT_BG
+    })
+    expect(panelPosts(mock).length).toBeGreaterThan(postsBefore)
+
+    // Updating the existing key and removing it are both allowed.
+    const updated = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: 'mascot:A1',
+      avatarColor: '#aabbcc'
+    })) as IslandActionResult
+    expect(updated.ok).toBe(true)
+    expect(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY]).toEqual({
+      [REMOTE_KEY]: { avatar: 'mascot:A1', avatarColor: '#aabbcc' }
+    })
+    const reset = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: null
+    })) as IslandActionResult
+    expect(reset.ok).toBe(true)
+    expect(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY]).toEqual({})
+    const resetAgain = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: null
+    })) as IslandActionResult
+    expect(resetAgain.ok).toBe(true)
+  })
+
+  it('loads sanitized overrides from storage, enforces the 64 cap on new keys, and keeps the panel signature stable', async () => {
+    const assetsDir = await writeMascotAssets()
+    const seeded: Record<string, { avatar: string; avatarColor?: string }> = {}
+    for (let i = 0; i < MAX_REMOTE_BOT_AVATAR_OVERRIDES; i += 1) {
+      seeded[`bot:seed-${String(i).padStart(2, '0')}`] = { avatar: 'mascot:A1' }
+    }
+    seeded['bad key'] = { avatar: 'mascot:A1' }
+    seeded[REMOTE_KEY] = { avatar: 'mascot:B2', avatarColor: '#112233' }
+    const mock = createMockOrca({ storage: { [REMOTE_BOT_AVATARS_STORAGE_KEY]: seeded } })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [remoteBot({ avatar: 'mascot:A1' })],
+      items: (botName) => [remoteItem(botName, 1)],
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli, { skipSnapshot: true, avatarAssetsDir: assetsDir })
+    await waitFor(() => runtime.getState().items.some((item) => item.kind === 'bot'))
+    const state = runtime.getState()
+    expect(state.items.find((item) => item.id === 'bot:item:server-a:RemoteAlpha:1')).toMatchObject({
+      avatarKey: 'mascot:B2',
+      avatarBg: '#112233'
+    })
+
+    // Cap applies to new keys; updating an existing override still succeeds.
+    const seededSnapshot = JSON.stringify(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY])
+    const rejected = (await mock.request('island.remoteBotAvatar.set', {
+      key: 'bot:new-overflow',
+      avatar: 'mascot:A1'
+    })) as IslandActionResult
+    expect(rejected.ok).toBe(false)
+    expect(rejected.error).toContain('64')
+    expect(JSON.stringify(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY])).toBe(seededSnapshot)
+    const updated = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: 'mascot:A1'
+    })) as IslandActionResult
+    expect(updated.ok).toBe(true)
+    expect(Object.keys(mock.storageStore[REMOTE_BOT_AVATARS_STORAGE_KEY] as object)).toHaveLength(64)
+
+    // panelStateSignature is sensitive to remote bot avatar changes but not clocks.
+    const base = panelStateSignature(state)
+    expect(panelStateSignature({ ...state, generatedAt: state.generatedAt + 5000 })).toBe(base)
+    expect(
+      panelStateSignature({
+        ...state,
+        remoteBots: (state.remoteBots ?? []).map((bot) =>
+          bot.key === REMOTE_KEY ? { ...bot, effectiveAvatarKey: 'mascot:A1' } : bot
+        )
+      })
+    ).not.toBe(base)
+    expect(
+      panelStateSignature({
+        ...state,
+        remoteBots: (state.remoteBots ?? []).map((bot) =>
+          bot.key === REMOTE_KEY ? { ...bot, hasOverride: !bot.hasOverride } : bot
+        )
+      })
+    ).not.toBe(base)
+    expect(
+      panelStateSignature({
+        ...state,
+        availableMascots: [
+          ...(state.availableMascots ?? []),
+          { id: 'C3', key: 'mascot:C3', dataUri: WEBP_URI_A }
+        ]
+      })
+    ).not.toBe(base)
+  })
+
+  it('pushes updated avatars to the helper and keeps panel-only metadata out of helper snapshots', async () => {
+    const assetsDir = await writeMascotAssets()
+    const helperFile = path.join(tempRoot, 'remote-helper.exe')
+    await writeFile(helperFile, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(helperFile, 0o755)
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: helperFile },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    installSettingsHost(mock)
+    const cli = createFakeCli({
+      bots: [remoteBot({ avatar: 'mascot:A1', avatarColor: '#aabbcc' })],
+      items: (botName) => [remoteItem(botName, 1)],
+      chats: () => []
+    })
+    const spawn = readySpawn()
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir,
+      spawn: spawn.spawn
+    })
+    await waitFor(() => runtime.getState().items.some((item) => item.kind === 'bot'))
+    await waitFor(() => runtime.getState().helper.running)
+    const child = spawn.records[0].child
+    await waitFor(() =>
+      allLines(child)
+        .filter((msg) => msg.type === 'snapshot')
+        .some((msg) => {
+          const items = msg.items as IslandItemView[] | undefined
+          return Array.isArray(items) && items.some((item) => item.avatarKey === 'mascot:A1')
+        })
+    )
+    const initialLines = allLines(child)
+    for (const line of initialLines) {
+      const text = JSON.stringify(line)
+      expect(text).not.toContain('remoteBots')
+      expect(text).not.toContain('availableMascots')
+      expect(text).not.toContain('autoAvatar')
+    }
+    const initialSnapshot = initialLines
+      .filter((msg) => msg.type === 'snapshot')
+      .at(-1) as { items?: IslandItemView[] }
+    expect(initialSnapshot.items?.find((item) => item.kind === 'bot')).toMatchObject({
+      avatarKey: 'mascot:A1',
+      avatarBg: '#aabbcc'
+    })
+    expect(initialSnapshot.items?.find((item) => item.kind === 'bot')?.botId).toBeUndefined()
+    const initialAvatars = initialLines.filter((msg) => msg.type === 'avatar')
+    expect(initialAvatars).toContainEqual({ type: 'avatar', key: 'mascot:A1', dataUri: WEBP_URI_A })
+
+    const result = (await mock.request('island.remoteBotAvatar.set', {
+      key: REMOTE_KEY,
+      avatar: 'mascot:B2',
+      avatarColor: '#112233'
+    })) as IslandActionResult
+    expect(result.ok).toBe(true)
+    await waitFor(() =>
+      allLines(child).some(
+        (msg) => msg.type === 'avatar' && msg.key === 'mascot:B2' && msg.dataUri === WEBP_URI_B
+      )
+    )
+    await waitFor(() =>
+      allLines(child)
+        .filter((msg) => msg.type === 'snapshot')
+        .some((msg) => {
+          const items = msg.items as IslandItemView[] | undefined
+          return Array.isArray(items) && items.some((item) => item.avatarKey === 'mascot:B2')
+        })
+    )
+    for (const line of allLines(child)) {
+      const text = JSON.stringify(line)
+      expect(text).not.toContain('remoteBots')
+      expect(text).not.toContain('availableMascots')
+    }
+    const latestAvatarKeys = allLines(child)
+      .filter((msg) => msg.type === 'avatar')
+      .map((msg) => msg.key)
+    expect(latestAvatarKeys).toEqual(['mascot:A1', 'mascot:B2'])
+  })
+
+  it('posts a budget-trimmed panel payload while helper and getState keep full avatars', async () => {
+    const assetsDir = await writeMascotAssets()
+    const helperFile = path.join(tempRoot, 'trim-helper.exe')
+    await writeFile(helperFile, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(helperFile, 0o755)
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: helperFile },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    installSettingsHost(mock)
+    const cli = createFakeCli({
+      bots: [remoteBot({ avatar: 'mascot:A1', avatarColor: '#aabbcc' })],
+      items: (botName) => [remoteItem(botName, 1)],
+      chats: () => []
+    })
+    const spawn = readySpawn()
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir,
+      spawn: spawn.spawn
+    })
+    await waitFor(() => runtime.getState().items.some((item) => item.kind === 'bot'))
+    await waitFor(() => runtime.getState().helper.running)
+    await waitFor(() => mock.posts.some((post) => post.event === PANEL_STATE_EVENT))
+
+    const full = runtime.getState()
+    expect(full.availableMascots?.map((mascot) => mascot.key)).toEqual(['mascot:A1', 'mascot:B2'])
+    expect(full.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
+
+    const posts = panelPosts(mock)
+    expect(posts.length).toBeGreaterThan(0)
+    expect(posts.every((post) => post.availableMascots === undefined)).toBe(true)
+    const lastPost = posts.at(-1)!
+    expect(lastPost.availableMascots).toBeUndefined()
+    // Mascot avatar was omitted from the push because the panel resolves it
+    // from the cached mascot catalog.
+    expect(lastPost.avatars).toEqual({})
+    expect(lastPost.items.some((item) => item.avatarKey === 'mascot:A1')).toBe(true)
+
+    // Helper stdio still receives the full avatar map and item avatar key.
+    const child = spawn.records[0].child
+    await waitFor(() =>
+      allLines(child).some(
+        (msg) => msg.type === 'avatar' && msg.key === 'mascot:A1' && msg.dataUri === WEBP_URI_A
+      )
+    )
+    await waitFor(() =>
+      allLines(child)
+        .filter((msg) => msg.type === 'snapshot')
+        .some((msg) => {
+          const items = msg.items as IslandItemView[] | undefined
+          return (
+            Array.isArray(items) &&
+            items.some((item) => item.kind === 'bot' && item.avatarKey === 'mascot:A1')
+          )
+        })
+    )
+
+    // The 1 MiB request channel keeps returning the full state.
+    const requested = (await mock.request('island.getState')) as IslandStateView
+    expect(requested.availableMascots?.map((mascot) => mascot.key)).toEqual([
+      'mascot:A1',
+      'mascot:B2'
+    ])
+    expect(requested.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
   })
 })
 

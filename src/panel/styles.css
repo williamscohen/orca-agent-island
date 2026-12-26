@@ -132,9 +132,26 @@ select {
   display: grid;
   place-items: center;
   flex: none;
-  background: linear-gradient(145deg, var(--orca-primary, var(--ai-primary-f)), color-mix(in srgb, var(--orca-primary, var(--ai-primary-f)) 55%, #7c3aed));
-  color: #fff;
-  box-shadow: var(--ai-shadow);
+  overflow: hidden;
+  background: linear-gradient(150deg, #1b2f6e 0%, #124a7d 50%, #0e7490 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 2px 8px rgba(14, 116, 144, 0.24);
+}
+
+.brand-mark-svg {
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+
+html.light .brand-mark {
+  background: linear-gradient(150deg, #1d3a7a 0%, #14548a 50%, #0f7d9b 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(15, 23, 42, 0.18),
+    0 4px 10px rgba(15, 74, 122, 0.2);
 }
 
 .brand-text {
@@ -166,6 +183,19 @@ select {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.remote-hint {
+  color: var(--ai-muted-fg-f);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 4px 0 10px;
+}
+
+.remote-error {
+  color: var(--ai-danger);
+  margin-top: 4px;
+  word-break: break-word;
 }
 
 /* ---------- pills & badges ---------- */
@@ -584,6 +614,19 @@ select {
   height: 68%;
   border-radius: 0;
   object-fit: contain;
+}
+
+/* Full-bleed brand PNGs (opaque / rounded-square app-icon tiles): fill the
+   whole circle like real Bot avatars, clipping the square corners/frame. */
+.item-avatar-brand-img.item-avatar-brand-fullbleed {
+  box-shadow: none;
+}
+
+.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .item-avatar-svg {
@@ -1254,4 +1297,168 @@ select {
     width: 100%;
     justify-content: space-between;
   }
+}
+
+/* ---------- dedicated Bot fallback + remote Bot avatar picker ---------- */
+
+.item-avatar-bot-fallback,
+.remote-bot-avatar-fallback {
+  color: var(--orca-foreground, var(--ai-fg-f));
+  background: color-mix(in srgb, var(--orca-muted, var(--ai-muted-f)) 82%, var(--ai-accent) 18%);
+  box-shadow: inset 0 0 0 1px var(--orca-border, var(--ai-border-f));
+}
+
+.item-avatar-bot-svg {
+  display: block;
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.remote-bots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--orca-border, var(--ai-border-f));
+}
+
+.remote-bots-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.remote-bots-hint,
+.remote-bot-hint {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  line-height: 1.5;
+}
+
+.remote-bot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: 10px;
+  background: var(--orca-muted, var(--ai-muted-f));
+}
+
+.remote-bot-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remote-bot-avatar-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--orca-muted, var(--ai-muted-f));
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  font-size: 15px;
+  line-height: 1;
+}
+
+.remote-bot-avatar-preview .item-avatar-img {
+  width: 28px;
+  height: 28px;
+}
+
+.remote-bot-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.remote-bot-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.remote-bot-server {
+  font-size: 11px;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  overflow-wrap: anywhere;
+}
+
+.remote-bot-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.remote-bot-error {
+  font-size: 11.5px;
+  color: var(--ai-danger);
+  overflow-wrap: anywhere;
+}
+
+.remote-bot-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--orca-border, var(--ai-border-f));
+}
+
+.mascot-grid,
+.color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mascot-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mascot-option[data-selected='true'] {
+  border-color: var(--orca-primary, var(--ai-primary-f));
+  box-shadow: 0 0 0 1px var(--orca-primary, var(--ai-primary-f));
+}
+
+.mascot-option .item-avatar-img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.color-swatch[data-current='true'] {
+  box-shadow:
+    0 0 0 2px var(--orca-background, var(--ai-bg-f)),
+    0 0 0 3px var(--orca-primary, var(--ai-primary-f));
+}
+
+.color-swatch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

@@ -10,6 +10,12 @@ export type DockEdge = 'left' | 'right' | 'top' | 'bottom'
 /** When the floating island is shown while the helper is running. */
 export type VisibilityMode = 'when-minimized' | 'when-unfocused' | 'always'
 
+/** Ordering rule shared by the panel and the floating-island helper snapshot. */
+export type SortMode = 'status-recent' | 'unread-first' | 'recent'
+
+/** Age window for read finished entries forwarded to the floating capsule. */
+export type CapsuleHistoryWindow = '24h' | '7d' | 'all'
+
 /** Color scheme shared by the Orca panel and the floating-island helper. */
 export type ThemeMode = 'light' | 'dark'
 
@@ -33,9 +39,17 @@ export type ItemSource = 'terminal' | 'bot_item' | 'bot_chat'
 /** A jump target the worker can execute (whether the click came from the
  *  helper, the panel, or a test). */
 export type JumpTarget =
-  | { type: 'terminal'; workspaceId?: string; terminalId: string }
-  | { type: 'workspace'; workspaceId: string }
-  | { type: 'bot_chat'; bot: string; chatId: string }
+  | { type: 'terminal'; workspaceId?: string; terminalId: string; environment?: string }
+  | { type: 'workspace'; workspaceId: string; environment?: string }
+  | {
+      type: 'bot_chat'
+      bot: string
+      chatId?: string
+      environment?: string
+      botId?: string
+      environmentId?: string
+      workspaceId?: string
+    }
 
 /** One tracked agent or bot row shown in the panel and sent to the helper. */
 export interface IslandItemView {
@@ -64,7 +78,11 @@ export interface IslandItemView {
   /** Bot `Needs you` question / item description, when available. */
   question?: string
   botName?: string
+  /** Stable Orca Bot id, when the host exposes one. */
+  botId?: string
   itemNumber?: number
+  /** Remote server display name for paired Remote Orca Server entries. */
+  hostLabel?: string
   /** Stable key for a raster avatar sent separately via the `avatar` message. */
   avatarKey?: string
   /** Background colour for a transparent mascot avatar (`#rrggbb`). */
@@ -96,10 +114,16 @@ export interface IslandSettings {
   visibility: VisibilityMode
   dockEdge: DockEdge
   enableBotMonitor: boolean
+  /** Poll paired Remote Orca Servers (remote bots + remote workspaces/agents). */
+  enableRemoteMonitor: boolean
   enableNotifications: boolean
   helperBinaryPath: string
   /** Floating-island display scale, 0.6..1.3 (default 0.8). */
   islandScale: number
+  /** Ordering rule for merged Agent/Bot items (default `status-recent`). */
+  sortMode: SortMode
+  /** How far back read finished entries stay in the floating capsule (default `24h`). */
+  capsuleHistoryWindow: CapsuleHistoryWindow
   /** Panel, status bar, notification and helper UI language (default zh-CN). */
   language: UiLanguage
 }
@@ -151,12 +175,72 @@ export interface BotMonitorView {
   enabled: boolean
   ok: boolean
   bots: number
+  /** Remote paired bots included in `bots` when remote monitoring is enabled. */
+  remoteBots?: number
   needsYou: number
   items: number
   lastPolledAt: number | null
   lastError: string | null
   pollIntervalMs: number
   throttled: boolean
+}
+
+/** Per-server remote polling health for the console panel. */
+export type RemoteServerState = 'online' | 'backoff' | 'offline'
+
+export interface RemoteServerStatusView {
+  id: string
+  name: string
+  state: RemoteServerState
+  consecutiveFailures: number
+  nextRetryAt: number | null
+  lastOkAt: number | null
+  lastError: string | null
+  agents: number
+}
+
+export interface RemoteMonitorView {
+  enabled: boolean
+  ok: boolean
+  servers: number
+  online: number
+  backoff: number
+  agents: number
+  bots: number
+  items: number
+  lastPolledAt: number | null
+  lastError: string | null
+  pollIntervalMs: number
+  throttled: boolean
+  serverList: RemoteServerStatusView[]
+}
+
+/** Manual mascot override chosen in the console for one remote Bot. */
+export interface RemoteBotAvatarOverride {
+  avatar: string
+  avatarColor?: string
+}
+
+/** Console-only summary of a discovered remote Bot and its effective avatar. */
+export interface RemoteBotSummary {
+  key: string
+  botId?: string
+  name: string
+  serverName: string
+  selector: string
+  autoAvatar?: string | null
+  autoAvatarColor?: string | null
+  effectiveAvatarKey?: string
+  effectiveAvatarBg?: string
+  effectiveAvatarEmoji?: string
+  hasOverride: boolean
+}
+
+/** One locally installed Orca mascot offered in the console picker. */
+export interface AvailableMascot {
+  id: string
+  key: string
+  dataUri: string
 }
 
 export interface IslandStateView {
@@ -167,6 +251,12 @@ export interface IslandStateView {
   items: IslandItemView[]
   helper: HelperStatusView
   botMonitor: BotMonitorView
+  /** Paired Remote Orca Server polling status (panel console). */
+  remoteMonitor?: RemoteMonitorView
+  /** Remote Bot avatar metadata for the console panel only (never sent to the helper). */
+  remoteBots?: RemoteBotSummary[]
+  /** Local Orca mascot thumbnails for the console panel only (never sent to the helper). */
+  availableMascots?: AvailableMascot[]
   /** True when the floating island helper is not running; the plugin still
    *  works through the status bar, panel and notifications. */
   degraded: boolean
@@ -287,6 +377,19 @@ export const VISIBILITY_MODES: readonly VisibilityMode[] = [
 ]
 
 export const DOCK_EDGES: readonly DockEdge[] = ['left', 'right', 'top', 'bottom']
+
+export const SORT_MODES: readonly SortMode[] = ['status-recent', 'unread-first', 'recent']
+export const DEFAULT_SORT_MODE: SortMode = 'status-recent'
+
+export const CAPSULE_HISTORY_WINDOWS: readonly CapsuleHistoryWindow[] = ['24h', '7d', 'all']
+export const DEFAULT_CAPSULE_HISTORY_WINDOW: CapsuleHistoryWindow = '24h'
+
+/** Milliseconds for each capsule history window; `all` never filters. */
+export const CAPSULE_HISTORY_WINDOW_MS: Readonly<Record<CapsuleHistoryWindow, number>> = {
+  '24h': 86_400_000,
+  '7d': 604_800_000,
+  all: Number.POSITIVE_INFINITY
+}
 
 export const HELPER_PLATFORMS: readonly HelperPlatform[] = [
   'win32-x64',

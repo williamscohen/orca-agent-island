@@ -24,9 +24,12 @@ function settings(language: UiLanguage): IslandSettings {
     visibility: 'when-minimized',
     dockEdge: 'right',
     enableBotMonitor: true,
+    enableRemoteMonitor: true,
     enableNotifications: true,
     helperBinaryPath: '',
     islandScale: 0.8,
+    sortMode: 'status-recent',
+    capsuleHistoryWindow: '24h',
     language
   }
 }

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PANEL_FOOTER_HTML,
   PANEL_SLOT_IDS,
+  REMOTE_BOT_AVATAR_COLORS,
   itemRowSignature,
   keyedItemRowSnapshots,
   normalizePanelSectionHtml,
@@ -11,13 +12,18 @@ import {
   planKeyedItemRows,
   planPanelSlotUpdates,
   renderAgentBrandSvg,
+  renderBrandMark,
   renderFatalNoOrca,
   renderFooter,
   renderHelper,
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
+  renderRemoteBotAvatars,
+  renderRemoteServers,
+  renderTopbar,
   renderView,
+  sanitizePanelMascots,
   type PanelNotice
 } from '../src/panel/render'
 import { reconcileChildOrder } from '../src/panel/reconcile'
@@ -26,6 +32,7 @@ import {
   allElements,
   byClass,
   byId,
+  byTag,
   parseHtml,
   textAndAttrs,
   textOf,
@@ -140,9 +147,12 @@ function evilState(): IslandStateView {
       visibility: 'always',
       dockEdge: 'right',
       enableBotMonitor: true,
+      enableRemoteMonitor: true,
       enableNotifications: true,
       helperBinaryPath: xss('helperPath'),
       islandScale: 1.15,
+      sortMode: 'status-recent',
+      capsuleHistoryWindow: '24h',
       language: 'zh-CN'
     },
     customPosition: null,
@@ -156,6 +166,32 @@ function evilState(): IslandStateView {
       lastError: xss('botError'),
       pollIntervalMs: 30_000,
       throttled: true
+    },
+    remoteMonitor: {
+      enabled: true,
+      ok: false,
+      servers: 1,
+      online: 0,
+      backoff: 1,
+      agents: xss('remoteAgents') as unknown as number,
+      bots: xss('remoteBots') as unknown as number,
+      items: xss('remoteItems') as unknown as number,
+      lastPolledAt: xss('remoteLastPolledAt') as unknown as number,
+      lastError: xss('remoteError'),
+      pollIntervalMs: 15_000,
+      throttled: false,
+      serverList: [
+        {
+          id: xss('remoteId'),
+          name: xss('remoteName'),
+          state: 'backoff',
+          consecutiveFailures: xss('remoteFailures') as unknown as number,
+          nextRetryAt: NOW + 30_000,
+          lastOkAt: xss('remoteLastOkAt') as unknown as number,
+          lastError: xss('remoteServerError'),
+          agents: xss('remoteServerAgents') as unknown as number
+        }
+      ]
     }
   }
 }
@@ -221,7 +257,13 @@ describe('panel render XSS regression (production templates)', () => {
       'step',
       'detail',
       'pathDraft',
-      'botError'
+      'botError',
+      'remoteAgents',
+      'remoteBots',
+      'remoteError',
+      'remoteName',
+      'remoteServerError',
+      'remoteLastPolledAt'
     ]
     for (const key of keys) {
       expect(combined, key).toContain(xss(key))
@@ -460,8 +502,9 @@ describe('panel Bot avatars, custom position and island scale', () => {
     expect('loading' in img.attrs).toBe(false)
     expect(byClass(doc, 'item-avatar-emoji')).toHaveLength(1)
     expect(textOf(avatars[1])).toBe('🤖')
-    expect(byClass(doc, 'item-avatar-initial')).toHaveLength(1)
-    expect(textOf(avatars[2])).toBe('I')
+    expect(byClass(doc, 'item-avatar-bot-fallback')).toHaveLength(1)
+    expect(avatars[2].attrs.class).toBe('item-avatar item-avatar-bot-fallback')
+    expect(byClass(doc, 'item-avatar-initial')).toHaveLength(0)
     expect(byClass(doc, 'item-avatar-img')).toHaveLength(1)
 
     // A WebP mapping also renders, and the image takes priority over emoji.
@@ -532,12 +575,13 @@ describe('panel Bot avatars, custom position and island scale', () => {
       expect(el.attrs.style).toBeUndefined()
     }
     // Short markup-like emoji strings stay literal text (escaped in HTML), while
-    // invalid emoji fields fall back to the known Coding Agent brand SVG.
+    // invalid emoji fields fall back to the dedicated Bot glyph, never a brand mark.
     expect(textOf(avatars[0])).toBe(xss('avatarEmoji').slice(0, 16))
     expect(textOf(avatars[1])).toBe('<b>💥</b>')
-    expect(avatars[2].attrs.class).toBe('item-avatar item-avatar-brand')
-    expect(avatars[3].attrs.class).toBe('item-avatar item-avatar-brand')
-    expect(allElements(avatars[2]).some((el) => el.tag === 'svg')).toBe(true)
+    for (const avatar of avatars.slice(2)) {
+      expect(avatar.attrs.class).toBe('item-avatar item-avatar-bot-fallback')
+      expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
+    }
     // Non-object avatar maps degrade instead of throwing.
     for (const avatars of [null, [], 'x', 3] as unknown as IslandStateView['avatars'][]) {
       const fallbackHtml = renderView(stateWithItems(
@@ -632,6 +676,79 @@ describe('panel Bot avatars, custom position and island scale', () => {
       expect(textOf(byId(invalidDoc, 'setting-islandScale-value')!)).toBe('80%')
       expect(allElements(invalidDoc).some((el) => el.attrs['data-action'] === 'reset-scale')).toBe(false)
     }
+  })
+
+  it('renders sortMode and capsuleHistoryWindow controls with Chinese labels and pending states', () => {
+    const optionsOf = (doc: DomNode, id: string) =>
+      byTag(byId(doc, id)!, 'option').map((option) => ({
+        value: option.attrs.value,
+        selected: 'selected' in option.attrs,
+        label: textOf(option)
+      }))
+
+    const defaultHtml = renderView(stateWithItems([botRow({})]), { now: NOW })
+    const defaultDoc = parseHtml(defaultHtml)
+    assertSafeDom(defaultDoc, defaultHtml)
+    const sort = byId(defaultDoc, 'setting-sortMode')!
+    expect(sort.tag).toBe('select')
+    expect(sort.attrs).toMatchObject({
+      class: 'select',
+      'data-setting': 'sortMode',
+      'aria-label': '默认排序规则'
+    })
+    expect(optionsOf(defaultDoc, 'setting-sortMode')).toEqual([
+      { value: 'status-recent', selected: true, label: '按状态与最近活跃' },
+      { value: 'unread-first', selected: false, label: '未读优先' },
+      { value: 'recent', selected: false, label: '仅按最近活跃' }
+    ])
+    const history = byId(defaultDoc, 'setting-capsuleHistoryWindow')!
+    expect(history.tag).toBe('select')
+    expect(history.attrs).toMatchObject({
+      class: 'select',
+      'data-setting': 'capsuleHistoryWindow',
+      'aria-label': '悬浮岛胶囊历史范围'
+    })
+    expect(optionsOf(defaultDoc, 'setting-capsuleHistoryWindow')).toEqual([
+      { value: '24h', selected: true, label: '最近 24 小时' },
+      { value: '7d', selected: false, label: '最近 7 天' },
+      { value: 'all', selected: false, label: '全部历史' }
+    ])
+    expect(byClass(defaultDoc, 'setting-label').map(textOf)).toEqual(
+      expect.arrayContaining(['默认排序规则', '悬浮岛胶囊历史范围'])
+    )
+
+    const customHtml = renderView(
+      stateWithItems([botRow({})], {
+        settings: { ...evilState().settings, sortMode: 'recent', capsuleHistoryWindow: 'all' }
+      }),
+      { now: NOW }
+    )
+    const customDoc = parseHtml(customHtml)
+    assertSafeDom(customDoc, customHtml)
+    expect(optionsOf(customDoc, 'setting-sortMode').find((option) => option.selected)?.value).toBe('recent')
+    expect(
+      optionsOf(customDoc, 'setting-capsuleHistoryWindow').find((option) => option.selected)?.value
+    ).toBe('all')
+    const customHints = byClass(customDoc, 'setting-hint').map(textOf).join('\n')
+    expect(customHints).toContain('需要你优先，其余条目统一按最近活跃倒序')
+    expect(customHints).toContain('显示全部已读历史')
+
+    const pendingHtml = renderView(
+      stateWithItems([botRow({})], {
+        settings: { ...evilState().settings, sortMode: 'unread-first', capsuleHistoryWindow: '7d' }
+      }),
+      { now: NOW, pending: new Set(['sortMode', 'capsuleHistoryWindow']) }
+    )
+    const pendingDoc = parseHtml(pendingHtml)
+    assertSafeDom(pendingDoc, pendingHtml)
+    expect('disabled' in byId(pendingDoc, 'setting-sortMode')!.attrs).toBe(true)
+    expect('disabled' in byId(pendingDoc, 'setting-capsuleHistoryWindow')!.attrs).toBe(true)
+    expect(optionsOf(pendingDoc, 'setting-sortMode').find((option) => option.selected)?.value).toBe(
+      'unread-first'
+    )
+    expect(
+      optionsOf(pendingDoc, 'setting-capsuleHistoryWindow').find((option) => option.selected)?.value
+    ).toBe('7d')
   })
 })
 
@@ -1033,7 +1150,7 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     const html = renderView(
       stateWithItems([
         botRow({ id: 'agent-row', kind: 'agent', source: 'terminal', botName: undefined as unknown as string, agent: 'claude' }),
-        // A Bot without raster/emoji avatar falls back to its agent brand.
+        // A Bot without raster/emoji avatar gets the dedicated Bot glyph, not an agent brand.
         botRow({ id: 'bot-brand-row', kind: 'bot', source: 'bot_item', agent: 'codex', botName: 'Codex Bot' })
       ]),
       { now: NOW }
@@ -1041,12 +1158,17 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     const doc = parseHtml(html)
     assertSafeDom(doc, html)
     const avatars = byClass(doc, 'item-avatar-brand')
-    expect(avatars).toHaveLength(2)
+    expect(avatars).toHaveLength(1)
     for (const avatar of avatars) {
       expect(allElements(avatar).some((el) => el.tag === 'svg')).toBe(true)
       expect(allElements(avatar).some((el) => el.tag === 'img')).toBe(false)
       expect(avatar.attrs.style).toBeUndefined()
     }
+    const botFallback = byClass(doc, 'item-avatar-bot-fallback')
+    expect(botFallback).toHaveLength(1)
+    expect(textOf(botFallback[0])).toBe('')
+    expect(allElements(botFallback[0]).some((el) => el.tag === 'svg')).toBe(true)
+    expect(botFallback[0].attrs.style).toBeUndefined()
     const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
     expect(panelStyles).toContain('--ai-brand-bg: #222733;')
     expect(panelStyles).toContain('--ai-brand-ink: #f4f4f5;')
@@ -1064,6 +1186,9 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(panelStyles).toContain('object-fit: contain;')
     expect(panelStyles).toContain('width: 68%;')
     expect(panelStyles).toContain('height: 68%;')
+    expect(panelStyles).toContain('.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img')
+    expect(panelStyles).toContain('width: 100%;')
+    expect(panelStyles).toContain('height: 100%;')
     // The full HTML uses no external URLs or lazy-loaded data images.
     expect(html).not.toContain('loading="lazy"')
     const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
@@ -1120,6 +1245,12 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(brandImages).toHaveLength(2)
     expect(brandImages[0].attrs.style).toBeUndefined()
     expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
+    // Opaque/framed square tiles (Hermes) render full-bleed as a circle;
+    // transparent marks (Antigravity) keep the 68% contained treatment.
+    expect(brandImages[0].attrs.class).toBe('item-avatar item-avatar-brand-img')
+    expect(brandImages[1].attrs.class).toBe(
+      'item-avatar item-avatar-brand-img item-avatar-brand-fullbleed'
+    )
     for (const avatar of brandImages) {
       const img = allElements(avatar).find((el) => el.tag === 'img')!
       expect(img.attrs.class).toBe('item-avatar-img')
@@ -1183,18 +1314,24 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     assertSafeAvatarDom(doc, html)
     const brandImages = byClass(doc, 'item-avatar-brand-img')
     expect(brandImages).toHaveLength(2)
+    expect(brandImages[0].attrs.class).toBe('item-avatar item-avatar-brand-img')
+    expect(brandImages[1].attrs.class).toBe(
+      'item-avatar item-avatar-brand-img item-avatar-brand-fullbleed'
+    )
     expect(brandImages[1].attrs.style).toBe('background-color:#f8fafc')
     for (const avatar of brandImages) {
       const img = allElements(avatar).find((el) => el.tag === 'img')!
       expect(img.attrs.class).toBe('item-avatar-img')
       expect(img.attrs.src).toBe(SAFE_PNG_URI)
     }
-    // Missing data URI keeps the neutral pending placeholder (initial, no SVG).
-    const pending = byClass(doc, 'item-avatar-brand-pending')
-    expect(pending).toHaveLength(1)
-    expect(pending[0].attrs.style).toBeUndefined()
-    expect(textOf(pending[0])).toBe('D')
-    expect(allElements(pending[0]).some((el) => el.tag === 'svg')).toBe(false)
+    // Missing data URI on a Bot row never renders a brand pending glyph or brand
+    // SVG: it falls back to the dedicated Bot icon.
+    expect(byClass(doc, 'item-avatar-brand-pending')).toHaveLength(0)
+    const botFallback = byClass(doc, 'item-avatar-bot-fallback')
+    expect(botFallback).toHaveLength(1)
+    expect(botFallback[0].attrs.style).toBeUndefined()
+    expect(allElements(botFallback[0]).some((el) => el.tag === 'svg')).toBe(true)
+    expect(textOf(botFallback[0])).toBe('')
   })
 
   it('shows the exact 114% slider value for islandScale 1.14 with step 1', () => {
@@ -1361,6 +1498,729 @@ describe('panel keyed child-order reconciliation', () => {
     expect(detached.parent.insertCalls).toBe(1)
     expectLinked(detached.parent, ['B', 'A'])
     expectLinked(foreignParent.parent, ['X'])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Control panel brand mark (Issue #15)
+// ---------------------------------------------------------------------------
+
+describe('panel brand mark', () => {
+  const LEGACY_ISLAND_PATHS = [
+    'M12 3l8 4.5-8 4.5-8-4.5L12 3z',
+    'M4 12l8 4.5 8-4.5',
+    'M4 16.5L12 21l8-4.5'
+  ]
+
+  it('renders the Agent Island card-and-capsule inline SVG brand mark with no unsafe SVG features', () => {
+    const html = renderBrandMark()
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(byClass(doc, 'brand-mark')).toHaveLength(1)
+    const svgs = allElements(doc).filter((el) => el.tag === 'svg')
+    expect(svgs).toHaveLength(1)
+    expect(svgs[0].attrs.class).toBe('brand-mark-svg')
+    expect(svgs[0].attrs.viewbox).toBe('0 0 30 30')
+    expect(svgs[0].attrs.width).toBe('30')
+    expect(svgs[0].attrs.height).toBe('30')
+
+    // Pure static vectors only: no namespace, links, scripts, event handlers,
+    // foreignObject, embedded HTML or external paint servers.
+    expect(html).not.toContain('xmlns')
+    expect(html).not.toContain('http://')
+    expect(html).not.toContain('https://')
+    expect(html.toLowerCase()).not.toContain('<script')
+    expect(html.toLowerCase()).not.toContain('<foreignobject')
+    expect(html.toLowerCase()).not.toContain('<image')
+    expect(html.toLowerCase()).not.toContain('<use')
+    expect(html).not.toMatch(/\son[a-z]+\s*=/i)
+    expect(html).not.toContain('javascript:')
+    expect(html).not.toContain('url(')
+    expect(html).not.toContain('style=')
+    expect(allElements(doc).every((el) => el.tag === 'div' || el.tag === 'svg' || el.tag === 'rect' || el.tag === 'circle')).toBe(true)
+
+    // Product icon motifs: left task card, right tall white capsule, status dots
+    // (orange / teal ring / blue) and a green completion dot.
+    const rects = allElements(doc).filter((el) => el.tag === 'rect')
+    expect(rects.some((el) => el.attrs.x === '4.4' && el.attrs.y === '8.2' && el.attrs.fill === '#0b1f3f')).toBe(true)
+    expect(rects.some((el) => el.attrs.x === '18' && el.attrs.y === '5.6' && el.attrs.rx === '3.4' && el.attrs.fill === '#f7fbff')).toBe(true)
+    const circles = allElements(doc).filter((el) => el.tag === 'circle')
+    expect(circles.some((el) => el.attrs.fill === '#ff7a45')).toBe(true)
+    expect(circles.some((el) => el.attrs.fill === '#12b8a6')).toBe(true)
+    expect(circles.some((el) => el.attrs.fill === '#3f8cff')).toBe(true)
+    expect(circles.some((el) => el.attrs.fill === '#2bd17e')).toBe(true)
+    // The capsule status dots share one vertical axis; the completion dot sits
+    // at its top-right shoulder.
+    const capsuleDots = circles.filter((el) => el.attrs.cx === '21.4')
+    expect(capsuleDots).toHaveLength(4)
+    expect(circles.some((el) => el.attrs.cx === '25.2' && el.attrs.cy === '6.7' && el.attrs.fill === '#2bd17e')).toBe(true)
+  })
+
+  it('replaces the legacy island diamond icon in renderTopbar without touching brand text or actions', () => {
+    const state = evilState()
+    const html = renderTopbar(state)
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const marks = byClass(doc, 'brand-mark')
+    expect(marks).toHaveLength(1)
+    const markSvgs = allElements(marks[0]).filter((el) => el.tag === 'svg')
+    expect(markSvgs).toHaveLength(1)
+    expect(markSvgs[0].attrs.class).toBe('brand-mark-svg')
+    expect(markSvgs[0].attrs.viewbox).toBe('0 0 30 30')
+    for (const legacy of LEGACY_ISLAND_PATHS) {
+      expect(html).not.toContain(legacy)
+    }
+    // No generic `.icon` wrapper / three-layer diamond glyph remains in the mark.
+    expect(marks[0].children.map((child) => child.tag)).toEqual(['svg'])
+    expect(allElements(marks[0]).some((el) => el.tag === 'path')).toBe(false)
+
+    expect(textOf(byClass(doc, 'brand-title')[0])).toBe('Agent Island')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.1.1')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
+    expect(allElements(doc).some((el) => el.attrs['data-action'] === 'refresh')).toBe(true)
+
+    const viewHtml = renderView(state, { now: NOW })
+    const viewDoc = parseHtml(viewHtml)
+    assertSafeDom(viewDoc, viewHtml)
+    expect(byClass(viewDoc, 'brand-mark')).toHaveLength(1)
+    for (const legacy of LEGACY_ISLAND_PATHS) {
+      expect(viewHtml).not.toContain(legacy)
+    }
+  })
+
+  it('sizes the 30px brand mark and keeps dark/light theme contrast in panel styles', () => {
+    const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    const darkRule = /(?:^|\n)\.brand-mark\s*\{([^}]*)\}/.exec(panelStyles)
+    expect(darkRule).not.toBeNull()
+    expect(darkRule![1]).toMatch(/(?:^|\n)\s*width:\s*30px;/)
+    expect(darkRule![1]).toMatch(/(?:^|\n)\s*height:\s*30px;/)
+    expect(darkRule![1]).toContain('linear-gradient(')
+    expect(darkRule![1]).not.toContain('--orca-primary')
+    expect(darkRule![1]).not.toContain('#7c3aed')
+    expect(darkRule![1]).toContain('inset 0 0 0 1px rgba(255, 255, 255, 0.16)')
+
+    const svgRule = /(?:^|\n)\.brand-mark-svg\s*\{([^}]*)\}/.exec(panelStyles)
+    expect(svgRule).not.toBeNull()
+    expect(svgRule![1]).toMatch(/(?:^|\n)\s*width:\s*30px;/)
+    expect(svgRule![1]).toMatch(/(?:^|\n)\s*height:\s*30px;/)
+
+    const lightRule = /(?:^|\n)html\.light\s+\.brand-mark\s*\{([^}]*)\}/.exec(panelStyles)
+    expect(lightRule).not.toBeNull()
+    expect(lightRule![1]).toContain('linear-gradient(')
+    expect(lightRule![1]).toContain('inset 0 0 0 1px rgba(255, 255, 255, 0.22)')
+    expect(lightRule![1]).toContain('rgba(15, 23, 42, 0.18)')
+
+    const renderSource = readFileSync(new URL('../src/panel/render.ts', import.meta.url), 'utf8')
+    expect(renderSource).toContain('renderBrandMark()')
+    expect(renderSource).not.toContain("icon('island'")
+    expect(renderSource).not.toContain('M12 3l8 4.5-8 4.5-8-4.5L12 3z')
+  })
+})
+
+describe('remote server console section', () => {
+  function remoteState(
+    remote: Partial<NonNullable<IslandStateView['remoteMonitor']>> = {},
+    items: IslandItemView[] = []
+  ): IslandStateView {
+    const base = stateWithItems(items)
+    return {
+      ...base,
+      remoteMonitor: {
+        enabled: true,
+        ok: false,
+        servers: 2,
+        online: 1,
+        backoff: 1,
+        agents: 3,
+        bots: 4,
+        items: 3,
+        lastPolledAt: NOW,
+        lastError: null,
+        pollIntervalMs: 15_000,
+        throttled: false,
+        serverList: [
+          {
+            id: 'env-a',
+            name: 'remote-a',
+            state: 'online',
+            consecutiveFailures: 0,
+            nextRetryAt: null,
+            lastOkAt: NOW,
+            lastError: null,
+            agents: 2
+          },
+          {
+            id: 'env-b',
+            name: 'remote-b',
+            state: 'backoff',
+            consecutiveFailures: 2,
+            nextRetryAt: NOW + 60_000,
+            lastOkAt: NOW - 120_000,
+            lastError: 'timeout\u001b[31m',
+            agents: 1
+          }
+        ],
+        ...remote
+      }
+    }
+  }
+
+  it('renders online/backoff servers, remote counts, last poll and sanitized errors', () => {
+    const state = remoteState({ lastError: 'remote-b: timeout' })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const card = byId(doc, 'remote-card')
+    expect(card).not.toBeNull()
+    const text = textOf(card!)
+    expect(text).toContain('远程服务器')
+    expect(text).toContain('在线 1/2')
+    expect(text).toContain('在线 1/2 台服务器')
+    expect(text).toContain('远程 Agent 3')
+    expect(text).toContain('远程 Bot 4')
+    expect(text).toContain('remote-a')
+    expect(text).toContain('remote-b')
+    expect(text).toContain('在线')
+    expect(text).toContain('退避中')
+    expect(text).toContain('连续失败 2 次')
+    expect(text).toContain('2 个 Agent')
+    expect(text).toContain('timeout')
+    expect(text).toContain('remote-b: timeout')
+    const relative = allElements(card!).find((el) => 'data-remote-relative-ts' in el.attrs)
+    expect(relative?.attrs['data-remote-relative-ts']).toBe(String(NOW))
+    const retry = allElements(card!).find((el) => 'data-remote-retry-ts' in el.attrs)
+    expect(retry?.attrs['data-remote-retry-ts']).toBe(String(NOW + 60_000))
+    expect(textOf(retry!)).toContain('1 分钟后')
+
+    // The toggle lives in the settings card and is rendered enabled.
+    const toggle = byId(doc, 'toggle-remote-monitor')
+    expect(toggle).not.toBeNull()
+    expect(toggle?.attrs['data-action']).toBe('toggle-remote-monitor')
+    expect('checked' in (toggle?.attrs ?? {})).toBe(true)
+  })
+
+  it('renders the disabled hint, empty discovery hint and pending disabled state', () => {
+    const disabledBase = stateWithItems([], { settings: { ...evilState().settings, enableRemoteMonitor: false } })
+    const disabledHtml = renderView(
+      { ...disabledBase, remoteMonitor: { ...remoteState().remoteMonitor!, enabled: false, servers: 0, online: 0, backoff: 0, serverList: [], lastPolledAt: null } },
+      { now: NOW, pending: new Set(['remoteMonitor']) }
+    )
+    const disabledDoc = parseHtml(disabledHtml)
+    assertSafeDom(disabledDoc, disabledHtml)
+    const disabledCard = byId(disabledDoc, 'remote-card')!
+    expect(textOf(disabledCard)).toContain('已关闭')
+    expect(textOf(disabledCard)).toContain('不会轮询远程 Orca Server')
+    const toggle = byId(disabledDoc, 'toggle-remote-monitor')!
+    expect('checked' in toggle.attrs).toBe(false)
+    expect('disabled' in toggle.attrs).toBe(true)
+
+    const empty = renderRemoteServers(
+      {
+        ...stateWithItems([]),
+        remoteMonitor: {
+          enabled: true,
+          ok: true,
+          servers: 0,
+          online: 0,
+          backoff: 0,
+          agents: 0,
+          bots: 0,
+          items: 0,
+          lastPolledAt: null,
+          lastError: null,
+          pollIntervalMs: 15_000,
+          throttled: false,
+          serverList: []
+        }
+      },
+      { now: NOW }
+    )
+    const emptyDoc = parseHtml(empty)
+    assertSafeDom(emptyDoc, empty)
+    expect(textOf(emptyDoc)).toContain('尚未发现已配对的 Remote Orca Server')
+  })
+
+  it('escapes server names and errors in the remote card', () => {
+    const state = remoteState({
+      lastError: xss('remoteOverall'),
+      serverList: [
+        {
+          id: xss('remoteServerId'),
+          name: xss('remoteServerName'),
+          state: 'backoff',
+          consecutiveFailures: 1,
+          nextRetryAt: NOW + 30_000,
+          lastOkAt: null,
+          lastError: xss('remoteServerErr'),
+          agents: 1
+        }
+      ]
+    })
+    const html = renderRemoteServers(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const combined = textAndAttrs(doc)
+    expect(combined).toContain(xss('remoteOverall'))
+    expect(combined).toContain(xss('remoteServerName'))
+    expect(combined).toContain(xss('remoteServerErr'))
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('<script')
+  })
+
+  it('labels remote rows with a server badge and keeps remote target metadata', () => {
+    const remoteItem = botRow({
+      id: 'remote:agent:remote-a:pane-1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      title: '远程任务',
+      subtitle: '远程 remote-a · feature/login',
+      hostLabel: 'remote-a',
+      workspaceId: 'wt-1',
+      workspaceName: 'feature/login',
+      terminalId: 'term_1',
+      agent: 'claude',
+      target: { type: 'terminal', terminalId: 'term_1', workspaceId: 'wt-1', environment: 'remote-a' }
+    })
+    const html = renderView(stateWithItems([remoteItem]), { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const row = byClass(doc, 'item')[0]
+    expect(textOf(row)).toContain('远程 · remote-a')
+    expect(textOf(row)).toContain('远程 remote-a · feature/login')
+    expect(row.attrs['data-jump-id']).toBe('remote:agent:remote-a:pane-1')
+    const jumpButton = allElements(row).find(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'jump'
+    )
+    expect(jumpButton).toBeDefined()
+    expect(textOf(jumpButton!)).toContain('跳转到终端')
+  })
+
+  it('keeps remote timestamps clock-stable in the settings slot signature', () => {
+    const state = remoteState()
+    const early = renderPanelSections(state, { now: NOW })
+    const later = renderPanelSections(state, { now: NOW + 900_000 })
+    expect(early['slot-settings']).not.toBe(later['slot-settings'])
+    expect(panelSectionSignature('slot-settings', early['slot-settings'])).toBe(
+      panelSectionSignature('slot-settings', later['slot-settings'])
+    )
+    const first = planPanelSlotUpdates({}, early)
+    const clockOnly = planPanelSlotUpdates(first.signatures, later)
+    expect(clockOnly.updates).toEqual([])
+  })
+})
+
+describe('dedicated Bot fallback avatar and remote Bot avatar picker', () => {
+  function botOnlyState(overrides: Partial<IslandItemView> = {}): IslandItemView {
+    return botRow({
+      id: 'bot:item:server-a:RemoteAlpha:1',
+      kind: 'bot',
+      source: 'bot_item',
+      agent: 'claude',
+      botName: 'RemoteAlpha',
+      ...overrides
+    })
+  }
+
+  it('renders the static Bot glyph (never an agent brand) when a Bot has no avatar', () => {
+    const state = stateWithItems([
+      botOnlyState({ id: 'bot:fallback-claude', agent: 'claude' }),
+      botOnlyState({ id: 'bot:fallback-antigravity', agent: 'antigravity' }),
+      botOnlyState({ id: 'bot:fallback-invalid-bg', avatarBg: 'red;background:url(x)' }),
+      botOnlyState({ id: 'bot:emoji', avatarEmoji: '🤖' }),
+      botOnlyState({ id: 'bot:image', avatarKey: 'mascot:A1', avatarBg: '#112233' }),
+      botRow({
+        id: 'agent:claude',
+        kind: 'agent',
+        source: 'terminal',
+        agent: 'claude',
+        botName: undefined as unknown as string
+      })
+    ], { avatars: { 'mascot:A1': SAFE_PNG_URI } })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const avatars = byClass(doc, 'item-avatar')
+    const fallbacks = byClass(doc, 'item-avatar-bot-fallback')
+    expect(fallbacks).toHaveLength(3)
+    for (const fallback of fallbacks) {
+      expect(fallback.attrs.class).toBe('item-avatar item-avatar-bot-fallback')
+      expect(fallback.attrs.style).toBeUndefined()
+      const svg = allElements(fallback).find((el) => el.tag === 'svg')!
+      expect(svg).toBeDefined()
+      expect(svg.attrs.viewbox).toBe('0 0 24 24')
+      expect(allElements(fallback).some((el) => el.tag === 'img')).toBe(false)
+      expect(allElements(fallback).some((child) => 'onclick' in child.attrs)).toBe(false)
+    }
+    // Path matches the existing ICON_PATHS.bot glyph; no xmlns or brand markup.
+    const fallbackHtml = html.slice(html.indexOf('item-avatar-bot-fallback'))
+    expect(fallbackHtml).toContain('<rect x="4" y="7.5" width="16" height="12" rx="3"')
+    expect(fallbackHtml).toContain('<path d="M9.5 16.6h5"')
+    expect(html).not.toContain('xmlns')
+    expect(html).not.toContain('item-avatar-brand-pending')
+    expect(byClass(doc, 'item-avatar-emoji')).toHaveLength(1)
+    expect(textOf(byClass(doc, 'item-avatar-emoji')[0])).toBe('🤖')
+    const image = avatars.find((avatar) => allElements(avatar).some((el) => el.tag === 'img'))!
+    expect(image.attrs.style).toBe('background-color:#112233')
+    expect(allElements(image).find((el) => el.tag === 'img')?.attrs.src).toBe(SAFE_PNG_URI)
+    // Non-Bot agents keep their original brand behavior.
+    expect(byClass(doc, 'item-avatar-brand')).toHaveLength(1)
+    const agentBrand = byClass(doc, 'item-avatar-brand')[0]
+    expect(allElements(agentBrand).some((el) => el.tag === 'svg')).toBe(true)
+    expect(agentBrand.attrs.style).toBeUndefined()
+    expect(html).not.toMatch(/\sonclick=/i)
+    expect(html).not.toMatch(/\sonchange=/i)
+  })
+
+  it('renders the compact remote Bot avatar area with previews, buttons and expanded picker', () => {
+    const xssName = xss('remoteBotName')
+    const xssError = xss('remoteBotError')
+    const state: IslandStateView = {
+      ...stateWithItems([], { avatars: { 'mascot:A1': SAFE_PNG_URI } }),
+      remoteBots: [
+        {
+          key: 'bot:remote-alpha',
+          botId: 'remote-alpha',
+          name: 'RemoteAlpha',
+          serverName: 'server-a',
+          selector: 'server-a',
+          autoAvatar: 'mascot:A1',
+          autoAvatarColor: '#aabbcc',
+          effectiveAvatarKey: 'mascot:A1',
+          effectiveAvatarBg: '#aabbcc',
+          hasOverride: true
+        },
+        {
+          key: 'bot:remote-beta',
+          botId: 'remote-beta',
+          name: xssName,
+          serverName: 'server-b',
+          selector: 'server-b',
+          effectiveAvatarEmoji: '🦄',
+          hasOverride: false
+        },
+        {
+          key: 'bot:remote-gamma',
+          botId: 'remote-gamma',
+          name: 'RemoteGamma',
+          serverName: 'server-c',
+          selector: 'server-c',
+          hasOverride: false
+        }
+      ],
+      availableMascots: [
+        { id: 'A1', key: 'mascot:A1', dataUri: SAFE_PNG_URI },
+        { id: 'B2', key: 'mascot:B2', dataUri: SAFE_WEBP_URI },
+        { id: 'BADURL', key: 'mascot:B3', dataUri: 'https://example.invalid/a.webp' as unknown as string },
+        { id: 'BADKEY', key: 'brand:claude', dataUri: SAFE_PNG_URI },
+        { id: 'SVG', key: 'mascot:B4', dataUri: 'data:image/svg+xml;base64,AAAA' }
+      ]
+    }
+    const html = renderView(state, {
+      now: NOW,
+      remoteBotExpanded: new Set(['bot:remote-alpha']),
+      remoteBotErrors: { 'bot:remote-alpha': xssError },
+      remoteBotSelectedMascots: { 'bot:remote-alpha': 'mascot:A1' }
+    })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const card = byId(doc, 'remote-card')!
+    expect(card).not.toBeNull()
+    const section = byId(doc, 'remote-bots')!
+    expect(section).not.toBeNull()
+    expect(textOf(section)).toContain('远程 Bot 头像')
+    expect(textOf(section)).toContain('RemoteAlpha')
+    expect(textOf(section)).toContain('server-a')
+    const rows = byClass(doc, 'remote-bot-row')
+    expect(rows).toHaveLength(3)
+    const alphaRow = rows.find((row) => row.attrs['data-remote-bot-key'] === 'bot:remote-alpha')!
+    expect(alphaRow.attrs['data-remote-bot-override']).toBe('true')
+    const previewImg = allElements(alphaRow).find((el) => el.tag === 'img' && el.attrs.class === 'item-avatar-img')!
+    expect(previewImg.attrs.src).toBe(SAFE_PNG_URI)
+    expect(previewImg.attrs.width).toBe('24')
+    expect(byClass(alphaRow, 'remote-bot-avatar-preview')[0].attrs.style).toBe('background-color:#aabbcc')
+    const toggleButton = allElements(alphaRow).find(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-toggle'
+    )!
+    expect(toggleButton.attrs['data-remote-bot-key']).toBe('bot:remote-alpha')
+    expect(toggleButton.attrs['aria-expanded']).toBe('true')
+    expect(textOf(toggleButton)).toBe('更换头像')
+    const resetButton = allElements(alphaRow).find(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-reset'
+    )!
+    expect(resetButton).toBeDefined()
+    expect(textOf(resetButton)).toBe('恢复自动')
+
+    // Expanded picker: only safe mascots render (validated key + isSafePanelAvatarUri).
+    const picker = byClass(alphaRow, 'remote-bot-picker')[0]
+    expect(picker).toBeDefined()
+    const mascotButtons = allElements(picker).filter(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-mascot'
+    )
+    expect(mascotButtons.map((button) => button.attrs['data-mascot-key'])).toEqual([
+      'mascot:A1',
+      'mascot:B2'
+    ])
+    expect(mascotButtons[0].attrs['data-selected']).toBe('true')
+    expect(mascotButtons[1].attrs['data-selected']).toBe('false')
+    const thumbs = allElements(picker).filter((el) => el.tag === 'img')
+    expect(thumbs.map((img) => img.attrs.src)).toEqual([SAFE_PNG_URI, SAFE_WEBP_URI])
+    for (const thumb of thumbs) {
+      expect(thumb.attrs.alt).toBe('')
+      expect(thumb.attrs.decoding).toBe('sync')
+    }
+    const swatches = allElements(picker).filter(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-color'
+    )
+    expect(swatches).toHaveLength(6)
+    expect(swatches.map((swatch) => swatch.attrs['data-avatar-color'])).toEqual([
+      '#b3dbf4',
+      '#f4c4cf',
+      '#c9b8e8',
+      '#bfe5c8',
+      '#f7dfb0',
+      '#d6d9e0'
+    ])
+    expect(REMOTE_BOT_AVATAR_COLORS).toEqual([
+      '#b3dbf4',
+      '#f4c4cf',
+      '#c9b8e8',
+      '#bfe5c8',
+      '#f7dfb0',
+      '#d6d9e0'
+    ])
+    for (const swatch of swatches) {
+      expect(swatch.attrs.style).toMatch(/^background-color:#[0-9a-f]{6}$/)
+      expect(swatch.attrs['data-remote-bot-key']).toBe('bot:remote-alpha')
+      expect('disabled' in swatch.attrs).toBe(false)
+    }
+    // Readable escaped error text is rendered in the row.
+    const errorEl = byClass(alphaRow, 'remote-bot-error')[0]
+    expect(errorEl).toBeDefined()
+    expect(errorEl.attrs.role).toBe('alert')
+    expect(textOf(errorEl)).toBe(xssError)
+    expect(html).not.toContain('<script')
+    expect(html).not.toMatch(/\sonclick=/i)
+    expect(html).not.toMatch(/\sonchange=/i)
+    expect(html).not.toContain('http://')
+    expect(html).not.toContain('https://')
+    expect(textAndAttrs(doc)).toContain(xssName)
+
+    // Beta has no override -> no reset button; emoji preview; collapsed by default.
+    const betaRow = rows.find((row) => row.attrs['data-remote-bot-key'] === 'bot:remote-beta')!
+    expect(betaRow.attrs['data-remote-bot-override']).toBe('false')
+    expect(
+      allElements(betaRow).some(
+        (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-reset'
+      )
+    ).toBe(false)
+    expect(byClass(betaRow, 'remote-bot-avatar-emoji')[0]).toBeDefined()
+    expect(textOf(byClass(betaRow, 'remote-bot-avatar-emoji')[0])).toBe('🦄')
+    expect(byClass(betaRow, 'remote-bot-picker')).toHaveLength(0)
+    expect(
+      allElements(betaRow).some(
+        (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-toggle'
+      )
+    ).toBe(true)
+
+    // Gamma has no avatar -> dedicated Bot fallback preview, never a brand mark.
+    const gammaRow = rows.find((row) => row.attrs['data-remote-bot-key'] === 'bot:remote-gamma')!
+    const fallbackPreview = byClass(gammaRow, 'remote-bot-avatar-fallback')[0]
+    expect(fallbackPreview).toBeDefined()
+    expect(allElements(fallbackPreview).some((el) => el.tag === 'svg')).toBe(true)
+    expect(allElements(gammaRow).some((el) => el.tag === 'img')).toBe(false)
+
+    // panel sections forward expanded/error state into the settings slot.
+    const sections = renderPanelSections(state, {
+      now: NOW,
+      remoteBotExpanded: new Set(['bot:remote-beta']),
+      remoteBotErrors: { 'bot:remote-beta': '失败原因' }
+    })
+    expect(sections['slot-settings']).toContain('data-remote-bot-key="bot:remote-beta"')
+    expect(sections['slot-settings']).toContain('失败原因')
+    const betaExpanded = parseHtml(sections['slot-settings'])
+    const betaPicker = byClass(betaExpanded, 'remote-bot-picker')[0]
+    expect(betaPicker).toBeDefined()
+    expect(byClass(betaPicker, 'remote-bot-avatar-fallback')).toHaveLength(0)
+  })
+
+  it('disables colour swatches and shows a hint when no safe mascots are available', () => {
+    const state: IslandStateView = {
+      ...stateWithItems([]),
+      remoteBots: [
+        {
+          key: 'bot:remote-alpha',
+          name: 'RemoteAlpha',
+          serverName: 'server-a',
+          selector: 'server-a',
+          hasOverride: false
+        }
+      ],
+      availableMascots: [
+        { id: 'BAD', key: 'mascot:B3', dataUri: 'https://example.invalid/a.webp' as unknown as string }
+      ]
+    }
+    const html = renderRemoteBotAvatars(state, {
+      expandedRemoteBots: new Set(['bot:remote-alpha'])
+    })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    expect(html).not.toContain('<img')
+    const picker = byClass(doc, 'remote-bot-picker')[0]
+    expect(picker).toBeDefined()
+    expect(textOf(picker)).toContain('未发现可用的本地 Orca 吉祥物')
+    const swatches = allElements(picker).filter(
+      (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-color'
+    )
+    expect(swatches).toHaveLength(6)
+    for (const swatch of swatches) {
+      expect('disabled' in swatch.attrs).toBe(true)
+    }
+    expect(
+      allElements(picker).some(
+        (el) => el.tag === 'button' && el.attrs['data-action'] === 'remote-bot-avatar-mascot'
+      )
+    ).toBe(false)
+    expect(sanitizePanelMascots(state)).toEqual([])
+    expect(renderRemoteBotAvatars(stateWithItems([]))).toBe('')
+    const noRemoteState = stateWithItems([])
+    expect(renderRemoteServers(noRemoteState, { now: NOW })).not.toContain('remote-bots')
+  })
+
+  it('never renders an unsafe preview URI or unvalidated emoji/background', () => {
+    const state: IslandStateView = {
+      ...stateWithItems([], {
+        avatars: {
+          'mascot:A1': 'javascript:alert(1)',
+          'mascot:B2': 'data:image/svg+xml;base64,AAAA'
+        }
+      }),
+      remoteBots: [
+        {
+          key: 'bot:remote-alpha',
+          name: 'RemoteAlpha',
+          serverName: 'server-a',
+          selector: 'server-a',
+          effectiveAvatarKey: 'mascot:A1',
+          effectiveAvatarBg: '#112233" onmouseover="alert(1)',
+          hasOverride: false
+        },
+        {
+          key: 'bot:remote-beta',
+          name: 'RemoteBeta',
+          serverName: 'server-b',
+          selector: 'server-b',
+          effectiveAvatarKey: 'mascot:B2',
+          effectiveAvatarEmoji: '<b>💥</b>',
+          hasOverride: false
+        }
+      ]
+    }
+    const html = renderRemoteBotAvatars(state)
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('javascript:')
+    expect(html).not.toContain('onmouseover')
+    expect(html).not.toContain('svg+xml')
+    expect(byClass(doc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(byClass(doc, 'remote-bot-avatar-emoji')).toHaveLength(1)
+    expect(textOf(byClass(doc, 'remote-bot-avatar-emoji')[0])).toBe('<b>💥</b>')
+  })
+})
+
+describe('idle remote Bot preview fallback to availableMascots', () => {
+  function idleRemoteState(patch: Partial<IslandStateView> = {}): IslandStateView {
+    return {
+      ...stateWithItems([], { avatars: {} }),
+      remoteBots: [
+        {
+          key: 'bot:remote-alpha',
+          botId: 'remote-alpha',
+          name: 'RemoteAlpha',
+          serverName: 'server-a',
+          selector: 'server-a',
+          autoAvatar: 'mascot:A1',
+          autoAvatarColor: '#112233',
+          effectiveAvatarKey: 'mascot:A1',
+          effectiveAvatarBg: '#112233',
+          hasOverride: true
+        }
+      ],
+      availableMascots: [{ id: 'A1', key: 'mascot:A1', dataUri: SAFE_WEBP_URI }],
+      ...patch
+    }
+  }
+
+  it('renders the selected mascot thumbnail for an idle Bot with no items and an empty avatars map', () => {
+    const state = idleRemoteState()
+    expect(state.items).toEqual([])
+    expect(state.avatars).toEqual({})
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const row = byClass(doc, 'remote-bot-row')[0]
+    const preview = byClass(row, 'remote-bot-avatar-preview')[0]
+    expect(preview.attrs.class).toBe('remote-bot-avatar-preview')
+    expect(preview.attrs.style).toBe('background-color:#112233')
+    const img = allElements(preview).find((el) => el.tag === 'img')!
+    expect(img).toBeDefined()
+    expect(img.attrs.src).toBe(SAFE_WEBP_URI)
+    expect(img.attrs.class).toBe('item-avatar-img')
+    expect(byClass(row, 'remote-bot-avatar-fallback')).toHaveLength(0)
+    expect(html).not.toContain('remote-bot-avatar-fallback"')
+  })
+
+  it('prefers state.avatars when present, validates both URIs, and keeps the Bot fallback when nothing is usable', () => {
+    // Referenced state.avatars entry wins over the mascot list copy.
+    const referenced = renderRemoteBotAvatars(
+      idleRemoteState({
+        avatars: { 'mascot:A1': SAFE_PNG_URI },
+        availableMascots: [{ id: 'A1', key: 'mascot:A1', dataUri: SAFE_WEBP_URI }]
+      })
+    )
+    const referencedDoc = parseHtml(referenced)
+    assertSafeAvatarDom(referencedDoc, referenced)
+    expect(
+      allElements(byClass(referencedDoc, 'remote-bot-avatar-preview')[0]).find((el) => el.tag === 'img')
+        ?.attrs.src
+    ).toBe(SAFE_PNG_URI)
+
+    // An unsafe state.avatars value never renders; a validated mascot URI still can.
+    const unsafeAvatar = renderRemoteBotAvatars(
+      idleRemoteState({
+        avatars: { 'mascot:A1': 'javascript:alert(1)' },
+        availableMascots: [{ id: 'A1', key: 'mascot:A1', dataUri: SAFE_PNG_URI }]
+      })
+    )
+    const unsafeAvatarDoc = parseHtml(unsafeAvatar)
+    assertSafeAvatarDom(unsafeAvatarDoc, unsafeAvatar)
+    expect(unsafeAvatar).not.toContain('javascript:')
+    expect(
+      allElements(byClass(unsafeAvatarDoc, 'remote-bot-avatar-preview')[0]).find((el) => el.tag === 'img')
+        ?.attrs.src
+    ).toBe(SAFE_PNG_URI)
+
+    // No available mascots -> dedicated Bot glyph fallback (no brand, no img).
+    const empty = renderRemoteBotAvatars(idleRemoteState({ availableMascots: [] }))
+    const emptyDoc = parseHtml(empty)
+    assertSafeAvatarDom(emptyDoc, empty)
+    expect(byClass(emptyDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(allElements(emptyDoc).some((el) => el.tag === 'img')).toBe(false)
+
+    // Unsafe mascot URIs are filtered by sanitizePanelMascots -> fallback.
+    const unsafeMascot = renderRemoteBotAvatars(
+      idleRemoteState({
+        availableMascots: [
+          { id: 'A1', key: 'mascot:A1', dataUri: 'https://example.invalid/a.webp' as unknown as string }
+        ]
+      })
+    )
+    const unsafeMascotDoc = parseHtml(unsafeMascot)
+    assertSafeAvatarDom(unsafeMascotDoc, unsafeMascot)
+    expect(byClass(unsafeMascotDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(unsafeMascot).not.toContain('<img')
+    expect(unsafeMascot).not.toContain('https://')
   })
 })
 

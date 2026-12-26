@@ -6,14 +6,19 @@ import {
   DEFAULT_ISLAND_SCALE,
   type AgentState,
   type BotMonitorView,
+  type CapsuleHistoryWindow,
   type DockEdge,
   type HelperPhase,
   type HelperPlatform,
   type IslandItemView,
+  type RemoteMonitorView,
+  type RemoteServerState,
+  type SortMode,
   type UiLanguage,
   type VisibilityMode
 } from '../types'
 import {
+  t,
   botHintIn,
   dockLabelIn,
   formatElapsedIn,
@@ -164,6 +169,47 @@ export const DOCK_LABELS: Record<DockEdge, string> = {
   bottom: '底部'
 }
 
+export const SORT_MODE_LABELS: Record<SortMode, string> = {
+  'status-recent': '按状态与最近活跃',
+  'unread-first': '未读优先',
+  recent: '仅按最近活跃'
+}
+
+export const CAPSULE_HISTORY_WINDOW_LABELS: Record<CapsuleHistoryWindow, string> = {
+  '24h': '最近 24 小时',
+  '7d': '最近 7 天',
+  all: '全部历史'
+}
+
+export function sortModeLabel(mode: SortMode, language: UiLanguage = 'zh-CN'): string {
+  switch (mode) {
+    case 'status-recent':
+      return t(language, 'sortMode.status-recent')
+    case 'unread-first':
+      return t(language, 'sortMode.unread-first')
+    case 'recent':
+      return t(language, 'sortMode.recent')
+    default:
+      return SORT_MODE_LABELS[mode] ?? mode
+  }
+}
+
+export function capsuleHistoryWindowLabel(
+  range: CapsuleHistoryWindow,
+  language: UiLanguage = 'zh-CN'
+): string {
+  switch (range) {
+    case '24h':
+      return t(language, 'history.24h')
+    case '7d':
+      return t(language, 'history.7d')
+    case 'all':
+      return t(language, 'history.all')
+    default:
+      return CAPSULE_HISTORY_WINDOW_LABELS[range] ?? range
+  }
+}
+
 export function dockLabel(edge: DockEdge, language: UiLanguage = 'zh-CN'): string {
   return dockLabelIn(edge, language) || edge
 }
@@ -215,4 +261,83 @@ export function currentElapsed(
   if (item.state === 'done' || item.state === 'failed') return Math.max(0, item.elapsedMs)
   const drift = Number.isFinite(generatedAt) ? Math.max(0, now - generatedAt) : 0
   return Math.max(0, item.elapsedMs) + drift
+}
+
+export const REMOTE_SERVER_STATE_LABELS: Record<RemoteServerState, string> = {
+  online: '在线',
+  backoff: '退避中',
+  offline: '离线'
+}
+
+export function remoteServerStateLabel(
+  state: RemoteServerState,
+  language: UiLanguage = 'zh-CN'
+): string {
+  switch (state) {
+    case 'online':
+      return t(language, 'remote.state.online')
+    case 'backoff':
+      return t(language, 'remote.state.backoff')
+    case 'offline':
+      return t(language, 'remote.state.offline')
+    default:
+      return REMOTE_SERVER_STATE_LABELS[state] ?? state
+  }
+}
+
+export function remoteServerStateTone(state: RemoteServerState): Tone {
+  switch (state) {
+    case 'online':
+      return 'success'
+    case 'backoff':
+      return 'warning'
+    case 'offline':
+    default:
+      return 'danger'
+  }
+}
+
+/** Remote server monitor hint text. Every dynamic field is HTML-escaped
+ *  because the panel injects it into innerHTML. */
+export function remoteHint(
+  remote: RemoteMonitorView | undefined,
+  now: number,
+  language: UiLanguage = 'zh-CN'
+): string {
+  if (!remote) return t(language, 'remote.hint.noServer')
+  if (!remote.enabled) return t(language, 'remote.hint.disabled')
+  if (remote.servers === 0) {
+    return remote.lastError
+      ? t(language, 'remote.hint.noServerError', { error: escapeHtml(remote.lastError) })
+      : t(language, 'remote.hint.noServer')
+  }
+  const parts: string[] = []
+  parts.push(
+    t(language, 'remote.hint.onlineSummary', {
+      online: escapeHtml(remote.online),
+      total: escapeHtml(remote.servers)
+    })
+  )
+  parts.push(
+    t(language, 'remote.hint.counts', {
+      agents: escapeHtml(remote.agents),
+      bots: escapeHtml(remote.bots)
+    })
+  )
+  if (remote.throttled) {
+    const seconds = Math.max(1, Math.round(remote.pollIntervalMs / 1000))
+    parts.push(t(language, 'remote.hint.throttled', { seconds: escapeHtml(seconds) }))
+  }
+  if (remote.lastPolledAt !== null) {
+    parts.push(
+      t(language, 'remote.hint.lastPolled', {
+        ts: escapeHtml(remote.lastPolledAt),
+        relative: escapeHtml(formatRelativeTime(remote.lastPolledAt, now, '—', language))
+      })
+    )
+  } else {
+    parts.push(t(language, 'remote.hint.neverPolled'))
+  }
+  if (remote.lastError) parts.push(t(language, 'remote.hint.error', { error: escapeHtml(remote.lastError) }))
+  return parts.join(' · ')
 }

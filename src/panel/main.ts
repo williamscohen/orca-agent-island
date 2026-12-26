@@ -4,7 +4,7 @@
 
 import type { OrcaFrameApi } from 'orca/frame'
 import '../panel-contract'
-import type { IslandDismissInput } from '../panel-contract'
+import type { IslandDismissInput, IslandRemoteBotAvatarInput } from '../panel-contract'
 import {
   DEFAULT_ISLAND_SCALE,
   isUiLanguage,
@@ -18,6 +18,12 @@ import {
 } from '../types'
 import { languageLabel, normalizeLanguage, t } from '../i18n'
 import {
+  CAPSULE_HISTORY_WINDOW_LABELS,
+  DOCK_LABELS,
+  SORT_MODE_LABELS,
+  VISIBILITY_LABELS,
+  capsuleHistoryWindowLabel,
+  sortModeLabel,
   currentElapsed,
   dockLabel,
   formatElapsed,
@@ -41,7 +47,32 @@ import {
   type PanelSlotId
 } from './render'
 import { reconcileChildOrder } from './reconcile'
+import {
+  applyRemoteBotAvatarOutcome,
+  buildColorSetInput,
+  buildMascotSetInput,
+  buildResetInput,
+  createRemoteBotControlState,
+  pruneRemoteBotControlState,
+  recordRemoteBotAvatarError,
+  rememberRemoteBotSelection,
+  remoteBotErrorsRecord,
+  remoteBotExpandedSet,
+  remoteBotSelectedMascotsRecord,
+  toggleRemoteBotPicker,
+  type RemoteBotControlState
+} from './remote-bot-control'
 import { handlePanelLanguageChange } from './language'
+import {
+  beginMissingAvatarFetch,
+  clearMissingAvatarFetchAttempts,
+  completeMissingAvatarFetch,
+  createMissingAvatarFetchGate,
+  createPanelStateCache,
+  mergePanelState,
+  type MissingAvatarFetchGate,
+  type PanelStateCache
+} from './state-cache'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -68,6 +99,7 @@ let scaleRequestSeq = 0
 let skeletonMounted = false
 const sectionSignatures: Partial<Record<PanelSlotId, string>> = {}
 let keyedItemSnapshots: KeyedItemRowSnapshot[] = []
+const remoteBotControl: RemoteBotControlState = createRemoteBotControlState()
 let itemsLanguage: UiLanguage | null = null
 const LANGUAGE_CACHE_KEY = 'agentIslandPanelLanguage'
 
@@ -105,6 +137,8 @@ function syncDocumentLanguage(language: UiLanguage = uiLanguage()): void {
     }
   }
 }
+const panelStateCache: PanelStateCache = createPanelStateCache()
+const missingAvatarFetchGate: MissingAvatarFetchGate = createMissingAvatarFetchGate()
 
 // ---------------------------------------------------------------------------
 // Icons (inline SVG, no external resources)
@@ -130,19 +164,52 @@ function describeError(error: unknown, language: UiLanguage = uiLanguage()): str
   return String(error ?? t(language, 'panel.unknownError'))
 }
 
+/** Single write point for the panel's current state: keeps remote-Bot picker
+ *  state (expanded keys / errors / selection) aligned with the live Bot list. */
+function setCurrentState(next: IslandStateView): void {
+  current = next
+  pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? [])
+}
+
+/** One background `island.getState` fetch per missing non-mascot avatar-key
+ *  signature when the trimmed push omitted `avatars`. The gate blocks
+ *  concurrent requests and repeated retries for the same missing signature. */
+function requestMissingPanelAvatars(keys: readonly string[]): void {
+  if (!frame) return
+  if (beginMissingAvatarFetch(missingAvatarFetchGate, keys) === null) return
+  void (async () => {
+    try {
+      const state = await frame.plugin.request('island.getState')
+      if (adoptState(state)) render()
+    } catch (error) {
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn(`[agent-island] 补拉面板状态失败：${describeError(error)}`)
+      }
+      render()
+    } finally {
+      completeMissingAvatarFetch(missingAvatarFetchGate)
+    }
+  })()
+}
+
 function adoptState(value: unknown): value is IslandStateView {
   if (!isRecord(value)) return false
   if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
     return false
   }
   if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
-  current = value as unknown as IslandStateView
-  if (isUiLanguage(current.settings.language)) {
-    writeCachedLanguage(current.settings.language)
-    syncDocumentLanguage(current.settings.language)
+  const merged = mergePanelState(panelStateCache, value as unknown as IslandStateView)
+  setCurrentState(merged.state)
+  if (isUiLanguage(merged.state.settings.language)) {
+    writeCachedLanguage(merged.state.settings.language)
+    syncDocumentLanguage(merged.state.settings.language)
   }
   loading = false
   connectError = null
+  if (merged.missingAvatarKeys.length === 0) {
+    clearMissingAvatarFetchAttempts(missingAvatarFetchGate)
+  }
+  requestMissingPanelAvatars(merged.missingAvatarKeys)
   return true
 }
 
@@ -459,7 +526,10 @@ function render(): void {
     notice,
     pathDraft,
     pathDirty,
-    now: Date.now()
+    now: Date.now(),
+    remoteBotExpanded: remoteBotExpandedSet(remoteBotControl),
+    remoteBotErrors: remoteBotErrorsRecord(remoteBotControl),
+    remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl)
   })
   const plan = planPanelSlotUpdates(sectionSignatures, sections, {
     skipSettings: sliderDragging
@@ -535,9 +605,12 @@ type SettingsPatch = {
   visibility?: IslandSettings['visibility']
   dockEdge?: IslandSettings['dockEdge']
   enableBotMonitor?: boolean
+  enableRemoteMonitor?: boolean
   enableNotifications?: boolean
   helperBinaryPath?: string
   islandScale?: number
+  sortMode?: IslandSettings['sortMode']
+  capsuleHistoryWindow?: IslandSettings['capsuleHistoryWindow']
   language?: UiLanguage
 }
 
@@ -567,7 +640,7 @@ function updateScaleReadout(scale: number): void {
 
 function setScaleOptimistic(scale: number): void {
   if (!current) return
-  current = { ...current, settings: { ...current.settings, islandScale: scale } }
+  setCurrentState({ ...current, settings: { ...current.settings, islandScale: scale } })
 }
 
 async function changeLanguage(
@@ -580,7 +653,7 @@ async function changeLanguage(
     getCurrentLanguage: () => current?.settings.language,
     getCachedLanguage: readCachedLanguage,
     setCurrentLanguage: (language) => {
-      if (current) current = { ...current, settings: { ...current.settings, language } }
+      if (current) setCurrentState({ ...current, settings: { ...current.settings, language } })
     },
     setCachedLanguage: writeCachedLanguage,
     setDocumentLanguage: syncDocumentLanguage,
@@ -621,6 +694,22 @@ async function changeLanguage(
       { dockEdge: edge },
       t(language, 'panel.dockSet', { label: dockLabel(edge, language) })
     )
+  } else if (setting === 'sortMode') {
+    const mode = value as IslandSettings['sortMode']
+    const language = uiLanguage()
+    await updateSettings(
+      'sortMode',
+      { sortMode: mode },
+      t(language, 'panel.sortModeSet', { label: sortModeLabel(mode, language) })
+    )
+  } else if (setting === 'capsuleHistoryWindow') {
+    const range = value as IslandSettings['capsuleHistoryWindow']
+    const language = uiLanguage()
+    await updateSettings(
+      'capsuleHistoryWindow',
+      { capsuleHistoryWindow: range },
+      t(language, 'panel.capsuleHistorySet', { label: capsuleHistoryWindowLabel(range, language) })
+    )
   }
 }
 
@@ -648,7 +737,10 @@ async function sendScaleLive(scale: number): Promise<void> {
     }
     if (sliderDragging) {
       if (scaleDraft !== null && current) {
-        current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+        setCurrentState({
+          ...current,
+          settings: { ...current.settings, islandScale: scaleDraft }
+        })
       }
       return
     }
@@ -812,6 +904,93 @@ async function jumpTo(id: string): Promise<void> {
   })
 }
 
+function remoteBotByKey(key: string) {
+  return current?.remoteBots?.find((bot) => bot.key === key)
+}
+
+async function submitRemoteBotAvatar(
+  key: string,
+  input: IslandRemoteBotAvatarInput
+): Promise<void> {
+  if (!frame || !key) return
+  const actionKey = `remote-bot-avatar:${key}`
+  if (pending.has(actionKey)) return
+  pending.add(actionKey)
+  render()
+  try {
+    const result = await frame.plugin.request('island.remoteBotAvatar.set', input)
+    if (isRecord(result)) adoptActionResult(result)
+    const typed = result as IslandActionResult
+    const language = uiLanguage()
+    applyRemoteBotAvatarOutcome(
+      remoteBotControl,
+      key,
+      isRecord(result) ? typed : null,
+      t(language, 'remoteBots.errorFallback')
+    )
+    if (typed && typed.ok === true) {
+      rememberRemoteBotSelection(remoteBotControl, input)
+    } else {
+      const message =
+        remoteBotControl.errors.get(key) || t(language, 'remoteBots.errorFallback')
+      showNotice('danger', message)
+    }
+  } catch (error) {
+    const language = uiLanguage()
+    const message = t(language, 'remoteBots.requestFailed', {
+      detail: describeError(error, language)
+    })
+    recordRemoteBotAvatarError(remoteBotControl, key, message, language)
+    showNotice('danger', t(language, 'remoteBots.failedWith', { message }))
+  } finally {
+    pending.delete(actionKey)
+    render()
+  }
+}
+
+function toggleRemoteBotAvatarPicker(key: string): void {
+  if (!key) return
+  toggleRemoteBotPicker(remoteBotControl, key)
+  render()
+}
+
+function resetRemoteBotAvatar(key: string): void {
+  const input = buildResetInput(key)
+  if (!input) return
+  void submitRemoteBotAvatar(key, input)
+}
+
+function selectRemoteBotMascot(key: string, mascotKey: string): void {
+  const bot = remoteBotByKey(key)
+  if (!bot) return
+  const input = buildMascotSetInput(remoteBotControl, bot, mascotKey)
+  if (!input) {
+    const language = uiLanguage()
+    recordRemoteBotAvatarError(remoteBotControl, key, t(language, 'remoteBots.invalidMascot'), language)
+    render()
+    return
+  }
+  void submitRemoteBotAvatar(key, input)
+}
+
+function selectRemoteBotColor(key: string, color: string): void {
+  const bot = remoteBotByKey(key)
+  if (!bot) return
+  const input = buildColorSetInput(remoteBotControl, bot, current, color)
+  if (!input) {
+    const language = uiLanguage()
+    recordRemoteBotAvatarError(
+      remoteBotControl,
+      key,
+      t(language, 'remoteBots.noMascotForColor'),
+      language
+    )
+    render()
+    return
+  }
+  void submitRemoteBotAvatar(key, input)
+}
+
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
@@ -864,6 +1043,24 @@ function onClick(event: MouseEvent): void {
       case 'dismiss-all':
         void dismiss(undefined, true)
         break
+      case 'remote-bot-avatar-toggle':
+        toggleRemoteBotAvatarPicker(actionEl.dataset.remoteBotKey || '')
+        break
+      case 'remote-bot-avatar-reset':
+        resetRemoteBotAvatar(actionEl.dataset.remoteBotKey || '')
+        break
+      case 'remote-bot-avatar-mascot':
+        selectRemoteBotMascot(
+          actionEl.dataset.remoteBotKey || '',
+          actionEl.dataset.mascotKey || ''
+        )
+        break
+      case 'remote-bot-avatar-color':
+        selectRemoteBotColor(
+          actionEl.dataset.remoteBotKey || '',
+          actionEl.dataset.avatarColor || ''
+        )
+        break
       default:
         break
     }
@@ -892,6 +1089,16 @@ function onChange(event: Event): void {
         'botMonitor',
         { enableBotMonitor: enabled },
         t(language, enabled ? 'panel.botMonitorOn' : 'panel.botMonitorOff')
+      )
+      return
+    }
+    if (action === 'toggle-remote-monitor') {
+      const enabled = target.checked
+      const language = uiLanguage()
+      void updateSettings(
+        'remoteMonitor',
+        { enableRemoteMonitor: enabled },
+        t(language, enabled ? 'panel.remoteMonitorOn' : 'panel.remoteMonitorOff')
       )
       return
     }
@@ -973,6 +1180,23 @@ function tick(): void {
     const ts = Number(el.dataset.relativeTs)
     el.textContent = formatRelativeTime(ts, now, '—', language)
   }
+  const latestRemotePolledAt = current.remoteMonitor?.lastPolledAt ?? null
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-remote-relative-ts]'))) {
+    if (
+      typeof latestRemotePolledAt === 'number' &&
+      Number.isFinite(latestRemotePolledAt) &&
+      latestRemotePolledAt > 0
+    ) {
+      const nextTs = String(latestRemotePolledAt)
+      if (el.dataset.remoteRelativeTs !== nextTs) el.dataset.remoteRelativeTs = nextTs
+    }
+    const ts = Number(el.dataset.remoteRelativeTs)
+    el.textContent = formatRelativeTime(ts, now, '—', language)
+  }
+  for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-remote-retry-ts]'))) {
+    const ts = Number(el.dataset.remoteRetryTs)
+    el.textContent = formatRelativeTime(ts, now, '—', language)
+  }
 }
 
 function boot(): void {
@@ -1009,7 +1233,10 @@ function boot(): void {
         // while dragging so the range input under the pointer is not rebuilt,
         // while other sections still receive real updates.
         if (scaleDraft !== null && current) {
-          current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } }
+          setCurrentState({
+            ...current,
+            settings: { ...current.settings, islandScale: scaleDraft }
+          })
         }
       }
       render()

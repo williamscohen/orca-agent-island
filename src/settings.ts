@@ -3,16 +3,22 @@
 // both defend against stale or hand-edited values with the same rules.
 
 import {
+  CAPSULE_HISTORY_WINDOWS,
+  DEFAULT_CAPSULE_HISTORY_WINDOW,
   DEFAULT_ISLAND_SCALE,
+  DEFAULT_SORT_MODE,
   DEFAULT_UI_LANGUAGE,
   DOCK_EDGES,
   MAX_HELPER_PATH_LENGTH,
   MAX_ISLAND_SCALE,
   MIN_ISLAND_SCALE,
+  SORT_MODES,
   VISIBILITY_MODES,
   isUiLanguage,
+  type CapsuleHistoryWindow,
   type DockEdge,
   type IslandSettings,
+  type SortMode,
   type UiLanguage,
   type VisibilityMode
 } from './types'
@@ -24,9 +30,12 @@ export const SETTING_KEYS = [
   'visibility',
   'dockEdge',
   'enableBotMonitor',
+  'enableRemoteMonitor',
   'enableNotifications',
   'helperBinaryPath',
   'islandScale',
+  'sortMode',
+  'capsuleHistoryWindow',
   'language'
 ] as const
 
@@ -36,9 +45,12 @@ export const DEFAULT_SETTINGS: IslandSettings = {
   visibility: 'when-minimized',
   dockEdge: 'right',
   enableBotMonitor: true,
+  enableRemoteMonitor: true,
   enableNotifications: true,
   helperBinaryPath: '',
   islandScale: DEFAULT_ISLAND_SCALE,
+  sortMode: DEFAULT_SORT_MODE,
+  capsuleHistoryWindow: DEFAULT_CAPSULE_HISTORY_WINDOW,
   language: DEFAULT_UI_LANGUAGE
 }
 
@@ -48,6 +60,16 @@ export function isVisibilityMode(value: unknown): value is VisibilityMode {
 
 export function isDockEdge(value: unknown): value is DockEdge {
   return typeof value === 'string' && (DOCK_EDGES as readonly string[]).includes(value)
+}
+
+export function isSortMode(value: unknown): value is SortMode {
+  return typeof value === 'string' && (SORT_MODES as readonly string[]).includes(value)
+}
+
+export function isCapsuleHistoryWindow(value: unknown): value is CapsuleHistoryWindow {
+  return (
+    typeof value === 'string' && (CAPSULE_HISTORY_WINDOWS as readonly string[]).includes(value)
+  )
 }
 
 /** Rounds a floating-island scale to two decimals. */
@@ -91,6 +113,10 @@ export function parseSettings(raw: unknown): IslandSettings {
       typeof record.enableBotMonitor === 'boolean'
         ? record.enableBotMonitor
         : DEFAULT_SETTINGS.enableBotMonitor,
+    enableRemoteMonitor:
+      typeof record.enableRemoteMonitor === 'boolean'
+        ? record.enableRemoteMonitor
+        : DEFAULT_SETTINGS.enableRemoteMonitor,
     enableNotifications:
       typeof record.enableNotifications === 'boolean'
         ? record.enableNotifications
@@ -99,6 +125,10 @@ export function parseSettings(raw: unknown): IslandSettings {
     islandScale: isIslandScale(record.islandScale)
       ? roundIslandScale(record.islandScale)
       : DEFAULT_SETTINGS.islandScale,
+    sortMode: isSortMode(record.sortMode) ? record.sortMode : DEFAULT_SETTINGS.sortMode,
+    capsuleHistoryWindow: isCapsuleHistoryWindow(record.capsuleHistoryWindow)
+      ? record.capsuleHistoryWindow
+      : DEFAULT_SETTINGS.capsuleHistoryWindow,
     language: isUiLanguage(record.language) ? record.language : DEFAULT_SETTINGS.language
   }
 }
@@ -142,11 +172,13 @@ export function validateSettingsPatch(
         count++
         break
       case 'enableBotMonitor':
+      case 'enableRemoteMonitor':
       case 'enableNotifications':
         if (typeof value !== 'boolean') {
           return { ok: false, error: t(language, 'settingsError.boolean', { key }) }
         }
         if (key === 'enableBotMonitor') patch.enableBotMonitor = value
+        else if (key === 'enableRemoteMonitor') patch.enableRemoteMonitor = value
         else patch.enableNotifications = value
         count++
         break
@@ -166,6 +198,20 @@ export function validateSettingsPatch(
           return { ok: false, error: t(language, 'settingsError.scale') }
         }
         patch.islandScale = roundIslandScale(value)
+        count++
+        break
+      case 'sortMode':
+        if (!isSortMode(value)) {
+          return { ok: false, error: t(language, 'settingsError.sortMode') }
+        }
+        patch.sortMode = value
+        count++
+        break
+      case 'capsuleHistoryWindow':
+        if (!isCapsuleHistoryWindow(value)) {
+          return { ok: false, error: t(language, 'settingsError.capsuleHistoryWindow') }
+        }
+        patch.capsuleHistoryWindow = value
         count++
         break
       case 'language':
@@ -189,6 +235,7 @@ export function applySettingsPatch(
     visibility: patch.visibility ?? current.visibility,
     dockEdge: patch.dockEdge ?? current.dockEdge,
     enableBotMonitor: patch.enableBotMonitor ?? current.enableBotMonitor,
+    enableRemoteMonitor: patch.enableRemoteMonitor ?? current.enableRemoteMonitor,
     enableNotifications: patch.enableNotifications ?? current.enableNotifications,
     helperBinaryPath:
       patch.helperBinaryPath !== undefined
@@ -198,6 +245,11 @@ export function applySettingsPatch(
       patch.islandScale !== undefined && isIslandScale(patch.islandScale)
         ? roundIslandScale(patch.islandScale)
         : current.islandScale,
+    sortMode: patch.sortMode !== undefined && isSortMode(patch.sortMode) ? patch.sortMode : current.sortMode,
+    capsuleHistoryWindow:
+      patch.capsuleHistoryWindow !== undefined && isCapsuleHistoryWindow(patch.capsuleHistoryWindow)
+        ? patch.capsuleHistoryWindow
+        : current.capsuleHistoryWindow,
     language:
       patch.language !== undefined && isUiLanguage(patch.language)
         ? patch.language
@@ -210,9 +262,12 @@ export function settingsEqual(a: IslandSettings, b: IslandSettings): boolean {
     a.visibility === b.visibility &&
     a.dockEdge === b.dockEdge &&
     a.enableBotMonitor === b.enableBotMonitor &&
+    a.enableRemoteMonitor === b.enableRemoteMonitor &&
     a.enableNotifications === b.enableNotifications &&
     a.helperBinaryPath === b.helperBinaryPath &&
     a.islandScale === b.islandScale &&
+    a.sortMode === b.sortMode &&
+    a.capsuleHistoryWindow === b.capsuleHistoryWindow &&
     a.language === b.language
   )
 }

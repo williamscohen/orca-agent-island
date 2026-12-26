@@ -24,6 +24,9 @@
   --brand-bg: #222733;
   --brand-border: rgba(255, 255, 255, 0.14);
   --brand-ink: #f4f4f5;
+  --bot-bg: #2a3140;
+  --bot-ink: #dbe4f5;
+  --bot-border: rgba(255, 255, 255, 0.14);
 }
 
 .shell[data-theme="light"] {
@@ -50,6 +53,9 @@
   --brand-bg: #ffffff;
   --brand-border: rgba(15, 23, 42, 0.1);
   --brand-ink: #18181b;
+  --bot-bg: #eef2f9;
+  --bot-ink: #334155;
+  --bot-border: rgba(15, 23, 42, 0.1);
 }
 
 * {
@@ -75,7 +81,7 @@ body {
   display: flex;
   width: 100vw;
   height: 100vh;
-  padding: var(--shadow-pad, 16px);
+  padding: var(--pad-top, var(--shadow-pad, 16px)) var(--pad-right, var(--shadow-pad, 16px)) var(--pad-bottom, var(--shadow-pad, 16px)) var(--pad-left, var(--shadow-pad, 16px));
   align-items: center;
   justify-content: center;
   gap: var(--card-gap, 6px);
@@ -90,6 +96,19 @@ body {
 .shell[data-edge="top"],
 .shell[data-edge="bottom"] {
   flex-direction: column;
+}
+
+/* Free expanded placements keep the capsule anchored to its collapsed screen
+   position when the card would otherwise push the window against a work-area
+   edge; collapsed/docked payloads leave these flags off and stay centered. */
+.shell.has-capsule-offset-x .capsule {
+  align-self: flex-start;
+  margin-left: var(--capsule-offset-x, 0px);
+}
+
+.shell.has-capsule-offset-y .capsule {
+  align-self: flex-start;
+  margin-top: var(--capsule-offset-y, 0px);
 }
 
 /* Explicit card side wins over the dock-edge default so a freely placed
@@ -314,6 +333,21 @@ body {
   border-radius: 0;
 }
 
+/* Full-bleed brand PNGs (opaque / rounded-square app-icon tiles): fill the
+   whole circle like real Bot avatars, clipping the square corners/frame. */
+.avatar-brand-img.avatar-brand-fullbleed,
+.row-avatar.avatar-brand-img.avatar-brand-fullbleed {
+  box-shadow: none;
+}
+
+.avatar-brand-img.avatar-brand-fullbleed .avatar-img,
+.row-avatar.avatar-brand-img.avatar-brand-fullbleed .avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
 .avatar-emoji,
 .row-avatar.avatar-emoji {
   background: transparent;
@@ -324,6 +358,20 @@ body {
 .row-avatar.avatar-emoji .avatar-glyph {
   font-size: calc(var(--avatar-size, 28px) * 0.72);
   text-shadow: none;
+}
+
+.avatar-bot-fallback,
+.row-avatar.avatar-bot-fallback {
+  background-color: var(--bot-bg);
+  color: var(--bot-ink);
+  box-shadow: inset 0 0 0 1px var(--bot-border);
+}
+
+.bot-fallback-icon,
+.row-avatar .bot-fallback-icon {
+  display: block;
+  width: 62%;
+  height: 62%;
 }
 
 .slot[data-state="done"][data-unread="false"] .avatar,

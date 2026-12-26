@@ -20,10 +20,12 @@
 // call degrades to fewer fields instead of failing activation.
 
 import {
+  DEFAULT_SORT_MODE,
   type AgentState,
   type IslandCounts,
   type IslandItemView,
   type JumpTarget,
+  type SortMode,
   type UiLanguage
 } from './types'
 import {
@@ -96,6 +98,8 @@ export interface AgentStatusChangedPayload {
   paneKey: string
   terminalId?: string
   title?: string
+  /** Agent kind carried by the host row (e.g. synthesized workspace.created rows). */
+  agent?: string | null
   state: 'working' | 'blocked' | 'waiting' | 'done'
   receivedAt?: number
   outcome?: AgentEventOutcome
@@ -150,6 +154,7 @@ const EXACT_MATCH_ONLY_AGENT_WORDS: ReadonlySet<string> = new Set([
   'augment',
   'continue',
   'crush',
+  'cursor',
   'droid',
   'factory',
   'goose',
@@ -237,6 +242,8 @@ interface AgentEntry {
   /** Internal workspace filesystem path used only for local Bot-avatar
    *  matching in the worker; never copied into `IslandItemView` or snapshots. */
   workspacePath?: string
+  /** Bounded agent-name backfill attempts spent on this entry. */
+  backfillAttempts?: number
   /** True when `title` is the generic terminal-agent fallback; rendered in the
    *  current UI language on read so existing rows switch instantly. */
   titleFallback?: boolean
@@ -248,15 +255,39 @@ export interface AgentTrackerOptions {
   log?: (message: string) => void
   /** Called after any state mutation (debounce/post separately). */
   onChange?: (reason: string) => void
-  /** Cap on workspaces queried during a snapshot (default 32). */
+  /** Cap on workspaces queried during a snapshot (default 64, active first). */
   maxWorkspaces?: number
   /** Number of sessions requested from `agent.listSessions` (default 50). */
   sessionLimit?: number
+  /** Delays (ms) for bounded backfill retries after the immediate round
+   *  (default [1500, 5000]). */
+  backfillRetryDelaysMs?: readonly number[]
+  /** Hard cap on backfill rounds per entry (default 1 immediate + one per
+   *  retry delay + 1 state-change retry, i.e. 4 by default). */
+  maxBackfillAttempts?: number
+  /** Cooldown (ms) between `agent.listSessions` fallback lookups per
+   *  workspace (default 30 000). */
+  sessionLookupCooldownMs?: number
+  /** `limit` passed to the `agent.listSessions` fallback (default 20). */
+  sessionLookupLimit?: number
   /** Current UI language getter; defaults to zh-CN (tests/back-compat). */
   getLanguage?: () => UiLanguage
 }
 
 const TERMINAL_STATES: ReadonlySet<AgentState> = new Set(['done', 'failed'])
+const DEFAULT_MAX_WORKSPACES = 64
+const DEFAULT_BACKFILL_RETRY_DELAYS_MS = [1_500, 5_000] as const
+const DEFAULT_SESSION_LOOKUP_COOLDOWN_MS = 30_000
+const DEFAULT_SESSION_LOOKUP_LIMIT = 20
+
+interface WorkspaceBackfillState {
+  /** Last `agent.listSessions` fallback lookup for this workspace. */
+  lastSessionLookupAt: number | null
+  /** Pending delayed retry timers (cleared on remove/dispose). */
+  timers: Set<ReturnType<typeof setTimeout>>
+  /** Whether the bounded delayed retry set was already scheduled for this chain. */
+  retriesScheduled: boolean
+}
 
 export function isTerminalState(state: AgentState): boolean {
   return TERMINAL_STATES.has(state)
@@ -284,22 +315,36 @@ export function nextUnreadFlag(
   return previous.unread
 }
 
-/** Sort rank used by the panel and the helper hover card:
- *  Needs you/blocked > unread done > unread failed > working > waiting >
- *  failed (read) > done (read). */
-export function itemSortRank(item: Pick<IslandItemView, 'state' | 'unread'>): number {
-  if (item.state === 'blocked') return 0
-  if (item.state === 'done') return item.unread ? 1 : 6
-  if (item.state === 'failed') return item.unread ? 2 : 5
-  if (item.state === 'working') return 3
-  return 4 // waiting
+/** Sort tier shared by the panel, BotTracker and the helper snapshot.
+ *  - `status-recent` (default): needs you (`blocked`/`waiting`) > `working` >
+ *    unread `done`/`failed` > read `done`/`failed`.
+ *  - `unread-first`: needs you > unread `done`/`failed` > `working` > read
+ *    `done`/`failed`.
+ *  - `recent`: needs you > everything else.
+ *  Within a tier `sortItems` orders by `updatedAt` descending. */
+export function itemSortRank(
+  item: Pick<IslandItemView, 'state' | 'unread'>,
+  mode: SortMode = DEFAULT_SORT_MODE
+): number {
+  if (item.state === 'blocked' || item.state === 'waiting') return 0
+  const unreadFinished = item.unread && (item.state === 'done' || item.state === 'failed')
+  if (mode === 'recent') return 1
+  if (mode === 'unread-first') {
+    if (unreadFinished) return 1
+    if (item.state === 'working') return 2
+    return 3
+  }
+  if (item.state === 'working') return 1
+  if (unreadFinished) return 2
+  return 3
 }
 
 export function sortItems<T extends Pick<IslandItemView, 'state' | 'unread' | 'updatedAt' | 'id'>>(
-  items: readonly T[]
+  items: readonly T[],
+  mode: SortMode = DEFAULT_SORT_MODE
 ): T[] {
   return [...items].sort((a, b) => {
-    const rank = itemSortRank(a) - itemSortRank(b)
+    const rank = itemSortRank(a, mode) - itemSortRank(b, mode)
     if (rank !== 0) return rank
     if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
@@ -335,6 +380,11 @@ function str(value: unknown, max = 512): string {
 
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function positiveNum(value: unknown): number | null {
+  const valueNum = num(value)
+  return valueNum !== null && valueNum > 0 ? valueNum : null
 }
 
 function basename(path: string): string {
@@ -417,6 +467,10 @@ export class AgentTracker {
   private readonly onChange: ((reason: string) => void) | undefined
   private readonly maxWorkspaces: number
   private readonly sessionLimit: number
+  private readonly backfillRetryDelaysMs: number[]
+  private readonly maxBackfillAttempts: number
+  private readonly sessionLookupCooldownMs: number
+  private readonly sessionLookupLimit: number
   private readonly getLanguage: () => UiLanguage
   private readonly entries = new Map<string, AgentEntry>()
   private readonly workspaces = new Map<string, WorkspaceRow>()
@@ -426,17 +480,43 @@ export class AgentTracker {
   private sessionsById = new Map<string, SessionRow>()
   private readonly agentBackfillInFlight = new Set<string>()
   private readonly agentBackfillDirty = new Set<string>()
+  private readonly backfillStates = new Map<string, WorkspaceBackfillState>()
   private focusedWorkspaceId: string | null = null
   private initialized = false
+  private disposed = false
 
   constructor(options: AgentTrackerOptions) {
     this.host = options.host
     this.now = options.now ?? (() => Date.now())
     this.log = options.log ?? (() => {})
     this.onChange = options.onChange
-    this.maxWorkspaces = options.maxWorkspaces ?? 32
+    this.maxWorkspaces = options.maxWorkspaces ?? DEFAULT_MAX_WORKSPACES
     this.sessionLimit = options.sessionLimit ?? 50
+    this.backfillRetryDelaysMs = [
+      ...(options.backfillRetryDelaysMs ?? DEFAULT_BACKFILL_RETRY_DELAYS_MS)
+    ].filter((delay) => Number.isFinite(delay) && delay >= 0)
+    this.maxBackfillAttempts = Math.max(
+      1,
+      options.maxBackfillAttempts ?? 1 + this.backfillRetryDelaysMs.length + 1
+    )
+    this.sessionLookupCooldownMs = Math.max(
+      0,
+      options.sessionLookupCooldownMs ?? DEFAULT_SESSION_LOOKUP_COOLDOWN_MS
+    )
+    this.sessionLookupLimit = Math.max(
+      1,
+      Math.floor(options.sessionLookupLimit ?? DEFAULT_SESSION_LOOKUP_LIMIT)
+    )
     this.getLanguage = options.getLanguage ?? (() => 'zh-CN')
+  }
+
+  /** Stops pending backfill retry timers. Safe to call more than once. */
+  dispose(): void {
+    this.disposed = true
+    for (const state of this.backfillStates.values()) this.cancelBackfillTimers(state)
+    this.backfillStates.clear()
+    this.agentBackfillDirty.clear()
+    this.agentBackfillInFlight.clear()
   }
 
   /** Initial snapshot: workspaces, their agents, and session token counts. */
@@ -471,7 +551,9 @@ export class AgentTracker {
     let attempted = false
     if (workspaces.length > 0 && this.host.has('agents.list')) {
       attempted = true
-      const slice = workspaces.slice(0, this.maxWorkspaces)
+      // Active / recent workspaces first so newly created worktrees are not
+      // truncated away on hosts with many workspaces.
+      const slice = prioritizeWorkspaces(workspaces).slice(0, this.maxWorkspaces)
       for (const workspace of slice) {
         try {
           const rows = await this.callAgents(workspace.id)
@@ -505,8 +587,12 @@ export class AgentTracker {
       const key = this.entryIdForSnapshot(workspace?.id, agent)
       const prior = previous.get(key) ?? null
       const now = this.now()
-      const startedAt = agent.stateStartedAt > 0 ? agent.stateStartedAt : now
+      const startedAt = positiveNum(agent.stateStartedAt) ?? now
       const session = agent.sessionId ? sessions.get(agent.sessionId) : null
+      const sessionUpdatedAt = positiveNum(session?.updatedAt)
+      const workspaceActivityAt = positiveNum(workspace?.status?.lastActivityAt)
+      const stateStartedAt = positiveNum(agent.stateStartedAt)
+      const priorUpdatedAt = positiveNum(prior?.updatedAt)
       const workspaceName = workspace?.name
       const taskTitle = agent.task?.title?.trim() || ''
       const terminalTitle = agent.title?.trim() || ''
@@ -521,6 +607,26 @@ export class AgentTracker {
       const titleFallback = !(taskTitle || terminalTitle || explicitFallback)
       const subtitle = workspaceName && workspaceName !== title ? workspaceName : undefined
       const isTerminal = isTerminalState(state)
+      // Terminal entries use the true completion/activity time with a
+      // deterministic fallback chain; active entries use the most recent
+      // signal observed for the row (never a stale `now` overwrite).
+      let updatedAt: number
+      if (isTerminal) {
+        updatedAt =
+          sessionUpdatedAt ??
+          workspaceActivityAt ??
+          stateStartedAt ??
+          priorUpdatedAt ??
+          now
+      } else {
+        const activityCandidates = [
+          sessionUpdatedAt,
+          workspaceActivityAt,
+          stateStartedAt,
+          priorUpdatedAt
+        ].filter((value): value is number => value !== null)
+        updatedAt = activityCandidates.length > 0 ? Math.max(...activityCandidates) : now
+      }
       let unread: boolean
       if (prior) {
         const sameState = prior.state === state
@@ -540,7 +646,7 @@ export class AgentTracker {
         title,
         ...(titleFallback ? { titleFallback: true } : {}),
         startedAt,
-        updatedAt: now,
+        updatedAt,
         terminalTitle: terminalTitle || undefined,
         taskTitle: taskTitle || undefined,
         ...(subtitle ? { subtitle } : {}),
@@ -552,7 +658,7 @@ export class AgentTracker {
         ...(agent.sessionId ? { sessionId: agent.sessionId } : {}),
         ...(session ? { tokens: session.totalTokens, messageCount: session.messageCount } : {}),
         ...(prior?.paneKey ? { paneKey: prior.paneKey } : {}),
-        ...(isTerminal ? { finishedAt: prior?.finishedAt ?? now } : {}),
+        ...(isTerminal ? { finishedAt: prior?.finishedAt ?? updatedAt } : {}),
         ...(this.targetFor(workspace?.id, agent.terminalId, agent.sessionId)
           ? { target: this.targetFor(workspace?.id, agent.terminalId, agent.sessionId) }
           : {})
@@ -666,9 +772,12 @@ export class AgentTracker {
     }
   }
 
-  /** Resolves an agent name for an event: cached session first, then safe
-   *  word-boundary inference from the event's title/pane/terminal id. */
+  /** Resolves an agent name for an event: explicit row agent first, cached
+   *  session next, then safe word-boundary inference from the event's
+   *  title/pane/terminal id. */
   private agentNameForEvent(payload: AgentStatusChangedPayload): string | undefined {
+    const payloadAgent = typeof payload.agent === 'string' ? payload.agent.trim().slice(0, 128) : ''
+    if (payloadAgent) return payloadAgent
     if (payload.sessionId) {
       const sessionAgent = this.sessionsById.get(payload.sessionId)?.agent?.trim()
       if (sessionAgent) return sessionAgent
@@ -676,18 +785,45 @@ export class AgentTracker {
     return inferAgentKind(payload.title, payload.paneKey, payload.terminalId)
   }
 
-  /** Schedules one debounced read-only `agents.list({ workspaceId })` backfill
-   *  for event-only entries that still lack an agent name. Never blocks the
-   *  event loop and never throws; failures are logged quietly. If another
-   *  backfill need arrives while a request is in flight, a `dirty` flag makes
-   *  the in-flight request run one coalesced follow-up round instead of
-   *  dropping the newer entries. */
+  private pendingBackfillEntries(workspaceId: string): AgentEntry[] {
+    const out: AgentEntry[] = []
+    for (const entry of this.entries.values()) {
+      if (entry.agent) continue
+      if (entry.workspaceId !== workspaceId) continue
+      out.push(entry)
+    }
+    return out
+  }
+
+  private entriesWithBackfillBudget(workspaceId: string): AgentEntry[] {
+    return this.pendingBackfillEntries(workspaceId).filter(
+      (entry) => (entry.backfillAttempts ?? 0) < this.maxBackfillAttempts
+    )
+  }
+
+  /** Schedules one debounced read-only backfill for a workspace. Immediate
+   *  rounds are coalesced through the in-flight + dirty flags, and each
+   *  unresolved entry gets a bounded number of attempts (immediate + delayed
+   *  retries + state-change/new-event retries) so repeated events can never
+   *  loop forever. Never blocks the event loop and never throws; failures are
+   *  logged quietly. */
   private scheduleAgentBackfill(workspaceId: string): void {
-    if (!this.host.has('agents.list')) return
+    if (this.disposed) return
+    if (!this.host.has('agents.list') && !this.host.has('agent.listSessions')) return
+    if (this.entriesWithBackfillBudget(workspaceId).length === 0) return
+    let state = this.backfillStates.get(workspaceId)
+    if (!state) {
+      state = { lastSessionLookupAt: null, timers: new Set(), retriesScheduled: false }
+      this.backfillStates.set(workspaceId, state)
+      // Drop any dirty mark left over from an earlier, finished chain.
+      this.agentBackfillDirty.delete(workspaceId)
+    }
     if (this.agentBackfillInFlight.has(workspaceId)) {
       this.agentBackfillDirty.add(workspaceId)
       return
     }
+    // Any dirty mark left here belongs to a chain that already finished.
+    this.agentBackfillDirty.delete(workspaceId)
     this.agentBackfillInFlight.add(workspaceId)
     void Promise.resolve().then(() => this.drainAgentBackfill(workspaceId))
   }
@@ -696,10 +832,19 @@ export class AgentTracker {
     try {
       let firstRound = true
       for (;;) {
+        if (this.disposed) break
         // Keep a dirty mark that arrived before this round started (or while
         // the previous request was in flight) so one follow-up round runs.
         if (!firstRound) this.agentBackfillDirty.delete(workspaceId)
         firstRound = false
+        const budgeted = this.entriesWithBackfillBudget(workspaceId)
+        if (budgeted.length === 0) {
+          this.agentBackfillDirty.delete(workspaceId)
+          break
+        }
+        for (const entry of budgeted) {
+          entry.backfillAttempts = (entry.backfillAttempts ?? 0) + 1
+        }
         try {
           await this.backfillWorkspaceAgents(workspaceId)
         } catch (error) {
@@ -709,13 +854,97 @@ export class AgentTracker {
       }
     } finally {
       this.agentBackfillInFlight.delete(workspaceId)
+      this.afterBackfillDrain(workspaceId)
     }
   }
 
+  private afterBackfillDrain(workspaceId: string): void {
+    if (this.disposed) return
+    const state = this.backfillStates.get(workspaceId)
+    if (!state) return
+    const budgeted = this.entriesWithBackfillBudget(workspaceId)
+    if (budgeted.length === 0) {
+      if (this.pendingBackfillEntries(workspaceId).length === 0) {
+        this.clearBackfillState(workspaceId)
+      } else {
+        // Every remaining unresolved entry is out of attempts: stop timers.
+        this.cancelBackfillTimers(state)
+        state.retriesScheduled = false
+      }
+      return
+    }
+    // A brand-new entry (first attempt) opens a fresh delayed-retry set once
+    // the previous chain's timers have all fired.
+    if (
+      state.retriesScheduled &&
+      state.timers.size === 0 &&
+      this.backfillRetryDelaysMs.length > 0 &&
+      budgeted.some((entry) => (entry.backfillAttempts ?? 0) <= 1)
+    ) {
+      state.retriesScheduled = false
+    }
+    if (state.retriesScheduled) return
+    state.retriesScheduled = true
+    for (const delay of this.backfillRetryDelaysMs) {
+      this.scheduleBackfillTimer(workspaceId, state, delay)
+    }
+  }
+
+  private scheduleBackfillTimer(
+    workspaceId: string,
+    state: WorkspaceBackfillState,
+    delay: number
+  ): void {
+    const timer = setTimeout(() => {
+      state.timers.delete(timer)
+      if (this.disposed) return
+      if (this.backfillStates.get(workspaceId) !== state) return
+      if (this.entriesWithBackfillBudget(workspaceId).length === 0) {
+        if (this.pendingBackfillEntries(workspaceId).length === 0) {
+          this.clearBackfillState(workspaceId)
+        }
+        return
+      }
+      this.scheduleAgentBackfill(workspaceId)
+    }, delay)
+    const handle = timer as unknown as { unref?: () => void }
+    if (typeof handle.unref === 'function') handle.unref()
+    state.timers.add(timer)
+  }
+
+  private cancelBackfillTimers(state: WorkspaceBackfillState): void {
+    for (const timer of state.timers) clearTimeout(timer)
+    state.timers.clear()
+  }
+
+  private clearBackfillState(workspaceId: string): void {
+    const state = this.backfillStates.get(workspaceId)
+    this.agentBackfillDirty.delete(workspaceId)
+    if (!state) return
+    this.cancelBackfillTimers(state)
+    this.backfillStates.delete(workspaceId)
+  }
+
+  private async listWorkspaceSessions(workspaceId: string): Promise<SessionRow[]> {
+    const result = await this.host.call<Record<string, unknown>>('agent.listSessions', {
+      workspaceId,
+      limit: this.sessionLookupLimit
+    })
+    const list = isRecord(result) && Array.isArray(result.sessions) ? result.sessions : []
+    const out: SessionRow[] = []
+    for (const raw of list) {
+      const row = parseSessionRow(raw)
+      // Never bind a session that explicitly belongs to another workspace.
+      if (row && row.workspaceId === workspaceId) out.push(row)
+    }
+    return out
+  }
+
   private async backfillWorkspaceAgents(workspaceId: string): Promise<void> {
-    if (!this.host.has('agents.list')) return
-    const rows = await this.callAgents(workspaceId)
+    if (this.disposed) return
+    const rows = this.host.has('agents.list') ? await this.callAgents(workspaceId) : []
     let changed = false
+    const unresolved: AgentEntry[] = []
     for (const entry of this.entries.values()) {
       if (entry.agent) continue
       if (entry.workspaceId !== workspaceId) continue
@@ -727,9 +956,66 @@ export class AgentTracker {
         return rowTitle === entry.title.trim() || rowTitle === entry.terminalTitle?.trim()
       })
       const agentName = match?.agent?.trim()
-      if (!agentName) continue
-      entry.agent = agentName
-      changed = true
+      if (agentName) {
+        entry.agent = agentName.slice(0, 128)
+        changed = true
+      } else {
+        unresolved.push(entry)
+      }
+    }
+    if (unresolved.length > 0 && this.host.has('agent.listSessions')) {
+      const state = this.backfillStates.get(workspaceId)
+      const now = this.now()
+      const last = state?.lastSessionLookupAt ?? null
+      const coolingDown =
+        last !== null && now >= last && now - last < this.sessionLookupCooldownMs
+      if (state && !coolingDown) {
+        state.lastSessionLookupAt = now
+        try {
+          const sessions = await this.listWorkspaceSessions(workspaceId)
+          for (const session of sessions) this.sessionsById.set(session.sessionId, session)
+          const bySessionId = new Map<string, SessionRow>()
+          const byTitle = new Map<string, SessionRow[]>()
+          for (const session of sessions) {
+            if (!bySessionId.has(session.sessionId)) bySessionId.set(session.sessionId, session)
+            const title = session.title.trim()
+            if (!title) continue
+            const list = byTitle.get(title)
+            if (list) list.push(session)
+            else byTitle.set(title, [session])
+          }
+          const entryTitleCounts = new Map<string, number>()
+          for (const entry of unresolved) {
+            for (const title of entryBackfillTitles(entry)) {
+              entryTitleCounts.set(title, (entryTitleCounts.get(title) ?? 0) + 1)
+            }
+          }
+          for (const entry of unresolved) {
+            let agentName = entry.sessionId
+              ? (bySessionId.get(entry.sessionId)?.agent.trim() ?? '')
+              : ''
+            if (!agentName) {
+              // Explicit unique title match only: the title must identify one
+              // pending entry and one session in this workspace.
+              const candidates = new Set<string>()
+              for (const title of entryBackfillTitles(entry)) {
+                if ((entryTitleCounts.get(title) ?? 0) !== 1) continue
+                const sessionMatches = byTitle.get(title)
+                if (!sessionMatches || sessionMatches.length !== 1) continue
+                const candidate = sessionMatches[0].agent.trim()
+                if (candidate) candidates.add(candidate)
+              }
+              if (candidates.size === 1) agentName = [...candidates][0]
+            }
+            if (agentName) {
+              entry.agent = agentName.slice(0, 128)
+              changed = true
+            }
+          }
+        } catch (error) {
+          this.log(`agent.listSessions 回填失败：${describeError(error)}`)
+        }
+      }
     }
     if (changed) this.emitChange('agent-backfill')
   }
@@ -872,7 +1158,10 @@ export class AgentTracker {
         entry.target = { type: 'workspace', workspaceId: entry.workspaceId }
       }
     }
-    if (isNew && !entry.agent && entry.workspaceId) {
+    if (!entry.agent && entry.workspaceId) {
+      // Not limited to brand-new entries: the first event can race ahead of
+      // agents.list detection, and later events (e.g. a state change) retry
+      // within the bounded per-entry attempt budget.
       this.scheduleAgentBackfill(entry.workspaceId)
     }
 
@@ -906,18 +1195,28 @@ export class AgentTracker {
     }
     this.emitChange('workspace-created')
     if (!this.host.has('agents.list')) return
+    let filledExisting = false
     try {
       const rows = await this.callAgents(listedId)
       for (const agent of rows) {
         if (!agent.terminalId) continue
         const id = `agent:${listedId}:${agent.terminalId}`
-        if (this.entries.has(id)) continue
+        const existing = this.entries.get(id)
+        if (existing) {
+          const agentName = agent.agent?.trim()
+          if (!existing.agent && agentName) {
+            existing.agent = agentName.slice(0, 128)
+            filledExisting = true
+          }
+          continue
+        }
         const event: AgentStatusChangedPayload = {
           workspaceId: payload.workspaceId,
           workspaceListId: listedId,
           paneKey: agent.terminalId,
           terminalId: agent.terminalId,
           ...(agent.title ? { title: agent.title } : {}),
+          ...(agent.agent ? { agent: agent.agent } : {}),
           state: agent.state,
           receivedAt: this.now(),
           ...(agent.stateStartedAt > 0
@@ -930,12 +1229,14 @@ export class AgentTracker {
     } catch (error) {
       this.log(`新工作区 agents.list 失败：${describeError(error, this.getLanguage())}`)
     }
+    if (filledExisting) this.emitChange('agent-backfill')
   }
 
   /** `workspace.removed`: drop the workspace and its agent entries. */
   handleWorkspaceRemoved(payload: WorkspaceRemovedPayload): void {
     const id = this.resolveWorkspaceId(payload.workspaceId, payload.workspaceListId)
     if (!id) return
+    this.clearBackfillState(id)
     this.workspaces.delete(id)
     let changed = false
     for (const [entryId, entry] of this.entries) {
@@ -1090,6 +1391,49 @@ export class AgentTracker {
 
 function nowWithin(timestamp: number, now: number, windowMs: number): boolean {
   return now - timestamp <= windowMs
+}
+
+/** Orders workspaces for snapshot queries: non-inactive status first, then
+ *  workspaces with terminals, then most recent activity, preserving the host
+ *  order on ties. */
+function prioritizeWorkspaces(workspaces: readonly WorkspaceRow[]): WorkspaceRow[] {
+  return workspaces
+    .map((workspace, index) => ({ workspace, index }))
+    .sort((a, b) => {
+      const aActive =
+        a.workspace.status !== undefined && a.workspace.status.state !== 'inactive' ? 1 : 0
+      const bActive =
+        b.workspace.status !== undefined && b.workspace.status.state !== 'inactive' ? 1 : 0
+      if (aActive !== bActive) return bActive - aActive
+      const aTerminals = (a.workspace.status?.terminalCount ?? 0) > 0 ? 1 : 0
+      const bTerminals = (b.workspace.status?.terminalCount ?? 0) > 0 ? 1 : 0
+      if (aTerminals !== bTerminals) return bTerminals - aTerminals
+      const aLast = a.workspace.status?.lastActivityAt ?? Number.NEGATIVE_INFINITY
+      const bLast = b.workspace.status?.lastActivityAt ?? Number.NEGATIVE_INFINITY
+      if (aLast !== bLast) return bLast - aLast
+      return a.index - b.index
+    })
+    .map((item) => item.workspace)
+}
+
+function entryBackfillTitles(
+  entry: Pick<AgentEntry, 'title' | 'terminalTitle' | 'workspaceName' | 'sessionId' | 'titleFallback'>
+): string[] {
+  const titles = new Set<string>()
+  const terminalTitle = entry.terminalTitle?.trim()
+  if (terminalTitle) titles.add(terminalTitle)
+  const title = entry.title.trim()
+  // Never treat generic fallbacks (workspace name, session id, placeholder)
+  // as a title that could bind a session.
+  if (
+    title &&
+    !entry.titleFallback &&
+    title !== entry.workspaceName?.trim() &&
+    title !== entry.sessionId?.trim()
+  ) {
+    titles.add(title)
+  }
+  return [...titles]
 }
 
 function describeError(error: unknown, language: UiLanguage = 'zh-CN'): string {

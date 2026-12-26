@@ -124,7 +124,7 @@
   tokens?: number
   messageCount?: number
   finishedAt?: number
-  target?: JumpTarget        // { type:'terminal', terminalId, workspaceId? } | { type:'workspace', workspaceId } | { type:'bot_chat', bot, chatId }
+  target?: JumpTarget        // { type:'terminal', terminalId, workspaceId?, environment? } | { type:'workspace', workspaceId, environment? } | { type:'bot_chat', bot, chatId?, environment?, botId?, environmentId?, workspaceId? }
   question?: string          // Bot Needs you 的提问/描述
   botName?: string
   itemNumber?: number
@@ -133,6 +133,8 @@
   avatarEmoji?: string        // 最多 16 个 UTF-16 码元，不含控制字符
 }
 ```
+
+`bot_chat` 目标中，`bot` 必填；本地目标（无 `environment`）必须带非空安全 `chatId`，远程目标（`environment` 为合法选择器）可省略 `chatId` 以表示打开/聚焦该远程 Bot 的本地桌面窗口；`botId`、`environmentId`、`workspaceId` 可选，均须为非空安全文本（1..256/512 字符、无控制字符），`chatId` 还不能以 `-` 开头。远程行的去重/历史折叠优先使用 `environmentId`（`env:<id>`），缺少时回退 `environment` 选择器，使 BotTracker 的 `runtime:<id>` 与 RemoteTracker 的环境名跨写法保持一致。
 
 Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json`，绝不访问网络、绝不把 SVG 传入 Web UI；面向 UI 的品牌图标由两部分组成：10 个 Worker 面板与 Helper 各自编译内联的原版 SVG 常量（不经过头像 data URI），以及 35 个构建期嵌入 PNG（`avatarKey = 'brand:<key>'`，经既有 avatar 通道下发 data URI，同样适用于无本地头像/emoji 的 Bot 条目）。`AgentTracker` 条目在 `island.state` 与 `island.jump` 中复用同一富化方法：按工作区目录边界/名称匹配本地 Bot，补齐 `botName`、头像字段，并把缺失或仅有 `workspace` 回退目标的 `target` 升级为 `{ type: "bot_chat", bot, chatId }`（后续事件带入 `terminalId` 时同样把 `workspace` 回退目标升级为终端目标），使面板展示与点击跳转目标一致。Agent 名称优先取事件 `agent` 字段或 `listSessions` 会话元数据，缺失时按标题/`paneKey`/`terminalId` 做安全词边界推断（跳过路径样式文本）；新建非 Bot 条目仍缺 agent 时按 `workspaceId` 去抖、非阻塞、只读调用 `agents.list({ workspaceId })` 回填，匹配 `terminalId`/`sessionId`/标题，错误只记录通用日志。`island.state` 输出前会按 canonical Bot chatId 合并重复条目：同一 chatId 存在 `bot_item` 时抑制非失败 Agent 与重复 Bot 会话；存在 `bot_chat` 时优先保留活跃/未读/最新 Agent 并合并真实标题、副标题、Bot 名称等字段；同一 Bot 的历史已读 `done` 条目折叠为最新一条且在同 Bot 有活跃/未读/失败条目时隐藏，失败项始终保留。`mascot:<ID>` 对应 Orca 安装资源中的透明 WebP，`upload:<version>:<digest>` 对应 Bot 目录内上传的 PNG，旧式 emoji 进入 `avatarEmoji`；`fitSnapshotMessage()` 与 Rust 解码器都会严格校验这些字段，非法值被丢弃而不是原样下发。
 
@@ -228,11 +230,29 @@ Worker 动作：`orca window focus main --json` → host `terminal.focus`（失�
 
 ### `open_bot_chat`
 
+远程 Bot（无 `chatId`，通过 `itemId` 关联条目）：
+
+```json
+{ "type": "open_bot_chat", "itemId": "remote:agent:remote-a:pane-bot", "bot": "RemoteAlpha" }
+```
+
+本地 Bot 会话（带 `chatId`）：
+
 ```json
 { "type": "open_bot_chat", "itemId": "bot:item:reviewer:7", "bot": "reviewer", "chatId": "chat-9" }
 ```
 
-`bot`、`chatId` 必填；`itemId` 可选。Worker 动作：`orca window focus main --json` → `orca bot chats open <chat-id> --bot <name> --focus --json`。
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `bot` | 是 | 非空安全文本（1..256 字符，无控制字符） |
+| `chatId` | 否 | 提供时必须为非空安全文本（1..512 字符，无控制字符、不能以 `-` 开头）；仅当 `itemId` 存在时允许省略（用于打开/聚焦远程 Bot 窗口） |
+| `itemId` | 否 | 非空安全文本（无控制字符）；若提供，Worker 会先清除该条目的未读标记，并从该条目的跳转目标补全远程 `environment`/`botId`/`environmentId`/`workspaceId` 等信息 |
+
+Worker 动作：
+
+- **本地 Bot 会话**（无远程环境）：既有流程为 `orca window focus main --json` → `orca bot chats open <chat-id> --bot <name> --focus --json`；若 `orca window list --json` 中存在存活的本地 Bot 副窗口 claim（`hostId: "local"`，按 `botId`/`workspaceId`/标题匹配），则先聚焦该副窗口（不先抢回主窗口）再打开会话，副窗口聚焦失败时回退主窗口流程。
+- **远程 Bot**（有 `environment`）：不先聚焦本地主窗口。若带 `chatId`，best-effort 调用 `orca bot chats open <chat-id> --bot <name> --environment <selector> --focus --json`（失败仍继续打开/聚焦本机桌面窗口）；随后用 `orca window list --json` 查找存活且 claim 指向 `runtime:<environmentId>` 并匹配 `botId`/`homeWorkspaceKey`（或标题匹配）的 Bot 窗口并聚焦；若没有独立副窗口但存活主窗口的 `view.activeWorkspace` 恰好是该远程工作区，则聚焦主窗口；否则调用 `orca open --new-window --bot <botId|bot> [--host runtime:<environmentId>] --json` 打开本地 Bot 窗口（`environmentId` 未知时回退原始 `environment` selector）。
+- 既无 `chatId` 又无法从 `itemId` 条目补全远程环境的目标会被 `isJumpTarget` 干净拒绝并返回 `invalid_target`，不会抛出未捕获异常。Rust Helper 与 TS Worker 均接受该消息省略 `chatId`；Rust 侧序列化时省略 `"chatId"` 字段。
 
 ### `dismiss_done`
 

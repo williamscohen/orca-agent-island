@@ -215,8 +215,8 @@ pub enum JumpTarget {
     },
     BotChat {
         bot: String,
-        #[serde(rename = "chatId")]
-        chat_id: String,
+        #[serde(rename = "chatId", skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
 }
 
@@ -388,8 +388,8 @@ pub enum HelperMessage {
         #[serde(rename = "itemId", skip_serializing_if = "Option::is_none")]
         item_id: Option<String>,
         bot: String,
-        #[serde(rename = "chatId")]
-        chat_id: String,
+        #[serde(rename = "chatId", skip_serializing_if = "Option::is_none")]
+        chat_id: Option<String>,
     },
     DismissDone {
         #[serde(rename = "itemId", skip_serializing_if = "Option::is_none")]
@@ -660,12 +660,34 @@ fn parse_target(v: &Value) -> Option<JumpTarget> {
         }
         "bot_chat" => {
             let bot = parse_text(map.get("bot")?, MAX_NAME_CHARS)?;
-            let chat_id = parse_text(map.get("chatId")?, MAX_ID_CHARS)?;
-            if bot.is_empty() || chat_id.is_empty() {
-                None
-            } else {
-                Some(JumpTarget::BotChat { bot, chat_id })
+            if bot.trim().is_empty() {
+                return None;
             }
+            let environment = match map.get("environment") {
+                None => None,
+                Some(v) => {
+                    let s = parse_text(v, MAX_ID_CHARS)?;
+                    if s.trim().is_empty() || s.trim().starts_with('-') {
+                        return None;
+                    }
+                    Some(s)
+                }
+            };
+            let chat_id = match map.get("chatId") {
+                None => None,
+                Some(v) => {
+                    let s = parse_text(v, MAX_ID_CHARS)?;
+                    if s.trim().is_empty() || s.trim().starts_with('-') {
+                        return None;
+                    }
+                    Some(s)
+                }
+            };
+            // Remote bot_chat targets may omit chatId; local ones must keep it.
+            if chat_id.is_none() && environment.is_none() {
+                return None;
+            }
+            Some(JumpTarget::BotChat { bot, chat_id })
         }
         _ => None,
     }
@@ -1262,9 +1284,17 @@ mod tests {
                 HelperMessage::OpenBotChat {
                     item_id: Some("i2".into()),
                     bot: "bot".into(),
-                    chat_id: "c1".into(),
+                    chat_id: Some("c1".into()),
                 },
                 json!({"type":"open_bot_chat","itemId":"i2","bot":"bot","chatId":"c1"}),
+            ),
+            (
+                HelperMessage::OpenBotChat {
+                    item_id: Some("i2b".into()),
+                    bot: "RemoteAlpha".into(),
+                    chat_id: None,
+                },
+                json!({"type":"open_bot_chat","itemId":"i2b","bot":"RemoteAlpha"}),
             ),
             (
                 HelperMessage::DismissDone {
@@ -1515,6 +1545,86 @@ mod tests {
                 "avatarBg" => json!("#123abc"),
                 _ => json!("🤖"),
             };
+        }
+    }
+
+    #[test]
+    fn decode_snapshot_accepts_chatless_remote_bot_chat_target() {
+        let counts = json!({"working":1,"blocked":0,"waiting":0,"done":0,"failed":0,"unreadDone":0,"needsYou":0,"total":1});
+        let frame = |target: Value| {
+            json!({
+                "type": "snapshot", "seq": 4, "generatedAt": 1000.0,
+                "counts": counts.clone(),
+                "items": [{
+                    "id": "remote:agent:remote-a:pane-bot",
+                    "kind": "bot", "source": "terminal",
+                    "state": "working", "unread": false,
+                    "title": "RemoteAlpha",
+                    "startedAt": 1.0, "updatedAt": 2.0, "elapsedMs": 0.0,
+                    "botName": "RemoteAlpha",
+                    "target": target
+                }]
+            })
+        };
+        let remote_no_chat = frame(json!({
+            "type": "bot_chat",
+            "bot": "RemoteAlpha",
+            "environment": "remote-a",
+            "botId": "bot-1",
+            "environmentId": "env-a",
+            "workspaceId": "wt-1"
+        }));
+        match decode_worker_line(remote_no_chat.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Snapshot(snapshot) => {
+                assert_eq!(
+                    snapshot.items[0].target,
+                    Some(JumpTarget::BotChat {
+                        bot: "RemoteAlpha".into(),
+                        chat_id: None
+                    })
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let remote_with_chat = frame(json!({
+            "type": "bot_chat", "bot": "RemoteAlpha",
+            "chatId": "chat-1", "environment": "remote-a"
+        }));
+        match decode_worker_line(remote_with_chat.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Snapshot(snapshot) => {
+                assert_eq!(
+                    snapshot.items[0].target,
+                    Some(JumpTarget::BotChat {
+                        bot: "RemoteAlpha".into(),
+                        chat_id: Some("chat-1".into())
+                    })
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let local_with_chat =
+            frame(json!({"type": "bot_chat", "bot": "LocalBot", "chatId": "chat-1"}));
+        assert!(decode_worker_line(local_with_chat.to_string().as_bytes()).is_ok());
+
+        for bad in [
+            json!({"type": "bot_chat", "bot": "LocalBot"}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": ""}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": "   "}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": 42}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": "-flag"}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": "remote-a", "chatId": ""}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": "remote-a", "chatId": "-flag"}),
+            json!({"type": "bot_chat", "bot": "", "environment": "remote-a"}),
+            json!({"type": "bot_chat", "bot": "   ", "environment": "remote-a"}),
+            json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": "x".repeat(MAX_ID_CHARS + 1)}),
+        ] {
+            assert_eq!(
+                decode_worker_line(frame(bad.clone()).to_string().as_bytes()),
+                Err(DecodeError::InvalidField("invalid_item")),
+                "target {bad}"
+            );
         }
     }
 }

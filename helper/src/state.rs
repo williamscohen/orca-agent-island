@@ -600,14 +600,14 @@ mod tests {
 
         it.target = Some(JumpTarget::BotChat {
             bot: "bot".into(),
-            chat_id: "chat-1".into(),
+            chat_id: Some("chat-1".into()),
         });
         assert_eq!(
             jump_message_for_item(&it).unwrap(),
             HelperMessage::OpenBotChat {
                 item_id: Some("i1".into()),
                 bot: "bot".into(),
-                chat_id: "chat-1".into()
+                chat_id: Some("chat-1".into())
             }
         );
 
@@ -977,6 +977,43 @@ mod tests {
         assert!(state.apply(reset).layout_dirty);
         assert_eq!(state.config.position, None);
         assert!(state.set_position(None) == false);
+    }
+
+    #[test]
+    fn chatless_remote_bot_jump_omits_chat_id() {
+        let mut it = item("i5");
+        it.kind = "bot".into();
+        it.source = "terminal".into();
+        it.target = Some(JumpTarget::BotChat {
+            bot: "RemoteAlpha".into(),
+            chat_id: None,
+        });
+        let msg = jump_message_for_item(&it).unwrap();
+        assert_eq!(
+            msg,
+            HelperMessage::OpenBotChat {
+                item_id: Some("i5".into()),
+                bot: "RemoteAlpha".into(),
+                chat_id: None
+            }
+        );
+        let line = msg.to_line();
+        assert_eq!(
+            line,
+            "{\"type\":\"open_bot_chat\",\"itemId\":\"i5\",\"bot\":\"RemoteAlpha\"}\n"
+        );
+        assert!(!line.contains("chatId"));
+
+        let with_chat = HelperMessage::OpenBotChat {
+            item_id: None,
+            bot: "LocalBot".into(),
+            chat_id: Some("chat-1".into()),
+        }
+        .to_line();
+        assert_eq!(
+            with_chat,
+            "{\"type\":\"open_bot_chat\",\"bot\":\"LocalBot\",\"chatId\":\"chat-1\"}\n"
+        );
     }
 
     #[test]

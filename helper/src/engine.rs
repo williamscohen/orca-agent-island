@@ -4,13 +4,18 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::Value;
+
 use crate::ipc::{parse_ipc, IpcCommand};
-use crate::layout::CardSide;
+use crate::layout::{CardSide, EdgePads};
 use crate::protocol::{HelperMessage, WorkerMessage};
 use crate::state::{
     dismiss_all_message, dismiss_message_for_item, jump_message_for_item, SessionState,
 };
-use crate::ui::{apply_state_script_with_card_side, set_avatar_script};
+use crate::ui::{
+    apply_state_script_with_layout_offsets, build_state_payload_with_layout_offsets,
+    set_avatar_script,
+};
 
 /// First retry delay after a webview failure.
 pub const REBUILD_BACKOFF_FIRST_MS: f64 = 300.0;
@@ -60,10 +65,21 @@ pub struct Engine {
     pub next_rebuild_at_ms: Option<f64>,
     snapshot_received_at_ms: f64,
     last_ui_seq: Option<u64>,
-    last_ui_script: Option<String>,
+    /// Visible signature of the last `applyState` payload pushed to the page.
+    /// `seq`/`generatedAt` and terminal elapsed drift do not affect it, so a
+    /// snapshot with no visible change does not re-render the webview.
+    last_ui_signature: Option<String>,
     /// Platform-provided card direction (depends on monitor work area for free
     /// positions); defaults to the dock edge's natural side when unset.
     card_side_override: Option<CardSide>,
+    /// Outer padding chosen by the platform placement for the current monitor
+    /// and flush/snap state; mirrored into UI metrics when unset falls back to
+    /// the dock-edge defaults.
+    edge_pads: Option<EdgePads>,
+    /// Optional cross-axis capsule offsets from the expanded free placement;
+    /// mirrored into UI metrics so `.shell` keeps the capsule anchored.
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
     /// Avatars already injected into the current webview lifetime.
     sent_avatars: BTreeMap<String, String>,
 }
@@ -85,8 +101,11 @@ impl Engine {
             next_rebuild_at_ms: None,
             snapshot_received_at_ms: 0.0,
             last_ui_seq: None,
-            last_ui_script: None,
+            last_ui_signature: None,
             card_side_override: None,
+            edge_pads: None,
+            capsule_offset_x: None,
+            capsule_offset_y: None,
             sent_avatars: BTreeMap::new(),
         }
     }
@@ -96,7 +115,45 @@ impl Engine {
     pub fn set_card_side(&mut self, card_side: CardSide) {
         if self.card_side_override != Some(card_side) {
             self.card_side_override = Some(card_side);
-            self.last_ui_script = None;
+            self.last_ui_signature = None;
+        }
+    }
+
+    /// Record the outer padding chosen by platform layout for the current
+    /// flush/snap state, mirrored into the `applyState` metrics payload.
+    pub fn set_edge_pads(&mut self, pads: EdgePads) {
+        if self.edge_pads != Some(pads) {
+            self.edge_pads = Some(pads);
+            self.last_ui_signature = None;
+        }
+    }
+
+    /// Outer padding currently in effect: the last platform placement, or the
+    /// dock-edge defaults before the first sync.
+    pub fn effective_edge_pads(&self) -> EdgePads {
+        self.edge_pads.unwrap_or_else(|| {
+            crate::layout::default_pads_for(
+                self.state.config.dock_edge,
+                self.state.config.position,
+                self.state.config.scale,
+            )
+        })
+    }
+
+    /// Record the optional cross-axis capsule offsets chosen by platform
+    /// layout for an expanded free placement.
+    pub fn set_capsule_offsets(&mut self, offset_x: Option<f64>, offset_y: Option<f64>) {
+        let sanitize = |value: Option<f64>| {
+            value
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.max(0.0))
+        };
+        let offset_x = sanitize(offset_x);
+        let offset_y = sanitize(offset_y);
+        if self.capsule_offset_x != offset_x || self.capsule_offset_y != offset_y {
+            self.capsule_offset_x = offset_x;
+            self.capsule_offset_y = offset_y;
+            self.last_ui_signature = None;
         }
     }
 
@@ -128,12 +185,12 @@ impl Engine {
         self.webview_ready = false;
         self.last_heartbeat_ms = None;
         self.page_started_at_ms = Some(now_ms);
-        self.last_ui_script = None;
+        self.last_ui_signature = None;
         self.sent_avatars.clear();
     }
 
     /// Build the `applyState` script for the current state, or `None` when the
-    /// rendered payload has not changed since the last push. `receivedAtLocal`
+    /// visible payload has not changed since the last push. `receivedAtLocal`
     /// is pinned to when the snapshot arrived so elapsed timers do not reset.
     pub fn ui_script(&mut self, now_ms: f64) -> Option<String> {
         let seq = self.state.snapshot.as_ref().map(|snapshot| snapshot.seq);
@@ -146,16 +203,37 @@ impl Engine {
         let card_side = self
             .card_side_override
             .unwrap_or_else(|| crate::layout::default_card_side(self.state.config.dock_edge));
-        let script = apply_state_script_with_card_side(
+        let island_visible = self.state.should_show();
+        let pads = self.effective_edge_pads();
+        let payload = build_state_payload_with_layout_offsets(
             &self.state,
-            self.state.should_show(),
+            island_visible,
             self.snapshot_received_at_ms,
             card_side,
+            pads,
+            self.capsule_offset_x,
+            self.capsule_offset_y,
         );
-        if self.last_ui_script.as_deref() == Some(script.as_str()) {
-            return None;
+        let signature = visible_state_signature(&payload);
+        if let (Some(last), Some(current)) =
+            (self.last_ui_signature.as_deref(), signature.as_deref())
+        {
+            if last == current {
+                return None;
+            }
         }
-        self.last_ui_script = Some(script.clone());
+        let script = apply_state_script_with_layout_offsets(
+            &self.state,
+            island_visible,
+            self.snapshot_received_at_ms,
+            card_side,
+            pads,
+            self.capsule_offset_x,
+            self.capsule_offset_y,
+        );
+        // `None` means the payload could not be serialized for comparison; it
+        // is never cached, so the next call also pushes unconditionally.
+        self.last_ui_signature = signature;
         Some(script)
     }
 
@@ -186,7 +264,7 @@ impl Engine {
                 self.page_started_at_ms = None;
                 self.consecutive_failures = 0;
                 self.next_rebuild_at_ms = None;
-                self.last_ui_script = None;
+                self.last_ui_signature = None;
                 self.sent_avatars.clear();
                 fx.page_ready = true;
                 fx.ui = true;
@@ -320,6 +398,39 @@ impl Engine {
         }
         fx
     }
+}
+
+/// Canonical signature of the parts of an `applyState` payload the page can
+/// actually show. `receivedAtLocal` is pinned to snapshot arrival time, and
+/// `seq`/`generatedAt` only identify a snapshot; none of them change pixels on
+/// their own. Terminal items (`done`/`failed`) render a static elapsed label,
+/// so drift there is not a visible change either. Everything else (config,
+/// theme, metrics, card side, expansion, visibility, counts and item order,
+/// content and state) stays in the signature.
+fn visible_state_signature(payload: &Value) -> Option<String> {
+    let mut normalized = payload.clone();
+    if let Some(object) = normalized.as_object_mut() {
+        object.remove("receivedAtLocal");
+        if let Some(snapshot) = object.get_mut("snapshot").and_then(Value::as_object_mut) {
+            snapshot.remove("seq");
+            snapshot.remove("generatedAt");
+            if let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) {
+                for item in items {
+                    let Some(item_object) = item.as_object_mut() else {
+                        continue;
+                    };
+                    let terminal = matches!(
+                        item_object.get("state").and_then(Value::as_str),
+                        Some("done") | Some("failed")
+                    );
+                    if terminal {
+                        item_object.remove("elapsedMs");
+                    }
+                }
+            }
+        }
+    }
+    serde_json::to_string(&normalized).ok()
 }
 
 #[cfg(test)]
@@ -747,6 +858,322 @@ mod tests {
         );
         assert_eq!(fx, Effects::default());
         assert_eq!(engine.state.avatars.len(), before);
+    }
+
+    fn always_visible_engine() -> Engine {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        engine
+    }
+
+    fn working_item(id: &str, elapsed_ms: f64) -> Item {
+        let mut entry = item(id, AgentState::Working, false);
+        entry.elapsed_ms = elapsed_ms;
+        entry
+    }
+
+    fn done_item(id: &str, unread: bool, elapsed_ms: f64) -> Item {
+        let mut entry = item(id, AgentState::Done, unread);
+        entry.elapsed_ms = elapsed_ms;
+        entry
+    }
+
+    fn assert_visible_push(engine: &mut Engine, now: f64, needle: &str) -> String {
+        let script = engine
+            .ui_script(now)
+            .unwrap_or_else(|| panic!("expected a visible change containing {needle}"));
+        assert!(script.contains(needle), "script missing {needle}: {script}");
+        assert!(
+            engine.ui_script(now + 1.0).is_none(),
+            "unchanged state was re-pushed"
+        );
+        script
+    }
+
+    #[test]
+    fn snapshot_seq_and_generated_at_without_visible_change_are_not_repushed() {
+        let mut engine = always_visible_engine();
+        let mut first = snapshot(1, vec![done_item("done", true, 1000.0)]);
+        first.generated_at = 1000.0;
+        engine.apply_worker(WorkerMessage::Snapshot(first), 20.0);
+        let script = engine.ui_script(20.0).unwrap();
+        assert!(script.contains("\"elapsedMs\":1000.0"));
+        assert!(engine.ui_script(20.0).is_none());
+
+        // Terminal elapsed drift plus a new seq/generatedAt changes no pixels:
+        // the JS tick keeps the static done row label unchanged.
+        let mut drift = snapshot(2, vec![done_item("done", true, 9000.0)]);
+        drift.generated_at = 2000.0;
+        let fx = engine.apply_worker(WorkerMessage::Snapshot(drift), 30.0);
+        assert!(fx.ui);
+        assert!(engine.ui_script(30.0).is_none());
+
+        // Only generatedAt/seq changing is also invisible.
+        let mut seq_only = snapshot(3, vec![done_item("done", true, 9000.0)]);
+        seq_only.generated_at = 3000.0;
+        engine.apply_worker(WorkerMessage::Snapshot(seq_only), 40.0);
+        assert!(engine.ui_script(40.0).is_none());
+
+        // A real item change (unread cleared) still pushes with the new base.
+        let changed = snapshot(4, vec![done_item("done", false, 9000.0)]);
+        engine.apply_worker(WorkerMessage::Snapshot(changed), 50.0);
+        let script = assert_visible_push(&mut engine, 50.0, "\"unread\":false");
+        assert!(script.contains("\"elapsedMs\":9000.0"));
+    }
+
+    #[test]
+    fn active_elapsed_and_every_visible_field_still_push() {
+        let mut engine = always_visible_engine();
+        engine.apply_worker(
+            WorkerMessage::Snapshot(snapshot(
+                1,
+                vec![working_item("a", 1000.0), done_item("b", true, 2000.0)],
+            )),
+            20.0,
+        );
+        engine.ui_script(20.0).unwrap();
+        assert!(engine.ui_script(21.0).is_none());
+
+        // Active elapsed base is visible (drives the live elapsed label).
+        engine.apply_worker(
+            WorkerMessage::Snapshot(snapshot(
+                2,
+                vec![working_item("a", 2000.0), done_item("b", true, 2000.0)],
+            )),
+            30.0,
+        );
+        assert_visible_push(&mut engine, 30.0, "\"elapsedMs\":2000.0");
+
+        // Snapshot item order changes are visible.
+        let mut reordered = snapshot(
+            3,
+            vec![done_item("b", true, 2000.0), working_item("a", 2000.0)],
+        );
+        reordered.counts = Counts {
+            working: 1,
+            done: 1,
+            unread_done: 1,
+            total: 2,
+            ..Counts::default()
+        };
+        engine.apply_worker(WorkerMessage::Snapshot(reordered), 40.0);
+        let script = assert_visible_push(&mut engine, 40.0, "\"total\":2");
+        let b_pos = script.find("\"id\":\"b\"").unwrap();
+        let a_pos = script.find("\"id\":\"a\"").unwrap();
+        assert!(b_pos < a_pos, "reordered items must be pushed in order");
+
+        // Item state change.
+        engine.apply_worker(
+            WorkerMessage::Snapshot(snapshot(
+                4,
+                vec![
+                    done_item("b", true, 2000.0),
+                    item("a", AgentState::Blocked, false),
+                ],
+            )),
+            50.0,
+        );
+        assert_visible_push(&mut engine, 50.0, "\"state\":\"blocked\"");
+
+        // Item title change and item add/remove.
+        let mut renamed = item("a", AgentState::Blocked, false);
+        renamed.title = "新标题".into();
+        engine.apply_worker(
+            WorkerMessage::Snapshot(snapshot(5, vec![done_item("b", true, 2000.0), renamed])),
+            60.0,
+        );
+        assert_visible_push(&mut engine, 60.0, "新标题");
+
+        engine.apply_worker(
+            WorkerMessage::Snapshot(snapshot(
+                6,
+                vec![
+                    done_item("b", true, 2000.0),
+                    item("a", AgentState::Blocked, false),
+                    working_item("c", 500.0),
+                ],
+            )),
+            70.0,
+        );
+        assert_visible_push(&mut engine, 70.0, "\"id\":\"c\"");
+
+        engine.apply_worker(
+            WorkerMessage::Snapshot(snapshot(7, vec![done_item("b", true, 2000.0)])),
+            80.0,
+        );
+        assert_visible_push(&mut engine, 80.0, "\"id\":\"b\"");
+
+        // Theme, config scale/dock edge/monitorBot, expanded and card side.
+        engine.apply_worker(
+            WorkerMessage::Theme {
+                mode: ThemeMode::Light,
+            },
+            90.0,
+        );
+        assert_visible_push(&mut engine, 90.0, "\"theme\":\"light\"");
+
+        let mut scaled = Config::default();
+        scaled.visible = true;
+        scaled.visibility = VisibilityMode::Always;
+        scaled.dock_edge = DockEdge::Bottom;
+        scaled.scale = 1.3;
+        engine.apply_worker(
+            WorkerMessage::Config {
+                revision: 2,
+                config: scaled.clone(),
+            },
+            100.0,
+        );
+        let script = assert_visible_push(&mut engine, 100.0, "\"dockEdge\":\"bottom\"");
+        assert!(script.contains("\"cardWidth\":386"));
+        assert!(script.contains("\"cardHeight\":386"));
+
+        scaled.monitor_bot = false;
+        engine.apply_worker(
+            WorkerMessage::Config {
+                revision: 3,
+                config: scaled,
+            },
+            110.0,
+        );
+        assert_visible_push(&mut engine, 110.0, "\"monitorBot\":false");
+
+        let fx = engine.handle_ipc(r#"{"type":"hover","hovered":true}"#, 120.0);
+        assert!(fx.ui);
+        assert_visible_push(&mut engine, 120.0, "\"expanded\":true");
+
+        engine.set_card_side(CardSide::Top);
+        assert_visible_push(&mut engine, 130.0, "\"cardSide\":\"top\"");
+
+        // Visibility changes update `visible` and collapse expansion.
+        let mut hidden = Config::default();
+        hidden.visible = false;
+        hidden.visibility = VisibilityMode::Always;
+        hidden.dock_edge = DockEdge::Bottom;
+        hidden.scale = 1.3;
+        hidden.monitor_bot = false;
+        engine.apply_worker(
+            WorkerMessage::Config {
+                revision: 4,
+                config: hidden,
+            },
+            140.0,
+        );
+        let script = assert_visible_push(&mut engine, 140.0, "\"visible\":false");
+        assert!(script.contains("\"expanded\":false"));
+    }
+
+    #[test]
+    fn ready_and_webview_recreate_repush_the_current_payload() {
+        let mut engine = always_visible_engine();
+        // First frame (before any snapshot) is pushed once, then deduped.
+        let first = engine.ui_script(20.0).unwrap();
+        assert!(first.contains("applyState({"));
+        assert!(engine.ui_script(21.0).is_none());
+
+        // Rebuilding the webview invalidates the signature so the new page
+        // receives the full state, then dedupes again.
+        engine.note_webview_created(30.0);
+        assert!(engine.ui_script(30.0).is_some());
+        assert!(engine.ui_script(31.0).is_none());
+
+        // A reloaded page sends `ready`; it must receive the state again even
+        // though the engine's visible state did not change.
+        let fx = engine.handle_ipc(r#"{"type":"ready"}"#, 40.0);
+        assert!(fx.ui && fx.page_ready);
+        assert!(engine.ui_script(40.0).is_some());
+        assert!(engine.ui_script(41.0).is_none());
+    }
+
+    #[test]
+    fn visible_signature_is_optional_and_strips_only_volatile_fields() {
+        let payload = serde_json::json!({
+            "theme": "dark",
+            "receivedAtLocal": 1.5,
+            "snapshot": {
+                "seq": 4,
+                "generatedAt": 100.0,
+                "counts": { "total": 1 },
+                "items": [
+                    { "id": "done", "state": "done", "elapsedMs": 10.0, "title": "x" },
+                    { "id": "work", "state": "working", "elapsedMs": 10.0, "title": "y" }
+                ]
+            }
+        });
+        let signature = visible_state_signature(&payload).expect("signature");
+        let parsed: Value = serde_json::from_str(&signature).unwrap();
+        assert!(parsed.get("receivedAtLocal").is_none());
+        assert!(parsed["snapshot"].get("seq").is_none());
+        assert!(parsed["snapshot"].get("generatedAt").is_none());
+        assert!(parsed["snapshot"]["items"][0].get("elapsedMs").is_none());
+        assert_eq!(parsed["snapshot"]["items"][1]["elapsedMs"], 10.0);
+
+        let mut volatile = payload.clone();
+        volatile["receivedAtLocal"] = serde_json::json!(99.0);
+        volatile["snapshot"]["seq"] = serde_json::json!(5);
+        volatile["snapshot"]["generatedAt"] = serde_json::json!(200.0);
+        volatile["snapshot"]["items"][0]["elapsedMs"] = serde_json::json!(555.0);
+        assert_eq!(visible_state_signature(&volatile), Some(signature.clone()));
+
+        volatile["snapshot"]["items"][1]["elapsedMs"] = serde_json::json!(20.0);
+        assert_ne!(visible_state_signature(&volatile), Some(signature));
+    }
+
+    #[test]
+    fn edge_pad_override_is_reflected_in_state_script() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.note_webview_created(0.0);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        // Docked right by default: only the docked side collapses to 0.
+        let first = engine.ui_script(10.0).unwrap();
+        assert!(first.contains("\"pad_right\":0"));
+        assert!(first.contains("\"pad_left\":16"));
+        // A platform placement snapped flush to the top overrides the pads and
+        // invalidates the cached script.
+        engine.set_edge_pads(EdgePads {
+            top: 0,
+            right: 16,
+            bottom: 16,
+            left: 16,
+        });
+        let second = engine.ui_script(10.0).unwrap();
+        assert!(second.contains("\"pad_top\":0"));
+        assert!(second.contains("\"pad_right\":16"));
+        // Repeating the same pads keeps the deduplicated script cached.
+        engine.set_edge_pads(EdgePads {
+            top: 0,
+            right: 16,
+            bottom: 16,
+            left: 16,
+        });
+        assert!(engine.ui_script(20.0).is_none());
+    }
+
+    #[test]
+    fn capsule_offset_override_is_reflected_in_state_script() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.state.expanded = true;
+        engine.note_webview_created(0.0);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        let first = engine.ui_script(10.0).unwrap();
+        assert!(first.contains("\"capsuleOffsetX\":null"));
+        engine.set_capsule_offsets(Some(118.0), None);
+        let second = engine.ui_script(10.0).unwrap();
+        assert!(second.contains("\"capsuleOffsetX\":118.0"));
+        assert!(second.contains("\"capsule_offset_x\":118.0"));
+        assert!(engine.ui_script(20.0).is_none());
+        engine.set_capsule_offsets(None, None);
+        let third = engine.ui_script(20.0).unwrap();
+        assert!(third.contains("\"capsuleOffsetX\":null"));
+        // Negative/non-finite values are sanitized away without dirtying state.
+        engine.set_capsule_offsets(Some(-5.0), Some(f64::NAN));
+        assert!(engine.ui_script(20.0).is_none());
     }
 
     #[test]

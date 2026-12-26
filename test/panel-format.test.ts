@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CAPSULE_HISTORY_WINDOW_LABELS,
   DOCK_LABELS,
   PHASE_LABELS,
+  SORT_MODE_LABELS,
   STATE_LABELS,
   VISIBILITY_LABELS,
   botHint,
@@ -15,12 +17,22 @@ import {
   phaseLabel,
   phaseTone,
   platformLabel,
+  remoteHint,
+  remoteServerStateLabel,
+  remoteServerStateTone,
   sourceLabel,
   stateLabel,
   stateTone,
   targetLabel
 } from '../src/panel/format'
-import { HELPER_PHASES, ISLAND_STATES, type AgentState, type BotMonitorView, type HelperPhase } from '../src/types'
+import {
+  HELPER_PHASES,
+  ISLAND_STATES,
+  type AgentState,
+  type BotMonitorView,
+  type HelperPhase,
+  type RemoteMonitorView
+} from '../src/types'
 
 function botMonitor(partial: Partial<BotMonitorView> = {}): BotMonitorView {
   return {
@@ -169,6 +181,16 @@ describe('labels and tones', () => {
     expect(VISIBILITY_LABELS['when-unfocused']).toBe('Orca 失去焦点时')
     expect(VISIBILITY_LABELS.always).toBe('始终显示')
     expect(DOCK_LABELS).toEqual({ left: '左侧', right: '右侧', top: '顶部', bottom: '底部' })
+    expect(SORT_MODE_LABELS).toEqual({
+      'status-recent': '按状态与最近活跃',
+      'unread-first': '未读优先',
+      recent: '仅按最近活跃'
+    })
+    expect(CAPSULE_HISTORY_WINDOW_LABELS).toEqual({
+      '24h': '最近 24 小时',
+      '7d': '最近 7 天',
+      all: '全部历史'
+    })
     expect(platformLabel('win32-x64')).toContain('Windows')
     expect(platformLabel('darwin-arm64')).toContain('Apple Silicon')
     expect(platformLabel('darwin-x64')).toContain('Intel')
@@ -262,6 +284,74 @@ describe('island scale slider input parsing', () => {
     expect(parseScaleInputValue('NaN')).toBe(0.8)
     expect(parseScaleInputValue('Infinity')).toBe(0.8)
     expect(parseScaleInputValue('junk', 1.14)).toBe(1.14)
+  })
+})
+
+
+function remoteMonitor(partial: Partial<RemoteMonitorView> = {}): RemoteMonitorView {
+  return {
+    enabled: true,
+    ok: true,
+    servers: 2,
+    online: 1,
+    backoff: 1,
+    agents: 3,
+    bots: 4,
+    items: 5,
+    lastPolledAt: 1_700_000_000_000,
+    lastError: null,
+    pollIntervalMs: 15_000,
+    throttled: false,
+    serverList: [],
+    ...partial
+  }
+}
+
+describe('remote server panel helpers', () => {
+  it('labels and tones server states', () => {
+    expect(remoteServerStateLabel('online')).toBe('在线')
+    expect(remoteServerStateLabel('backoff')).toBe('退避中')
+    expect(remoteServerStateLabel('offline')).toBe('离线')
+    expect(remoteServerStateTone('online')).toBe('success')
+    expect(remoteServerStateTone('backoff')).toBe('warning')
+    expect(remoteServerStateTone('offline')).toBe('danger')
+  })
+
+  it('renders disabled, discovery-empty and summary hints', () => {
+    const now = 1_700_000_010_000
+    expect(remoteHint(undefined, now)).toContain('尚未发现')
+    expect(remoteHint(remoteMonitor({ enabled: false }), now)).toContain('已关闭')
+    expect(remoteHint(remoteMonitor({ servers: 0, online: 0, backoff: 0, lastPolledAt: null }), now)).toContain(
+      '尚未发现'
+    )
+    const hint = remoteHint(remoteMonitor(), now)
+    expect(hint).toContain('在线 1/2 台服务器')
+    expect(hint).toContain('远程 Agent 3')
+    expect(hint).toContain('远程 Bot 4')
+    expect(hint).toContain('data-remote-relative-ts="1700000000000"')
+    expect(hint).toContain('10 秒前')
+  })
+
+  it('shows throttling and escapes dynamic error text', () => {
+    const now = 1_700_000_010_000
+    const hint = remoteHint(
+      remoteMonitor({
+        throttled: true,
+        pollIntervalMs: 60_000,
+        lastError: '<img src=x onerror=alert(1)>'
+      }),
+      now
+    )
+    expect(hint).toContain('降频至 60 秒')
+    expect(hint).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    expect(hint).not.toContain('<img')
+    const emptyWithError = remoteHint(
+      remoteMonitor({ servers: 0, online: 0, backoff: 0, lastPolledAt: null, lastError: '<script>x</script>' }),
+      now
+    )
+    expect(emptyWithError).toContain('发现异常')
+    expect(emptyWithError).toContain('&lt;script&gt;')
+    expect(emptyWithError).not.toContain('<script>')
   })
 })
 

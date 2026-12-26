@@ -10,7 +10,15 @@ use crate::protocol::{CustomPosition, DockEdge, MAX_ITEMS_IN_CAPSULE};
 
 /// Base dimensions at the default 0.8 display scale (logical/CSS px).
 pub const DEFAULT_UI_SCALE: f64 = 0.8;
+/// Transparent margin reserved around the capsule for its CSS drop shadow.
 pub const SHADOW_PAD: f64 = 16.0;
+/// Outer padding kept on a side the capsule is flush against (docked/snapped).
+/// Zero makes the capsule touch the screen edge; its ring border is an inset
+/// box-shadow, so nothing is clipped at the work-area boundary.
+pub const FLUSH_PAD: i32 = 0;
+/// Distance from a work-area edge (logical px) that magnetically snaps a
+/// finished free drag flush against that edge. Multiplied by monitor DPI.
+pub const SNAP_ZONE_PX: f64 = 24.0;
 pub const CAPSULE_THICKNESS_AT_DEFAULT: f64 = 48.0;
 pub const CAPSULE_PAD_AT_DEFAULT: f64 = 8.0;
 pub const SLOT_AT_DEFAULT: f64 = 36.0;
@@ -23,6 +31,70 @@ pub const EDGE_MARGIN_AT_SCALE_ONE: f64 = 10.0;
 /// Distance from the top/bottom edge (logical px) that settles a free drag
 /// into a horizontal capsule. Multiplied by the monitor DPI scale.
 pub const HORIZONTAL_ZONE_PX: f64 = 96.0;
+
+/// Outer window padding (logical px) on each side of the capsule/card content.
+///
+/// Docked or magnetically snapped edges collapse their own side to
+/// `FLUSH_PAD` while the remaining sides keep the shadow margin, so the
+/// capsule sits flush against the work-area edge without losing its shadow on
+/// the other sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgePads {
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+    pub left: i32,
+}
+
+impl EdgePads {
+    pub fn uniform(pad: i32) -> Self {
+        Self {
+            top: pad,
+            right: pad,
+            bottom: pad,
+            left: pad,
+        }
+    }
+
+    /// Collapse the padding on `edge` to `FLUSH_PAD`, leaving the other three
+    /// sides at `shadow_pad`.
+    pub fn for_edge(edge: DockEdge, shadow_pad: i32) -> Self {
+        let mut pads = Self::uniform(shadow_pad);
+        pads.flush_edge(edge);
+        pads
+    }
+
+    pub fn flush_edge(&mut self, edge: DockEdge) {
+        match edge {
+            DockEdge::Top => self.top = FLUSH_PAD,
+            DockEdge::Right => self.right = FLUSH_PAD,
+            DockEdge::Bottom => self.bottom = FLUSH_PAD,
+            DockEdge::Left => self.left = FLUSH_PAD,
+        }
+    }
+
+    pub fn horizontal(&self) -> i32 {
+        self.left + self.right
+    }
+
+    pub fn vertical(&self) -> i32 {
+        self.top + self.bottom
+    }
+}
+
+/// Padding used when no platform placement has been reported yet: docked mode
+/// flushes the configured edge, free placement keeps the uniform shadow margin.
+pub fn default_pads_for(
+    edge: DockEdge,
+    position: Option<CustomPosition>,
+    ui_scale: f64,
+) -> EdgePads {
+    let shadow = ScaledMetrics::for_scale(ui_scale).shadow_pad;
+    match position {
+        Some(_) => EdgePads::uniform(shadow),
+        None => EdgePads::for_edge(edge, shadow),
+    }
+}
 
 /// Integer logical-pixel dimensions derived from the display scale (0.6..1.3).
 ///
@@ -40,6 +112,11 @@ pub struct ScaledMetrics {
     pub idle_slot: i32,
     pub badge: i32,
     pub shadow_pad: i32,
+    /// Per-side outer padding actually used for window geometry and CSS.
+    pub pad_top: i32,
+    pub pad_right: i32,
+    pub pad_bottom: i32,
+    pub pad_left: i32,
     pub card_gap: i32,
     pub edge_margin: i32,
     pub card_width: i32,
@@ -68,6 +145,10 @@ impl ScaledMetrics {
             idle_slot: scaled(IDLE_SLOT_AT_DEFAULT),
             badge: scaled(BADGE_AT_DEFAULT),
             shadow_pad: SHADOW_PAD as i32,
+            pad_top: SHADOW_PAD as i32,
+            pad_right: SHADOW_PAD as i32,
+            pad_bottom: SHADOW_PAD as i32,
+            pad_left: SHADOW_PAD as i32,
             card_gap: CARD_GAP as i32,
             edge_margin: (EDGE_MARGIN_AT_SCALE_ONE * scale).round().max(1.0) as i32,
             card_width: card_dim,
@@ -78,6 +159,25 @@ impl ScaledMetrics {
 
     pub fn default() -> Self {
         Self::for_scale(DEFAULT_UI_SCALE)
+    }
+
+    /// Return a copy carrying the asymmetric outer padding for the current
+    /// placement while preserving every scale-derived dimension.
+    pub fn with_pads(mut self, pads: EdgePads) -> Self {
+        self.pad_top = pads.top;
+        self.pad_right = pads.right;
+        self.pad_bottom = pads.bottom;
+        self.pad_left = pads.left;
+        self
+    }
+
+    pub fn pads(&self) -> EdgePads {
+        EdgePads {
+            top: self.pad_top,
+            right: self.pad_right,
+            bottom: self.pad_bottom,
+            left: self.pad_left,
+        }
     }
 
     /// Logical length of the capsule's long axis for `item_count` items.
@@ -97,7 +197,10 @@ impl ScaledMetrics {
         expanded: bool,
         item_count: usize,
     ) -> LogicalSize {
-        let shadow = self.shadow_pad as f64;
+        let left = self.pad_left as f64;
+        let right = self.pad_right as f64;
+        let top = self.pad_top as f64;
+        let bottom = self.pad_bottom as f64;
         let thickness = self.capsule_thickness as f64;
         let long = self.capsule_long_length(item_count);
         let card_w = self.card_width as f64;
@@ -105,20 +208,20 @@ impl ScaledMetrics {
         let gap = self.card_gap as f64;
         match (edge, expanded) {
             (DockEdge::Left | DockEdge::Right, false) => LogicalSize {
-                width: shadow * 2.0 + thickness,
-                height: shadow * 2.0 + long,
+                width: left + right + thickness,
+                height: top + bottom + long,
             },
             (DockEdge::Top | DockEdge::Bottom, false) => LogicalSize {
-                width: shadow * 2.0 + long,
-                height: shadow * 2.0 + thickness,
+                width: left + right + long,
+                height: top + bottom + thickness,
             },
             (DockEdge::Left | DockEdge::Right, true) => LogicalSize {
-                width: shadow * 2.0 + card_w + gap + thickness,
-                height: shadow * 2.0 + long.max(card_h),
+                width: left + right + card_w + gap + thickness,
+                height: top + bottom + long.max(card_h),
             },
             (DockEdge::Top | DockEdge::Bottom, true) => LogicalSize {
-                width: shadow * 2.0 + long.max(card_w),
-                height: shadow * 2.0 + thickness + gap + card_h,
+                width: left + right + long.max(card_w),
+                height: top + bottom + thickness + gap + card_h,
             },
         }
     }
@@ -224,6 +327,14 @@ pub struct Placement {
     pub capsule_y: f64,
     pub capsule_width: f64,
     pub capsule_height: f64,
+    /// Optional cross-axis offset (logical px, >= 0) from the expanded content
+    /// box start to the capsule when a free window is clamped inside the work
+    /// area; keeps the capsule at its collapsed screen position.
+    pub capsule_offset_x: Option<f64>,
+    pub capsule_offset_y: Option<f64>,
+    /// Outer padding used to size this placement; mirror into the UI metrics
+    /// so `.shell` padding matches the native window geometry.
+    pub pads: EdgePads,
 }
 
 /// Number of glyph slots drawn inside the capsule (items capped, plus a
@@ -323,34 +434,35 @@ pub fn capsule_rect_logical(
     card_side: CardSide,
 ) -> (f64, f64, f64, f64) {
     let side = normalized_card_side(edge, card_side);
-    let shadow = metrics.shadow_pad as f64;
+    let pad_top = metrics.pad_top as f64;
+    let pad_left = metrics.pad_left as f64;
     let thickness = metrics.capsule_thickness as f64;
     let long = metrics.capsule_long_length(item_count);
     let gap = metrics.card_gap as f64;
     match (edge, expanded) {
-        (DockEdge::Left | DockEdge::Right, false) => (shadow, shadow, thickness, long),
-        (DockEdge::Top | DockEdge::Bottom, false) => (shadow, shadow, long, thickness),
+        (DockEdge::Left | DockEdge::Right, false) => (pad_left, pad_top, thickness, long),
+        (DockEdge::Top | DockEdge::Bottom, false) => (pad_left, pad_top, long, thickness),
         (DockEdge::Left | DockEdge::Right, true) => {
             let card_w = metrics.card_width as f64;
             let card_h = metrics.card_height as f64;
             let inner_h = long.max(card_h);
             let x = match side {
-                CardSide::Left => shadow + card_w + gap,
-                _ => shadow,
+                CardSide::Left => pad_left + card_w + gap,
+                _ => pad_left,
             };
-            let y = shadow + (inner_h - long) / 2.0;
+            let y = pad_top + (inner_h - long) / 2.0;
             (x, y, thickness, long)
         }
         (DockEdge::Top | DockEdge::Bottom, true) => {
             let card_w = metrics.card_width as f64;
             let card_h = metrics.card_height as f64;
             let inner_w = long.max(card_w);
-            let x = shadow + (inner_w - long) / 2.0;
+            let x = pad_left + (inner_w - long) / 2.0;
             // Top opens the card below the capsule; Bottom opens it above and
             // anchors the capsule at the window's bottom edge.
             let y = match side {
-                CardSide::Top => shadow + card_h + gap,
-                _ => shadow,
+                CardSide::Top => pad_top + card_h + gap,
+                _ => pad_top,
             };
             (x, y, long, thickness)
         }
@@ -377,6 +489,18 @@ pub fn card_side_for_anchor(
     let h = to_pixel_size(logical.height, dpi) as f64;
     let ax = clamp_free_axis(pos.x, work.x, work.width, w);
     let ay = clamp_free_axis(pos.y, work.y, work.height, h);
+    card_side_for_capsule_anchor(edge, item_count, work, dpi, metrics, ax, ay)
+}
+
+fn card_side_for_capsule_anchor(
+    edge: DockEdge,
+    item_count: usize,
+    work: WorkArea,
+    dpi: f64,
+    metrics: &ScaledMetrics,
+    ax: f64,
+    ay: f64,
+) -> CardSide {
     let (off_x, off_y, cap_w, cap_h) =
         capsule_rect_logical(edge, false, item_count, metrics, default_card_side(edge));
     let cx = ax + off_x * dpi + cap_w * dpi / 2.0;
@@ -395,6 +519,72 @@ pub fn card_side_for_anchor(
     }
 }
 
+const EDGE_EPSILON: f64 = 0.5;
+
+/// Resolve asymmetric outer padding and the collapsed window anchor for a free
+/// position.
+///
+/// A free window whose uniform shadow rect touches or crosses a work-area
+/// edge collapses the padding on that side to `FLUSH_PAD` and anchors flush
+/// against the edge; everywhere else keeps the uniform shadow margin. The
+/// result is idempotent so the anchor returned by `settle_free_drag` resolves
+/// to the same pads when the platform later calls `place_detailed`.
+fn resolve_free_anchor(
+    edge: DockEdge,
+    item_count: usize,
+    work: WorkArea,
+    dpi: f64,
+    scale: f64,
+    position: CustomPosition,
+) -> (EdgePads, ScaledMetrics, f64, f64) {
+    let base = ScaledMetrics::for_scale(scale);
+    let uniform = EdgePads::uniform(base.shadow_pad);
+    let uniform_size = base
+        .with_pads(uniform)
+        .logical_window_size(edge, false, item_count);
+    let cw0 = to_pixel_size(uniform_size.width, dpi) as f64;
+    let ch0 = to_pixel_size(uniform_size.height, dpi) as f64;
+
+    let flush_left = position.x <= work.x + EDGE_EPSILON;
+    let flush_right = position.x + cw0 >= work.right() - EDGE_EPSILON;
+    let flush_top = position.y <= work.y + EDGE_EPSILON;
+    let flush_bottom = position.y + ch0 >= work.bottom() - EDGE_EPSILON;
+
+    let mut pads = uniform;
+    if flush_left {
+        pads.left = FLUSH_PAD;
+    }
+    if flush_right {
+        pads.right = FLUSH_PAD;
+    }
+    if flush_top {
+        pads.top = FLUSH_PAD;
+    }
+    if flush_bottom {
+        pads.bottom = FLUSH_PAD;
+    }
+    let metrics = base.with_pads(pads);
+    let collapsed = metrics.logical_window_size(edge, false, item_count);
+    let cw = to_pixel_size(collapsed.width, dpi) as f64;
+    let ch = to_pixel_size(collapsed.height, dpi) as f64;
+
+    let ax = if flush_left {
+        work.x
+    } else if flush_right {
+        clamp_free_axis(work.right() - cw, work.x, work.width, cw)
+    } else {
+        clamp_free_axis(position.x, work.x, work.width, cw)
+    };
+    let ay = if flush_top {
+        work.y
+    } else if flush_bottom {
+        clamp_free_axis(work.bottom() - ch, work.y, work.height, ch)
+    } else {
+        clamp_free_axis(position.y, work.y, work.height, ch)
+    };
+    (pads, metrics, ax, ay)
+}
+
 /// Full placement for current edge/position/scale. The returned window rect is
 /// in platform coordinates; `card_side` and capsule offsets are in logical px.
 pub fn place_detailed(
@@ -407,8 +597,24 @@ pub fn place_detailed(
     position: Option<CustomPosition>,
 ) -> Placement {
     let dpi = valid_dpi(dpi_scale);
-    let metrics = ScaledMetrics::for_scale(ui_scale);
-    let card_side = card_side_for_anchor(edge, item_count, work, dpi, &metrics, position);
+    let base = ScaledMetrics::for_scale(ui_scale);
+    let (pads, metrics, free_anchor) = match position {
+        Some(pos) => {
+            let (pads, metrics, ax, ay) =
+                resolve_free_anchor(edge, item_count, work, dpi, ui_scale, pos);
+            (pads, metrics, Some((ax, ay)))
+        }
+        None => {
+            let pads = EdgePads::for_edge(edge, base.shadow_pad);
+            (pads, base.with_pads(pads), None)
+        }
+    };
+    let card_side = match free_anchor {
+        Some((ax, ay)) => {
+            card_side_for_capsule_anchor(edge, item_count, work, dpi, &metrics, ax, ay)
+        }
+        None => card_side_for_anchor(edge, item_count, work, dpi, &metrics, None),
+    };
     let card_side = normalized_card_side(edge, card_side);
     let logical = metrics.logical_window_size(edge, expanded, item_count);
     let width = to_pixel_size(logical.width, dpi);
@@ -416,12 +622,9 @@ pub fn place_detailed(
     let w = width as f64;
     let h = height as f64;
 
-    let (x, y) = if let Some(pos) = position {
-        let collapsed = metrics.logical_window_size(edge, false, item_count);
-        let cw = to_pixel_size(collapsed.width, dpi) as f64;
-        let ch = to_pixel_size(collapsed.height, dpi) as f64;
-        let ax = clamp_free_axis(pos.x, work.x, work.width, cw);
-        let ay = clamp_free_axis(pos.y, work.y, work.height, ch);
+    let mut capsule_offset_x = None;
+    let mut capsule_offset_y = None;
+    let (x, y) = if let Some((ax, ay)) = free_anchor {
         if !expanded {
             (ax.round(), ay.round())
         } else {
@@ -431,37 +634,66 @@ pub fn place_detailed(
                 capsule_rect_logical(edge, true, item_count, &metrics, card_side);
             let base_x = ax.round();
             let base_y = ay.round();
-            let capsule_px = base_x + (c0x * dpi).round();
-            let capsule_py = base_y + (c0y * dpi).round();
-            let raw_x = capsule_px - (c1x * dpi).round();
-            let raw_y = capsule_py - (c1y * dpi).round();
-            (
-                clamp_free_axis(raw_x, work.x, work.width, w).round(),
-                clamp_free_axis(raw_y, work.y, work.height, h).round(),
-            )
+            let cap_screen_x = base_x + c0x * dpi;
+            let cap_screen_y = base_y + c0y * dpi;
+            let raw_x = cap_screen_x - c1x * dpi;
+            let raw_y = cap_screen_y - c1y * dpi;
+            let win_x = clamp_free_axis(raw_x, work.x, work.width, w).round();
+            let win_y = clamp_free_axis(raw_y, work.y, work.height, h).round();
+            let long = metrics.capsule_long_length(item_count);
+            if edge.is_vertical() {
+                let pad_top = metrics.pad_top as f64;
+                let inner_h = long.max(metrics.card_height as f64);
+                let cap_y =
+                    ((cap_screen_y - win_y as f64) / dpi).clamp(pad_top, pad_top + inner_h - long);
+                capsule_offset_y = Some((cap_y - pad_top).max(0.0));
+            } else {
+                let pad_left = metrics.pad_left as f64;
+                let inner_w = long.max(metrics.card_width as f64);
+                let cap_x = ((cap_screen_x - win_x as f64) / dpi)
+                    .clamp(pad_left, pad_left + inner_w - long);
+                capsule_offset_x = Some((cap_x - pad_left).max(0.0));
+            }
+            (win_x, win_y)
         }
     } else {
+        // Docked: the docked side is flush (edge margin 0 on that axis); the
+        // perpendicular axis centres the capsule and keeps a safe margin.
         let margin = (metrics.edge_margin as f64 * dpi).round().max(0.0);
-        let min_x = work.x + margin;
-        let max_x = work.right() - margin - w;
-        let min_y = work.y + margin;
-        let max_y = work.bottom() - margin - h;
         let centered_x = work.x + (work.width - w) / 2.0;
         let centered_y = work.y + (work.height - h) / 2.0;
         let (raw_x, raw_y) = match edge {
-            DockEdge::Left => (min_x, centered_y),
-            DockEdge::Right => (max_x, centered_y),
-            DockEdge::Top => (centered_x, min_y),
-            DockEdge::Bottom => (centered_x, max_y),
+            DockEdge::Left => (
+                work.x,
+                clamp_axis(centered_y, work.y, work.height, margin, h),
+            ),
+            DockEdge::Right => (
+                work.right() - w,
+                clamp_axis(centered_y, work.y, work.height, margin, h),
+            ),
+            DockEdge::Top => (
+                clamp_axis(centered_x, work.x, work.width, margin, w),
+                work.y,
+            ),
+            DockEdge::Bottom => (
+                clamp_axis(centered_x, work.x, work.width, margin, w),
+                work.bottom() - h,
+            ),
         };
         (
-            clamp_axis(raw_x, work.x, work.width, margin, w).round(),
-            clamp_axis(raw_y, work.y, work.height, margin, h).round(),
+            clamp_free_axis(raw_x, work.x, work.width, w).round(),
+            clamp_free_axis(raw_y, work.y, work.height, h).round(),
         )
     };
 
-    let (cap_x, cap_y, cap_w, cap_h) =
+    let (mut cap_x, mut cap_y, cap_w, cap_h) =
         capsule_rect_logical(edge, expanded, item_count, &metrics, card_side);
+    if let Some(offset_x) = capsule_offset_x {
+        cap_x = metrics.pad_left as f64 + offset_x;
+    }
+    if let Some(offset_y) = capsule_offset_y {
+        cap_y = metrics.pad_top as f64 + offset_y;
+    }
     Placement {
         rect: PixelRect {
             x: x as i32,
@@ -474,6 +706,9 @@ pub fn place_detailed(
         capsule_y: cap_y,
         capsule_width: cap_w,
         capsule_height: cap_h,
+        capsule_offset_x,
+        capsule_offset_y,
+        pads,
     }
 }
 
@@ -535,13 +770,23 @@ pub fn nearest_edge(cx: f64, cy: f64, work: WorkArea) -> DockEdge {
 
 /// Settles a finished free drag into a dock edge and the new top-left anchor.
 ///
-/// Releasing near the top or bottom edge (within `HORIZONTAL_ZONE_PX * DPI`)
-/// settles into a horizontal Top/Bottom capsule; otherwise the side of the
-/// work-area midpoint picks a vertical Left/Right capsule. The anchor never
-/// snaps back to the screen centre: orientation-preserving drags keep the
-/// released top-left, vertical->horizontal keeps the released horizontal
-/// centre (and top/bottom edge), horizontal->vertical keeps the centre (or the
-/// near-side margin) and all coordinates are clamped into `work`.
+/// `rect` is the released outer window rectangle carrying `current_pads`, so
+/// the visible capsule bounds are derived from those pads and all magnetic /
+/// orientation distances are measured from the capsule body rather than the
+/// transparent shadow margin. Releasing within `SNAP_ZONE_PX * DPI` of any
+/// work-area edge magnetically snaps flush to the nearest edge (ties prefer
+/// top, then bottom, left, right), collapsing that side's padding and keeping
+/// the perpendicular free coordinate. Otherwise releasing near the top or
+/// bottom edge (within `HORIZONTAL_ZONE_PX * DPI`) settles into a horizontal
+/// Top/Bottom capsule, and the side of the work-area midpoint picks a vertical
+/// Left/Right capsule.
+///
+/// For interior (non-snapped) releases the uniform-pad window anchor is
+/// back-calculated from the visible capsule's screen coordinates so dragging
+/// out of a flush Left/Top window does not jump by the 16 px shadow margin.
+/// Right/bottom flush positions are persisted just inside the work area
+/// (`right - 1`, `bottom - 1`) so they stay flush across item-count and UI
+/// scale changes while remaining on the same monitor.
 pub fn settle_free_drag(
     rect: PixelRect,
     work: WorkArea,
@@ -549,63 +794,133 @@ pub fn settle_free_drag(
     current_edge: DockEdge,
     item_count: usize,
     ui_scale: f64,
+    current_pads: EdgePads,
 ) -> (DockEdge, CustomPosition) {
     let dpi = valid_dpi(dpi_scale);
-    let metrics = ScaledMetrics::for_scale(ui_scale);
+    let base = ScaledMetrics::for_scale(ui_scale);
     let zone = HORIZONTAL_ZONE_PX * dpi;
-    let (cx, cy) = rect.center();
+    let snap_zone = SNAP_ZONE_PX * dpi;
+    let uniform_pad = base.shadow_pad as f64 * dpi;
     let rect_left = rect.x as f64;
     let rect_top = rect.y as f64;
     let rect_right = rect.right();
     let rect_bottom = rect.bottom();
-    let d_left = (rect_left - work.x).abs();
-    let d_right = (rect_right - work.right()).abs();
-    let d_top = (rect_top - work.y).abs();
-    let d_bottom = (rect_bottom - work.bottom()).abs();
 
-    let near_top = (d_top <= zone && d_top <= d_left && d_top <= d_right) || cy <= work.y + zone;
+    // Visible capsule rectangle: inset the released window by the pads it is
+    // currently rendered with (flush sides are 0, other sides 16 logical px).
+    let cap_left = rect_left + current_pads.left as f64 * dpi;
+    let cap_top = rect_top + current_pads.top as f64 * dpi;
+    let cap_right = (rect_right - current_pads.right as f64 * dpi).max(cap_left);
+    let cap_bottom = (rect_bottom - current_pads.bottom as f64 * dpi).max(cap_top);
+    let cap_cx = (cap_left + cap_right) / 2.0;
+    let cap_cy = (cap_top + cap_bottom) / 2.0;
+    let d_left = (cap_left - work.x).abs();
+    let d_right = (cap_right - work.right()).abs();
+    let d_top = (cap_top - work.y).abs();
+    let d_bottom = (cap_bottom - work.bottom()).abs();
+
+    let snap = [
+        (DockEdge::Top, d_top),
+        (DockEdge::Bottom, d_bottom),
+        (DockEdge::Left, d_left),
+        (DockEdge::Right, d_right),
+    ]
+    .into_iter()
+    .filter(|(_, distance)| *distance <= snap_zone)
+    .min_by(|a, b| a.1.total_cmp(&b.1))
+    .map(|(edge, _)| edge);
+
+    let near_top =
+        (d_top <= zone && d_top <= d_left && d_top <= d_right) || cap_cy <= work.y + zone;
     let near_bottom = (d_bottom <= zone && d_bottom <= d_left && d_bottom <= d_right)
-        || cy >= work.bottom() - zone;
-    let new_edge = if near_top {
+        || cap_cy >= work.bottom() - zone;
+    let new_edge = snap.unwrap_or(if near_top {
         DockEdge::Top
     } else if near_bottom {
         DockEdge::Bottom
-    } else if cx <= work.x + work.width / 2.0 {
+    } else if cap_cx <= work.x + work.width / 2.0 {
         DockEdge::Left
     } else {
         DockEdge::Right
-    };
+    });
 
+    let pads = if snap == Some(new_edge) {
+        EdgePads::for_edge(new_edge, base.shadow_pad)
+    } else {
+        EdgePads::uniform(base.shadow_pad)
+    };
+    let metrics = base.with_pads(pads);
     let collapsed = metrics.logical_window_size(new_edge, false, item_count);
     let new_w = to_pixel_size(collapsed.width, dpi) as f64;
     let new_h = to_pixel_size(collapsed.height, dpi) as f64;
-    let (raw_x, raw_y) = if current_edge.is_vertical() == new_edge.is_vertical() {
-        // Same orientation: keep the released top-left, only clamp into work.
-        (rect_left, rect_top)
+
+    let mut raw_x;
+    let mut raw_y;
+    if current_edge.is_vertical() == new_edge.is_vertical() {
+        // Same orientation: re-anchor the uniform-pad window from the visible
+        // capsule's top-left so dragging out of a flush Left/Top state keeps
+        // the capsule at the same screen position (no 16 px jump).
+        raw_x = cap_left - uniform_pad;
+        raw_y = cap_top - uniform_pad;
     } else if new_edge.is_vertical() {
-        // Horizontal -> vertical: keep the released centre, or preserve the
-        // near-side margin when the old horizontal rectangle hugged that side.
-        let x = if new_edge == DockEdge::Left && d_left <= zone {
-            work.x + (rect_left - work.x)
+        // Horizontal -> vertical: keep the released capsule centre, or
+        // preserve the visible capsule edge when the old horizontal capsule
+        // hugged that side.
+        raw_x = if new_edge == DockEdge::Left && d_left <= zone {
+            cap_left - uniform_pad
         } else if new_edge == DockEdge::Right && d_right <= zone {
-            work.right() - (work.right() - rect_right) - new_w
+            cap_right + uniform_pad - new_w
         } else {
-            cx - new_w / 2.0
+            cap_cx - new_w / 2.0
         };
-        (x, cy - new_h / 2.0)
+        raw_y = cap_cy - new_h / 2.0;
     } else {
-        // Vertical -> horizontal: keep the released horizontal centre; Top
-        // keeps the released top edge and Bottom aligns the new bottom edge.
-        let x = cx - new_w / 2.0;
-        let y = if new_edge == DockEdge::Bottom {
-            rect_bottom - new_h
+        // Vertical -> horizontal: keep the released capsule centre; Top keeps
+        // the visible capsule top and Bottom aligns the visible capsule bottom.
+        raw_x = cap_cx - new_w / 2.0;
+        raw_y = if new_edge == DockEdge::Bottom {
+            cap_bottom + uniform_pad - new_h
         } else {
-            rect_top
+            cap_top - uniform_pad
         };
-        (x, y)
+    }
+
+    if let Some(edge) = snap {
+        match edge {
+            DockEdge::Top => raw_y = work.y,
+            DockEdge::Bottom => raw_y = work.bottom() - new_h,
+            DockEdge::Left => raw_x = work.x,
+            DockEdge::Right => raw_x = work.right() - new_w,
+        }
+    }
+
+    // Resolve final flush pads/anchor consistently with `place_detailed` so
+    // the persisted position is idempotent across subsequent layout calls.
+    let (resolved_pads, _, ax, ay) = resolve_free_anchor(
+        new_edge,
+        item_count,
+        work,
+        dpi,
+        ui_scale,
+        CustomPosition { x: raw_x, y: raw_y },
+    );
+    // Right/bottom flush positions use a sentinel one pixel inside the work
+    // area so they remain flush for any item count / UI scale and keep
+    // adjacent monitors' hit-testing in the same (half-open) work interval.
+    let x = if resolved_pads.right == FLUSH_PAD {
+        (work.right() - 1.0).max(work.x)
+    } else if resolved_pads.left == FLUSH_PAD {
+        work.x
+    } else {
+        ax
     };
-    let x = clamp_free_axis(raw_x, work.x, work.width, new_w);
-    let y = clamp_free_axis(raw_y, work.y, work.height, new_h);
+    let y = if resolved_pads.bottom == FLUSH_PAD {
+        (work.bottom() - 1.0).max(work.y)
+    } else if resolved_pads.top == FLUSH_PAD {
+        work.y
+    } else {
+        ay
+    };
     (new_edge, CustomPosition { x, y })
 }
 
@@ -685,9 +1000,11 @@ mod tests {
     fn right_dock_is_centered_vertically_and_hugs_right_edge() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let r = place(DockEdge::Right, false, 3, w, 1.0);
-        assert_eq!(r.width, 80);
+        // Right padding collapses to 0 so the window is 16 + 48 = 64 wide and
+        // its right edge sits exactly at the work-area edge.
+        assert_eq!(r.width, 64);
         assert_eq!(r.height, 156);
-        assert_eq!(r.x, 1920 - 8 - 80);
+        assert_eq!(r.x, 1920 - 64);
         assert_eq!(r.y, ((1040.0_f64 - 156.0) / 2.0).round() as i32);
     }
 
@@ -695,8 +1012,8 @@ mod tests {
     fn left_dock_hugs_left_edge() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let r = place(DockEdge::Left, false, 1, w, 1.0);
-        assert_eq!(r.x, 8);
-        assert_eq!(r.width, 80);
+        assert_eq!(r.x, 0);
+        assert_eq!(r.width, 64);
         assert_eq!(r.height, 84);
     }
 
@@ -704,8 +1021,8 @@ mod tests {
     fn top_dock_is_centered_horizontally() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let r = place(DockEdge::Top, false, 3, w, 1.0);
-        assert_eq!(r.y, 8);
-        assert_eq!(r.height, 80);
+        assert_eq!(r.y, 0);
+        assert_eq!(r.height, 64);
         assert_eq!(r.x, ((1920.0_f64 - 156.0) / 2.0).round() as i32);
     }
 
@@ -718,7 +1035,7 @@ mod tests {
             expanded.x + expanded.width as i32,
             collapsed.x + collapsed.width as i32
         );
-        assert_eq!(expanded.width, 372);
+        assert_eq!(expanded.width, 356);
         assert_eq!(expanded.height, 318);
         assert!(expanded.x < collapsed.x);
     }
@@ -727,43 +1044,43 @@ mod tests {
     fn expanded_left_keeps_left_edge() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let expanded = place(DockEdge::Left, true, 2, w, 1.0);
-        assert_eq!(expanded.x, 8);
+        assert_eq!(expanded.x, 0);
     }
 
     #[test]
     fn expanded_top_keeps_top_edge() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let expanded = place(DockEdge::Top, true, 2, w, 1.0);
-        assert_eq!(expanded.y, 8);
-        assert_eq!(expanded.height, 372);
+        assert_eq!(expanded.y, 0);
+        assert_eq!(expanded.height, 356);
     }
 
     #[test]
     fn mixed_dpi_scales_sizes_and_margins() {
         let w = work(0.0, 0.0, 2560.0, 1400.0);
         let r125 = place(DockEdge::Right, false, 3, w, 1.25);
-        // 80*1.25=100, 156*1.25=195, margin 8*1.25=10
-        assert_eq!(r125.width, 100);
+        // Right-docked flush width 64 * 1.25 = 80, height 156 * 1.25 = 195.
+        assert_eq!(r125.width, 80);
         assert_eq!(r125.height, 195);
-        assert_eq!(r125.x, 2560 - 10 - 100);
+        assert_eq!(r125.x, 2560 - 80);
         let r150 = place(DockEdge::Top, false, 3, w, 1.5);
-        // 156*1.5=234, 80*1.5=120, margin 8*1.5=12
-        assert_eq!(r150.height, 120);
+        // 156 * 1.5 = 234 wide, flush-docked height 64 * 1.5 = 96.
+        assert_eq!(r150.height, 96);
         assert_eq!(r150.width, 234);
-        assert_eq!(r150.y, 12);
+        assert_eq!(r150.y, 0);
     }
 
     #[test]
     fn negative_origin_monitor_is_supported() {
         let w = work(-1920.0, -200.0, 1920.0, 1080.0);
         let left = place(DockEdge::Left, false, 1, w, 1.0);
-        assert_eq!(left.x, -1912);
+        assert_eq!(left.x, -1920);
         let right = place(DockEdge::Right, false, 1, w, 1.0);
-        assert_eq!(right.x, -8 - 80);
+        assert_eq!(right.x, -64);
         let top = place(DockEdge::Top, false, 1, w, 1.0);
-        assert_eq!(top.y, -192);
-        assert!(left.y >= -192);
-        assert!(right.y >= -192);
+        assert_eq!(top.y, -200);
+        assert!(left.y >= -200);
+        assert!(right.y >= -200);
     }
 
     #[test]
@@ -903,7 +1220,8 @@ mod tests {
         assert_eq!(p.rect.height, 156);
         assert_eq!(p.card_side, CardSide::Right);
 
-        // Out-of-range positions clamp into the work area, not to an edge.
+        // Out-of-range positions clamp flush into the work area, not to the
+        // centre.
         let far = place_detailed(
             DockEdge::Right,
             false,
@@ -916,8 +1234,10 @@ mod tests {
                 y: -500.0,
             }),
         );
-        assert_eq!(far.rect.x, 1920 - 80);
+        assert_eq!(far.rect.x, 1920 - far.rect.width as i32);
         assert_eq!(far.rect.y, 0);
+        assert_eq!(far.pads.right, FLUSH_PAD);
+        assert_eq!(far.pads.top, FLUSH_PAD);
         let neg = place_detailed(
             DockEdge::Right,
             false,
@@ -1105,8 +1425,8 @@ mod tests {
     fn bottom_dock_is_horizontal_centered_bottom_with_card_above() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let collapsed = place(DockEdge::Bottom, false, 3, w, 1.0);
-        assert_eq!(collapsed.y, 1040 - 8 - 80);
-        assert_eq!(collapsed.height, 80);
+        assert_eq!(collapsed.y, 1040 - 64);
+        assert_eq!(collapsed.height, 64);
         assert_eq!(collapsed.width, 156);
         assert_eq!(collapsed.x, ((1920.0_f64 - 156.0) / 2.0).round() as i32);
         assert_eq!(default_card_side(DockEdge::Bottom), CardSide::Top);
@@ -1138,8 +1458,8 @@ mod tests {
     fn bottom_dock_supports_negative_origin_and_mixed_dpi() {
         let w = work(-1920.0, -200.0, 1920.0, 1080.0);
         let r = place(DockEdge::Bottom, false, 1, w, 1.0);
-        assert_eq!(r.y, -200 + 1080 - 8 - 80);
-        assert_eq!(r.height, 80);
+        assert_eq!(r.y, -200 + 1080 - 64);
+        assert_eq!(r.height, 64);
         let dpi = place(
             DockEdge::Bottom,
             false,
@@ -1148,68 +1468,73 @@ mod tests {
             1.5,
         );
         assert_eq!(dpi.width, 234);
-        assert_eq!(dpi.height, 120);
-        assert_eq!(dpi.y, 1400 - 12 - 120);
+        assert_eq!(dpi.height, 96);
+        assert_eq!(dpi.y, 1400 - 96);
     }
 
     #[test]
     fn settle_free_drag_top_zone_becomes_horizontal_preserving_x() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
-        // Vertical drag released 10px from the top: horizontal Top, centre of
-        // the released rect is kept (830), never recentered on the screen.
+        let pads = EdgePads::uniform(16);
+        // Vertical drag whose visible capsule top is 10px from the top
+        // magnetically snaps flush: horizontal Top, centre x kept (830), y=0.
         let rect = PixelRect {
             x: 800,
-            y: 10,
+            y: -6,
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Top);
-        assert_eq!(pos, CustomPosition { x: 752.0, y: 10.0 });
+        assert_eq!(pos, CustomPosition { x: 752.0, y: 0.0 });
         assert_eq!(pos.x + 156.0 / 2.0, 830.0);
-        // Exact HORIZONTAL_ZONE_PX boundary counts as horizontal.
+        // Visible capsule top at exactly HORIZONTAL_ZONE_PX (96) is horizontal
+        // but outside the magnetic snap zone, so it keeps the capsule top (the
+        // persisted anchor is offset by the uniform shadow pad).
         let boundary = PixelRect {
             x: 300,
-            y: 96,
+            y: 80,
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(boundary, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(boundary, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Top);
-        assert_eq!(pos, CustomPosition { x: 252.0, y: 96.0 });
-        // One pixel below the boundary stays vertical with the released top-left.
+        assert_eq!(pos, CustomPosition { x: 252.0, y: 80.0 });
+        // One pixel below the boundary stays vertical with the visible
+        // capsule top-left preserved.
         let outside = PixelRect {
             x: 300,
-            y: 97,
+            y: 81,
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(outside, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(outside, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Left);
-        assert_eq!(pos, CustomPosition { x: 300.0, y: 97.0 });
-        // A vertical free drag near the left or right edge stays vertical.
+        assert_eq!(pos, CustomPosition { x: 300.0, y: 81.0 });
+        // A vertical free drag whose visible capsule is 10px from the left or
+        // 18px from the right snaps flush to that edge while keeping y.
         let left = PixelRect {
-            x: 10,
+            x: -6,
             y: 400,
             width: 60,
             height: 136,
         };
         assert_eq!(
-            settle_free_drag(left, w, 1.0, DockEdge::Left, 3, 0.8),
-            (DockEdge::Left, CustomPosition { x: 10.0, y: 400.0 })
+            settle_free_drag(left, w, 1.0, DockEdge::Left, 3, 0.8, pads),
+            (DockEdge::Left, CustomPosition { x: 0.0, y: 400.0 })
         );
         let right = PixelRect {
-            x: 1850,
+            x: 1858,
             y: 400,
             width: 60,
             height: 136,
         };
         assert_eq!(
-            settle_free_drag(right, w, 1.0, DockEdge::Right, 3, 0.8),
+            settle_free_drag(right, w, 1.0, DockEdge::Right, 3, 0.8, pads),
             (
                 DockEdge::Right,
                 CustomPosition {
-                    x: 1840.0,
+                    x: 1919.0,
                     y: 400.0
                 }
             )
@@ -1219,42 +1544,59 @@ mod tests {
     #[test]
     fn settle_free_drag_bottom_zone_becomes_horizontal_aligning_bottom() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
-        // Near the bottom, centre x preserved and new bottom matches release bottom.
+        let pads = EdgePads::uniform(16);
+        // Visible capsule bottom 20px from the bottom (inside the 24px magnetic
+        // zone): centre x preserved, persisted y is the bottom-1 sentinel.
         let rect = PixelRect {
             x: 800,
-            y: 884,
+            y: 900,
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Bottom);
-        assert_eq!(pos, CustomPosition { x: 752.0, y: 940.0 });
-        assert_eq!(pos.y + 80.0, rect.bottom());
-        assert_eq!(pos.x + 156.0 / 2.0, rect.center().0);
-        // Overshooting the work area clamps the bottom anchor inside work.
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 752.0,
+                y: 1039.0
+            }
+        );
+        assert_eq!(pos.y, w.bottom() - 1.0);
+        assert_eq!(pos.x + 156.0 / 2.0, 830.0);
+        let placed = place_detailed(edge, false, 3, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.rect.bottom(), w.bottom());
+        // Overshooting the work area still clamps flush against the bottom.
         let beyond = PixelRect {
             x: 800,
             y: 950,
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(beyond, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(beyond, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Bottom);
-        assert_eq!(pos, CustomPosition { x: 752.0, y: 960.0 });
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 752.0,
+                y: 1039.0
+            }
+        );
     }
 
     #[test]
     fn settle_free_drag_horizontal_to_vertical_preserves_center_or_side_margin() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
+        let pads = EdgePads::uniform(16);
         // Horizontal capsule dropped mid-screen on the right half -> Right,
-        // keeping the released centre (1068, 530).
+        // keeping the visible capsule centre (1068, 530).
         let centered = PixelRect {
             x: 1000,
             y: 500,
             width: 136,
             height: 60,
         };
-        let (edge, pos) = settle_free_drag(centered, w, 1.0, DockEdge::Top, 3, 0.8);
+        let (edge, pos) = settle_free_drag(centered, w, 1.0, DockEdge::Top, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Right);
         assert_eq!(
             pos,
@@ -1265,58 +1607,62 @@ mod tests {
         );
         assert_eq!(pos.x + 40.0, centered.center().0);
         assert_eq!(pos.y + 78.0, centered.center().1);
-        // Near the left edge: keep the 20px left margin instead of recentering.
+        // Visible capsule left 16px from the left edge -> magnetic snap Left
+        // while keeping the released vertical centre.
         let near_left = PixelRect {
-            x: 20,
+            x: 0,
             y: 500,
             width: 136,
             height: 60,
         };
-        let (edge, pos) = settle_free_drag(near_left, w, 1.0, DockEdge::Top, 3, 0.8);
+        let (edge, pos) = settle_free_drag(near_left, w, 1.0, DockEdge::Top, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Left);
-        assert_eq!(pos, CustomPosition { x: 20.0, y: 452.0 });
-        // Near the right edge: keep the 24px right margin.
+        assert_eq!(pos, CustomPosition { x: 0.0, y: 452.0 });
+        // Visible capsule right 20px from the right edge snaps flush right;
+        // the persisted coordinate is the right-1 sentinel.
         let near_right = PixelRect {
-            x: 1760,
+            x: 1780,
             y: 500,
             width: 136,
             height: 60,
         };
-        let (edge, pos) = settle_free_drag(near_right, w, 1.0, DockEdge::Top, 3, 0.8);
+        let (edge, pos) = settle_free_drag(near_right, w, 1.0, DockEdge::Top, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Right);
         assert_eq!(
             pos,
             CustomPosition {
-                x: 1816.0,
+                x: 1919.0,
                 y: 452.0
             }
         );
-        assert_eq!(w.right() - (pos.x + 80.0), 24.0);
+        assert_eq!(pos.x, w.right() - 1.0);
     }
 
     #[test]
     fn settle_free_drag_preserves_top_left_same_orientation_and_clamps() {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
-        // Horizontal -> horizontal near top keeps the released top-left.
+        let pads = EdgePads::uniform(16);
+        // Horizontal -> horizontal whose visible capsule top is 10px from top
+        // keeps the released x and snaps the docked axis flush.
         let top = PixelRect {
             x: 1500,
-            y: 10,
+            y: -6,
             width: 136,
             height: 60,
         };
         assert_eq!(
-            settle_free_drag(top, w, 1.0, DockEdge::Top, 3, 0.8),
-            (DockEdge::Top, CustomPosition { x: 1500.0, y: 10.0 })
+            settle_free_drag(top, w, 1.0, DockEdge::Top, 3, 0.8, pads),
+            (DockEdge::Top, CustomPosition { x: 1500.0, y: 0.0 })
         );
         // Negative/over-range coordinates clamp into the work area without
-        // snapping to the centre.
+        // snapping to the centre; clamped sides flush against the edges.
         let negative = PixelRect {
             x: -500,
             y: -500,
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(negative, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(negative, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Top);
         assert_eq!(pos, CustomPosition { x: 0.0, y: 0.0 });
         let over = PixelRect {
@@ -1325,13 +1671,14 @@ mod tests {
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(over, w, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(over, w, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Bottom);
+        // Flush right/bottom persist as half-open-safe sentinels.
         assert_eq!(
             pos,
             CustomPosition {
-                x: 1920.0 - 156.0,
-                y: 1040.0 - 80.0
+                x: 1919.0,
+                y: 1039.0
             }
         );
     }
@@ -1339,31 +1686,34 @@ mod tests {
     #[test]
     fn settle_free_drag_scales_zone_and_sizes_with_dpi_and_negative_monitor() {
         let w = work(0.0, 0.0, 2400.0, 1300.0);
-        // 96 logical px * 1.25 DPI = 120 physical px zone; horizontal size is
-        // 156*1.25=195, vertical 80*1.25=100.
+        let pads = EdgePads::uniform(16);
+        // 96 logical px * 1.25 DPI = 120 physical px zone; 24px magnetic zone
+        // is 30 physical px. Visible capsule top is 110px from the work top
+        // (rect y=90 plus 20px pad), inside the horizontal zone but outside
+        // the magnetic zone.
         let inside = PixelRect {
             x: 1000,
-            y: 110,
+            y: 90,
             width: 75,
             height: 170,
         };
-        let (edge, pos) = settle_free_drag(inside, w, 1.25, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(inside, w, 1.25, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Top);
-        assert_eq!(pos, CustomPosition { x: 940.0, y: 110.0 });
-        assert_eq!(pos.x + 195.0 / 2.0, inside.center().0);
+        assert_eq!(pos, CustomPosition { x: 940.0, y: 90.0 });
+        assert_eq!(pos.x + 195.0 / 2.0, 1037.5);
         let outside = PixelRect {
             x: 1000,
-            y: 121,
+            y: 101,
             width: 75,
             height: 170,
         };
-        let (edge, pos) = settle_free_drag(outside, w, 1.25, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(outside, w, 1.25, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Left);
         assert_eq!(
             pos,
             CustomPosition {
                 x: 1000.0,
-                y: 121.0
+                y: 101.0
             }
         );
 
@@ -1374,14 +1724,1044 @@ mod tests {
             width: 60,
             height: 136,
         };
-        let (edge, pos) = settle_free_drag(rect, negative_work, 1.0, DockEdge::Right, 3, 0.8);
+        let (edge, pos) = settle_free_drag(rect, negative_work, 1.0, DockEdge::Right, 3, 0.8, pads);
         assert_eq!(edge, DockEdge::Top);
+        // Visible capsule top is 21px below the negative-origin work-area top
+        // -> snapped flush to y = -180 instead of leaving a gap.
         assert_eq!(
             pos,
             CustomPosition {
                 x: -1048.0,
-                y: -175.0
+                y: -180.0
             }
         );
+    }
+
+    fn capsule_screen(placement: &Placement, dpi: f64) -> (f64, f64, f64, f64) {
+        (
+            placement.rect.x as f64 + placement.capsule_x * dpi,
+            placement.rect.y as f64 + placement.capsule_y * dpi,
+            placement.capsule_width * dpi,
+            placement.capsule_height * dpi,
+        )
+    }
+
+    fn assert_inside_work(rect: PixelRect, work: &WorkArea) {
+        assert!(
+            rect.x as f64 >= work.x,
+            "rect.x {} < work.x {}",
+            rect.x,
+            work.x
+        );
+        assert!(
+            rect.y as f64 >= work.y,
+            "rect.y {} < work.y {}",
+            rect.y,
+            work.y
+        );
+        assert!(
+            rect.right() <= work.right() + 0.01,
+            "rect right exceeds work"
+        );
+        assert!(
+            rect.bottom() <= work.bottom() + 0.01,
+            "rect bottom exceeds work"
+        );
+    }
+
+    fn assert_capsule_flush(edge: DockEdge, screen: (f64, f64, f64, f64), work: &WorkArea) {
+        let (x, y, w, h) = screen;
+        match edge {
+            DockEdge::Top => assert!((y - work.y).abs() <= 0.01, "top gap {}", y - work.y),
+            DockEdge::Bottom => assert!(
+                ((y + h) - work.bottom()).abs() <= 0.01,
+                "bottom gap {}",
+                work.bottom() - (y + h)
+            ),
+            DockEdge::Left => assert!((x - work.x).abs() <= 0.01, "left gap {}", x - work.x),
+            DockEdge::Right => assert!(
+                ((x + w) - work.right()).abs() <= 0.01,
+                "right gap {}",
+                work.right() - (x + w)
+            ),
+        }
+    }
+
+    fn assert_screen_inside_work(rect: (f64, f64, f64, f64), work: &WorkArea) {
+        let (x, y, w, h) = rect;
+        assert!(x >= work.x - 0.01, "x {x} < work.x {}", work.x);
+        assert!(y >= work.y - 0.01, "y {y} < work.y {}", work.y);
+        assert!(
+            x + w <= work.right() + 0.01,
+            "right {} > work.right {}",
+            x + w,
+            work.right()
+        );
+        assert!(
+            y + h <= work.bottom() + 0.01,
+            "bottom {} > work.bottom {}",
+            y + h,
+            work.bottom()
+        );
+    }
+
+    /// Card visual rectangle in screen coordinates for an expanded placement.
+    fn card_screen(
+        placement: &Placement,
+        edge: DockEdge,
+        item_count: usize,
+        ui_scale: f64,
+        dpi: f64,
+    ) -> (f64, f64, f64, f64) {
+        let metrics = ScaledMetrics::for_scale(ui_scale).with_pads(placement.pads);
+        let card_w = metrics.card_width as f64;
+        let card_h = metrics.card_height as f64;
+        let long = metrics.capsule_long_length(item_count);
+        let thickness = metrics.capsule_thickness as f64;
+        let gap = metrics.card_gap as f64;
+        let pad_left = metrics.pad_left as f64;
+        let pad_top = metrics.pad_top as f64;
+        let win_x = placement.rect.x as f64;
+        let win_y = placement.rect.y as f64;
+        match edge {
+            DockEdge::Top | DockEdge::Bottom => {
+                let inner_w = long.max(card_w);
+                let logical_x = pad_left + (inner_w - card_w) / 2.0;
+                let logical_y = match placement.card_side {
+                    CardSide::Top => pad_top,
+                    _ => pad_top + thickness + gap,
+                };
+                (
+                    win_x + logical_x * dpi,
+                    win_y + logical_y * dpi,
+                    card_w * dpi,
+                    card_h * dpi,
+                )
+            }
+            DockEdge::Left | DockEdge::Right => {
+                let inner_h = long.max(card_h);
+                let logical_y = pad_top + (inner_h - card_h) / 2.0;
+                let logical_x = match placement.card_side {
+                    CardSide::Left => pad_left,
+                    _ => pad_left + thickness + gap,
+                };
+                (
+                    win_x + logical_x * dpi,
+                    win_y + logical_y * dpi,
+                    card_w * dpi,
+                    card_h * dpi,
+                )
+            }
+        }
+    }
+
+    #[test]
+    fn edge_pads_are_asymmetric_on_the_flush_side_and_backed_by_metrics() {
+        let base = ScaledMetrics::default();
+        assert_eq!(base.pads(), EdgePads::uniform(16));
+        assert_eq!(
+            (base.pad_top, base.pad_right, base.pad_bottom, base.pad_left),
+            (16, 16, 16, 16)
+        );
+        for (edge, pads, collapsed, expanded) in [
+            (
+                DockEdge::Top,
+                EdgePads {
+                    top: 0,
+                    right: 16,
+                    bottom: 16,
+                    left: 16,
+                },
+                (156.0, 64.0),
+                (318.0, 356.0),
+            ),
+            (
+                DockEdge::Bottom,
+                EdgePads {
+                    top: 16,
+                    right: 16,
+                    bottom: 0,
+                    left: 16,
+                },
+                (156.0, 64.0),
+                (318.0, 356.0),
+            ),
+            (
+                DockEdge::Left,
+                EdgePads {
+                    top: 16,
+                    right: 16,
+                    bottom: 16,
+                    left: 0,
+                },
+                (64.0, 156.0),
+                (356.0, 318.0),
+            ),
+            (
+                DockEdge::Right,
+                EdgePads {
+                    top: 16,
+                    right: 0,
+                    bottom: 16,
+                    left: 16,
+                },
+                (64.0, 156.0),
+                (356.0, 318.0),
+            ),
+        ] {
+            assert_eq!(EdgePads::for_edge(edge, 16), pads);
+            assert_eq!(pads.horizontal(), pads.left + pads.right);
+            assert_eq!(pads.vertical(), pads.top + pads.bottom);
+            let mut mutable = EdgePads::uniform(16);
+            mutable.flush_edge(edge);
+            assert_eq!(mutable, pads);
+            let metrics = base.with_pads(pads);
+            assert_eq!(
+                (
+                    metrics.pad_top,
+                    metrics.pad_right,
+                    metrics.pad_bottom,
+                    metrics.pad_left
+                ),
+                (pads.top, pads.right, pads.bottom, pads.left)
+            );
+            assert_eq!(metrics.pads(), pads);
+            // 3 items collapsed / 2 items expanded: long axis is 124 / 88,
+            // card is 286 square, so the flush side removes exactly 16.
+            let c = metrics.logical_window_size(edge, false, 3);
+            assert_eq!((c.width, c.height), collapsed);
+            let e = metrics.logical_window_size(edge, true, 2);
+            assert_eq!((e.width, e.height), expanded);
+            // Default scale also uses full 16px shadow padding.
+            let uniform = metrics.logical_window_size(edge, false, 3);
+            assert!(uniform.width >= c.width && uniform.height >= c.height);
+            assert_eq!(default_pads_for(edge, None, 0.8), pads);
+            assert_eq!(
+                default_pads_for(edge, Some(CustomPosition { x: 0.0, y: 0.0 }), 0.8),
+                EdgePads::uniform(16)
+            );
+        }
+        let top_metrics = base.with_pads(EdgePads::for_edge(DockEdge::Top, 16));
+        assert_eq!(
+            capsule_rect_logical(DockEdge::Top, false, 3, &top_metrics, CardSide::Bottom),
+            (16.0, 0.0, 124.0, 48.0)
+        );
+        let right_metrics = base.with_pads(EdgePads::for_edge(DockEdge::Right, 16));
+        assert_eq!(
+            capsule_rect_logical(DockEdge::Right, true, 2, &right_metrics, CardSide::Left),
+            (308.0, 115.0, 48.0, 88.0)
+        );
+    }
+
+    #[test]
+    fn docked_placement_flushes_each_edge_and_stays_inside_work_area() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        for edge in [
+            DockEdge::Top,
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+        ] {
+            let expected_pads = EdgePads::for_edge(edge, 16);
+            let collapsed = place_detailed(edge, false, 3, w, 1.0, 0.8, None);
+            assert_eq!(collapsed.pads, expected_pads);
+            assert_inside_work(collapsed.rect, &w);
+            assert_capsule_flush(edge, capsule_screen(&collapsed, 1.0), &w);
+            let expanded = place_detailed(edge, true, 3, w, 1.0, 0.8, None);
+            assert_eq!(expanded.pads, expected_pads);
+            assert_inside_work(expanded.rect, &w);
+            assert_capsule_flush(edge, capsule_screen(&expanded, 1.0), &w);
+            // Docked edge margin is 0 on the dock axis and the window hugs the
+            // exact work-area boundary.
+            match edge {
+                DockEdge::Top => assert_eq!(collapsed.rect.y, 0),
+                DockEdge::Bottom => {
+                    assert_eq!(collapsed.rect.bottom(), w.bottom());
+                }
+                DockEdge::Left => assert_eq!(collapsed.rect.x, 0),
+                DockEdge::Right => {
+                    assert_eq!(collapsed.rect.right(), w.right());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn free_interior_position_keeps_uniform_pads() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        let p = place_detailed(
+            DockEdge::Right,
+            false,
+            3,
+            w,
+            1.0,
+            0.8,
+            Some(CustomPosition { x: 400.0, y: 300.0 }),
+        );
+        assert_eq!(p.pads, EdgePads::uniform(16));
+        assert_eq!(capsule_screen(&p, 1.0), (416.0, 316.0, 48.0, 124.0));
+    }
+
+    #[test]
+    fn settle_free_drag_magnetically_snaps_all_four_edges_within_zone() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        let pads = EdgePads::uniform(16);
+        // Top: horizontal whose visible capsule top is 10px from the top ->
+        // flush y=0, free x kept (visible left 1516 stays 1516).
+        let top = PixelRect {
+            x: 1500,
+            y: -6,
+            width: 120,
+            height: 80,
+        };
+        let (edge, pos) = settle_free_drag(top, w, 1.0, DockEdge::Top, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 1500.0, y: 0.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads.top, FLUSH_PAD);
+        assert_eq!((placed.rect.x, placed.rect.y), (1500, 0));
+        assert_eq!(capsule_screen(&placed, 1.0).0, 1516.0);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.0), &w);
+        // Visible capsule top 25px from the top is still Top by the 96px zone
+        // but does not snap flush.
+        let top_out = PixelRect {
+            x: 1500,
+            y: 9,
+            width: 120,
+            height: 80,
+        };
+        let (edge, pos) = settle_free_drag(top_out, w, 1.0, DockEdge::Top, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 1500.0, y: 9.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, pads);
+        assert_eq!(capsule_screen(&placed, 1.0).1, 25.0);
+
+        // Bottom: visible capsule bottom 20px from the bottom -> flush, free x
+        // kept, persisted y is the bottom-1 sentinel.
+        let bottom = PixelRect {
+            x: 600,
+            y: 956,
+            width: 120,
+            height: 80,
+        };
+        let (edge, pos) = settle_free_drag(bottom, w, 1.0, DockEdge::Bottom, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Bottom);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 600.0,
+                y: 1039.0
+            }
+        );
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads.bottom, FLUSH_PAD);
+        assert_eq!(placed.rect.bottom(), w.bottom());
+        assert_eq!(capsule_screen(&placed, 1.0).0, 616.0);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.0), &w);
+        let bottom_out = PixelRect {
+            x: 600,
+            y: 951,
+            width: 120,
+            height: 80,
+        };
+        let (edge, pos) = settle_free_drag(bottom_out, w, 1.0, DockEdge::Bottom, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Bottom);
+        assert_eq!(pos, CustomPosition { x: 600.0, y: 951.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, pads);
+        assert_eq!(capsule_screen(&placed, 1.0).1 + 48.0, 1015.0);
+
+        // Left: visible capsule left 10px from the left -> flush x=0, free y kept.
+        let left = PixelRect {
+            x: -6,
+            y: 400,
+            width: 80,
+            height: 120,
+        };
+        let (edge, pos) = settle_free_drag(left, w, 1.0, DockEdge::Left, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 0.0, y: 400.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads.left, FLUSH_PAD);
+        assert_eq!(placed.rect.x, 0);
+        assert_eq!(capsule_screen(&placed, 1.0).1, 416.0);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.0), &w);
+        let left_out = PixelRect {
+            x: 9,
+            y: 400,
+            width: 80,
+            height: 120,
+        };
+        let (edge, pos) = settle_free_drag(left_out, w, 1.0, DockEdge::Left, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 9.0, y: 400.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, pads);
+        assert_eq!(capsule_screen(&placed, 1.0).0, 25.0);
+
+        // Right: visible capsule right 18px from the right -> flush right via
+        // the right-1 sentinel, free y kept.
+        let right = PixelRect {
+            x: 1838,
+            y: 400,
+            width: 80,
+            height: 120,
+        };
+        let (edge, pos) = settle_free_drag(right, w, 1.0, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Right);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1919.0,
+                y: 400.0
+            }
+        );
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads.right, FLUSH_PAD);
+        assert_eq!(placed.rect.right(), w.right());
+        assert_eq!(capsule_screen(&placed, 1.0).1, 416.0);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.0), &w);
+        let right_out = PixelRect {
+            x: 1831,
+            y: 400,
+            width: 80,
+            height: 120,
+        };
+        let (edge, pos) = settle_free_drag(right_out, w, 1.0, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Right);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1831.0,
+                y: 400.0
+            }
+        );
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, pads);
+        assert_eq!(capsule_screen(&placed, 1.0).0 + 48.0, 1895.0);
+    }
+
+    #[test]
+    fn magnetic_snap_zone_scales_with_dpi() {
+        let w = work(0.0, 0.0, 2400.0, 1300.0);
+        let pads = EdgePads::uniform(16);
+        // 24 logical px * 1.25 DPI = 30 physical px magnetic zone; visible
+        // capsule edges are inset by 16 logical px * 1.25 = 20 physical px.
+        let inside = PixelRect {
+            x: 9,
+            y: 500,
+            width: 100,
+            height: 150,
+        };
+        let (edge, pos) = settle_free_drag(inside, w, 1.25, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 0.0, y: 500.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.25, 0.8, Some(pos));
+        assert_eq!(placed.pads.left, FLUSH_PAD);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.25), &w);
+
+        let outside = PixelRect {
+            x: 11,
+            y: 500,
+            width: 100,
+            height: 150,
+        };
+        let (edge, pos) = settle_free_drag(outside, w, 1.25, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 11.0, y: 500.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.25, 0.8, Some(pos));
+        assert_eq!(placed.pads, pads);
+        assert_eq!(capsule_screen(&placed, 1.25).0, 31.0);
+
+        // Top edge at 1.25 DPI: visible 29px snaps flush, visible 31px does not.
+        let top_in = PixelRect {
+            x: 800,
+            y: 9,
+            width: 100,
+            height: 150,
+        };
+        let (edge, pos) = settle_free_drag(top_in, w, 1.25, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos.y, 0.0);
+        let placed = place_detailed(edge, false, 2, w, 1.25, 0.8, Some(pos));
+        assert_eq!(placed.pads.top, FLUSH_PAD);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.25), &w);
+        let top_out = PixelRect {
+            x: 800,
+            y: 11,
+            width: 100,
+            height: 150,
+        };
+        let (edge, pos) = settle_free_drag(top_out, w, 1.25, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos.y, 11.0);
+        let placed = place_detailed(edge, false, 2, w, 1.25, 0.8, Some(pos));
+        assert_eq!(placed.pads, pads);
+        assert_eq!(capsule_screen(&placed, 1.25).1, 31.0);
+    }
+
+    #[test]
+    fn negative_origin_monitor_flushes_and_clamps_without_bleeding() {
+        let w = work(-1920.0, -200.0, 1920.0, 1080.0);
+        for edge in [
+            DockEdge::Top,
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+        ] {
+            for expanded in [false, true] {
+                let p = place_detailed(edge, expanded, 3, w, 1.25, 0.8, None);
+                assert_eq!(p.pads, EdgePads::for_edge(edge, 16));
+                assert_inside_work(p.rect, &w);
+                assert_capsule_flush(edge, capsule_screen(&p, 1.25), &w);
+            }
+        }
+
+        // Magnetic snap on the negative-origin monitor: top snap stays within
+        // this monitor's work area and flushes to its edge.
+        let pads = EdgePads::uniform(16);
+        let rect = PixelRect {
+            x: -1000,
+            y: -200,
+            width: 75,
+            height: 170,
+        };
+        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Right, 3, 0.8, pads);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos.y, -200.0);
+        for expanded in [false, true] {
+            let p = place_detailed(edge, expanded, 3, w, 1.0, 0.8, Some(pos));
+            assert_inside_work(p.rect, &w);
+            if !expanded {
+                assert_capsule_flush(edge, capsule_screen(&p, 1.0), &w);
+            }
+        }
+
+        // Saved positions far outside the negative-origin monitor clamp
+        // strictly inside its work area (never onto a neighbouring display).
+        for pos in [
+            CustomPosition {
+                x: -9999.0,
+                y: -9999.0,
+            },
+            CustomPosition {
+                x: 9999.0,
+                y: 9999.0,
+            },
+        ] {
+            for expanded in [false, true] {
+                let p = place_detailed(DockEdge::Right, expanded, 3, w, 1.0, 0.8, Some(pos));
+                assert_inside_work(p.rect, &w);
+            }
+        }
+    }
+
+    #[test]
+    fn expand_and_collapse_keep_capsule_anchored_with_zero_offset() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        // Docked on all four edges: exact zero displacement at 1.0 DPI.
+        for edge in [
+            DockEdge::Top,
+            DockEdge::Bottom,
+            DockEdge::Left,
+            DockEdge::Right,
+        ] {
+            let collapsed = place_detailed(edge, false, 2, w, 1.0, 0.8, None);
+            let expanded = place_detailed(edge, true, 2, w, 1.0, 0.8, None);
+            let expected_pads = EdgePads::for_edge(edge, 16);
+            assert_eq!(collapsed.pads, expected_pads);
+            assert_eq!(expanded.pads, expected_pads);
+            let c0 = capsule_screen(&collapsed, 1.0);
+            let c1 = capsule_screen(&expanded, 1.0);
+            assert_eq!(c0, c1, "docked {edge:?} capsule moved");
+            assert_capsule_flush(edge, c0, &w);
+            assert_capsule_flush(edge, c1, &w);
+            assert_inside_work(collapsed.rect, &w);
+            assert_inside_work(expanded.rect, &w);
+        }
+
+        // Free positions magnetically snapped to each edge: zero displacement
+        // and both states keep the capsule flush.
+        let released = [
+            (
+                DockEdge::Top,
+                PixelRect {
+                    x: 800,
+                    y: -8,
+                    width: 120,
+                    height: 80,
+                },
+            ),
+            (
+                DockEdge::Bottom,
+                PixelRect {
+                    x: 800,
+                    y: 968,
+                    width: 120,
+                    height: 80,
+                },
+            ),
+            (
+                DockEdge::Left,
+                PixelRect {
+                    x: -8,
+                    y: 400,
+                    width: 80,
+                    height: 120,
+                },
+            ),
+            (
+                DockEdge::Right,
+                PixelRect {
+                    x: 1848,
+                    y: 400,
+                    width: 80,
+                    height: 120,
+                },
+            ),
+        ];
+        let pads = EdgePads::uniform(16);
+        for (expected_edge, rect) in released {
+            let (edge, pos) = settle_free_drag(rect, w, 1.0, expected_edge, 2, 0.8, pads);
+            assert_eq!(edge, expected_edge);
+            let collapsed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+            let expanded = place_detailed(edge, true, 2, w, 1.0, 0.8, Some(pos));
+            let expected_pads = EdgePads::for_edge(edge, 16);
+            assert_eq!(collapsed.pads, expected_pads);
+            assert_eq!(expanded.pads, expected_pads);
+            let c0 = capsule_screen(&collapsed, 1.0);
+            let c1 = capsule_screen(&expanded, 1.0);
+            assert_eq!(c0, c1, "snapped {edge:?} capsule moved");
+            assert_capsule_flush(edge, c0, &w);
+            assert_capsule_flush(edge, c1, &w);
+            assert_inside_work(collapsed.rect, &w);
+            assert_inside_work(expanded.rect, &w);
+            // Settled position is idempotent when placed again.
+            let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+            assert_eq!(
+                (placed.rect.x, placed.rect.y),
+                (collapsed.rect.x, collapsed.rect.y)
+            );
+        }
+    }
+
+    #[test]
+    fn right_and_bottom_flush_persist_when_item_count_or_scale_shrinks() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        let current_pads = EdgePads::uniform(16);
+        for scale in [0.8, 1.3] {
+            let m = ScaledMetrics::for_scale(scale);
+            let long = m.capsule_long_length(3);
+            let thickness = m.capsule_thickness as f64;
+            let rect_w = (long + 32.0).round() as u32;
+            let rect_h = (thickness + 32.0).round() as u32;
+            let rect_x = (w.right() - 10.0 - long - 16.0).round() as i32;
+
+            // Top-right corner: visible capsule 5px from top, 10px from right.
+            let rect = PixelRect {
+                x: rect_x,
+                y: (w.y + 5.0 - 16.0).round() as i32,
+                width: rect_w,
+                height: rect_h,
+            };
+            let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Top, 3, scale, current_pads);
+            assert_eq!(edge, DockEdge::Top);
+            assert_eq!(pos.y, w.y);
+            assert_eq!(pos.x, w.right() - 1.0);
+            assert!(pos.x >= w.x && pos.x < w.right());
+            assert!(pos.x < 1920.0, "right sentinel must stay in monitor 1");
+            for (count, ui_scale) in [(3, scale), (2, 0.6), (0, 0.6), (2, scale), (0, scale)] {
+                for expanded in [false, true] {
+                    let p = place_detailed(edge, expanded, count, w, 1.0, ui_scale, Some(pos));
+                    let (cx, _cy, cw, _ch) = capsule_screen(&p, 1.0);
+                    assert!(
+                        (cx + cw - w.right()).abs() <= 0.01,
+                        "top-right scale {scale} -> {count}@{ui_scale} expanded {expanded}: right {}",
+                        cx + cw
+                    );
+                    assert_eq!(p.pads.right, FLUSH_PAD);
+                    assert_inside_work(p.rect, &w);
+                }
+            }
+
+            // Bottom-right corner: visible capsule 5px from bottom, 10px right.
+            let rect_bottom = PixelRect {
+                x: rect_x,
+                y: (w.bottom() - 5.0 - thickness - 16.0).round() as i32,
+                width: rect_w,
+                height: rect_h,
+            };
+            let (edge, pos) = settle_free_drag(
+                rect_bottom,
+                w,
+                1.0,
+                DockEdge::Bottom,
+                3,
+                scale,
+                current_pads,
+            );
+            assert_eq!(edge, DockEdge::Bottom);
+            assert_eq!(pos.y, w.bottom() - 1.0);
+            assert_eq!(pos.x, w.right() - 1.0);
+            assert!(pos.y >= w.y && pos.y < w.bottom());
+            for (count, ui_scale) in [(3, scale), (2, 0.6), (0, 0.6), (2, scale), (0, scale)] {
+                for expanded in [false, true] {
+                    let p = place_detailed(edge, expanded, count, w, 1.0, ui_scale, Some(pos));
+                    let (cx, cy, cw, ch) = capsule_screen(&p, 1.0);
+                    assert!(
+                        (cx + cw - w.right()).abs() <= 0.01,
+                        "bottom-right scale {scale} -> {count}@{ui_scale} expanded {expanded}: right {}",
+                        cx + cw
+                    );
+                    assert!(
+                        (cy + ch - w.bottom()).abs() <= 0.01,
+                        "bottom-right scale {scale} -> {count}@{ui_scale} expanded {expanded}: bottom {}",
+                        cy + ch
+                    );
+                    assert_eq!(p.pads.right, FLUSH_PAD);
+                    assert_eq!(p.pads.bottom, FLUSH_PAD);
+                    assert_inside_work(p.rect, &w);
+                }
+            }
+
+            // Legacy `work.right() - cw` anchors still resolve flush at the
+            // current size.
+            let legacy = CustomPosition {
+                x: w.right() - (long + 32.0),
+                y: w.y,
+            };
+            let legacy_placed =
+                place_detailed(DockEdge::Top, false, 3, w, 1.0, scale, Some(legacy));
+            let (lcx, _, lcw, _) = capsule_screen(&legacy_placed, 1.0);
+            assert_eq!(legacy_placed.pads.right, FLUSH_PAD);
+            assert!((lcx + lcw - w.right()).abs() <= 0.01);
+        }
+
+        // Adjacent monitor [1920, 3840): the right sentinel stays in that
+        // monitor's half-open work interval as well.
+        let right_monitor = work(1920.0, 0.0, 1920.0, 1040.0);
+        let m = ScaledMetrics::for_scale(0.8);
+        let long = m.capsule_long_length(3);
+        let thickness = m.capsule_thickness as f64;
+        let rect = PixelRect {
+            x: (right_monitor.right() - 10.0 - long - 16.0).round() as i32,
+            y: -11,
+            width: (long + 32.0).round() as u32,
+            height: (thickness + 32.0).round() as u32,
+        };
+        let (edge, pos) = settle_free_drag(
+            rect,
+            right_monitor,
+            1.0,
+            DockEdge::Top,
+            3,
+            0.8,
+            current_pads,
+        );
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos.x, 3839.0);
+        assert!(pos.x >= 1920.0 && pos.x < 3840.0);
+        let placed = place_detailed(edge, false, 3, right_monitor, 1.0, 0.8, Some(pos));
+        let (cx, _, cw, _) = capsule_screen(&placed, 1.0);
+        assert_eq!(placed.pads.right, FLUSH_PAD);
+        assert!((cx + cw - right_monitor.right()).abs() <= 0.01);
+    }
+
+    #[test]
+    fn magnetic_snap_tie_priority_is_top_bottom_left_right() {
+        let pads = EdgePads::uniform(16);
+        // Top vs Bottom tie (both 16px): Top wins.
+        let short = work(0.0, 0.0, 1920.0, 120.0);
+        let rect = PixelRect {
+            x: 800,
+            y: 0,
+            width: 80,
+            height: 120,
+        };
+        let (edge, _) = settle_free_drag(rect, short, 1.0, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Top);
+
+        // Bottom vs Left tie (both 10px): Bottom wins.
+        let square = work(0.0, 0.0, 400.0, 400.0);
+        let rect = PixelRect {
+            x: -6,
+            y: 286,
+            width: 80,
+            height: 120,
+        };
+        let (edge, _) = settle_free_drag(rect, square, 1.0, DockEdge::Right, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Bottom);
+
+        // Left vs Right tie (both 10px): Left wins.
+        let rect = PixelRect {
+            x: -6,
+            y: 156,
+            width: 412,
+            height: 120,
+        };
+        let (edge, _) = settle_free_drag(rect, square, 1.0, DockEdge::Top, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Left);
+
+        // Only Right is inside the zone: Right is selected.
+        let rect = PixelRect {
+            x: 306,
+            y: 160,
+            width: 100,
+            height: 120,
+        };
+        let (edge, _) = settle_free_drag(rect, square, 1.0, DockEdge::Left, 2, 0.8, pads);
+        assert_eq!(edge, DockEdge::Right);
+    }
+
+    #[test]
+    fn settle_free_drag_uses_visible_capsule_and_reanchors_from_flush_edges() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        let uniform = EdgePads::uniform(16);
+
+        // Uniform pads: window is 10px from the left, but the visible capsule
+        // left edge is 26px away (> 24px), so it must NOT snap flush.
+        let rect = PixelRect {
+            x: 10,
+            y: 400,
+            width: 80,
+            height: 120,
+        };
+        let (edge, pos) = settle_free_drag(rect, w, 1.0, DockEdge::Left, 2, 0.8, uniform);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 10.0, y: 400.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, uniform);
+        assert_eq!(capsule_screen(&placed, 1.0).0, 26.0);
+
+        // Dragging a flush-Left window into the interior back-calculates the
+        // uniform-pad anchor from the visible capsule so nothing jumps 16px.
+        let flush_left_pads = EdgePads::for_edge(DockEdge::Left, 16);
+        let dragged = PixelRect {
+            x: 500,
+            y: 400,
+            width: 64,
+            height: 120,
+        };
+        let (edge, pos) =
+            settle_free_drag(dragged, w, 1.0, DockEdge::Left, 2, 0.8, flush_left_pads);
+        assert_eq!(edge, DockEdge::Left);
+        assert_eq!(pos, CustomPosition { x: 484.0, y: 400.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, uniform);
+        // Visible capsule was at (500, 416) before release and stays there.
+        assert_eq!(capsule_screen(&placed, 1.0).0, 500.0);
+        assert_eq!(capsule_screen(&placed, 1.0).1, 416.0);
+
+        // Dragging a flush-Top window down to a visible capsule top of 50px
+        // (outside the 24px snap zone, inside the 96px horizontal zone) keeps
+        // the capsule top at 50px instead of adding the shadow pad twice.
+        let flush_top_pads = EdgePads::for_edge(DockEdge::Top, 16);
+        let dragged_top = PixelRect {
+            x: 400,
+            y: 50,
+            width: 120,
+            height: 64,
+        };
+        let (edge, pos) =
+            settle_free_drag(dragged_top, w, 1.0, DockEdge::Top, 2, 0.8, flush_top_pads);
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(pos, CustomPosition { x: 400.0, y: 34.0 });
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads, uniform);
+        assert_eq!(capsule_screen(&placed, 1.0).1, 50.0);
+
+        // Dragging a flush-Right window to 20px from the right (visible edge)
+        // snaps flush using the visible capsule right edge.
+        let flush_right_pads = EdgePads::for_edge(DockEdge::Right, 16);
+        let dragged_right = PixelRect {
+            x: 1836,
+            y: 400,
+            width: 64,
+            height: 120,
+        };
+        let (edge, pos) = settle_free_drag(
+            dragged_right,
+            w,
+            1.0,
+            DockEdge::Right,
+            2,
+            0.8,
+            flush_right_pads,
+        );
+        assert_eq!(edge, DockEdge::Right);
+        assert_eq!(
+            pos,
+            CustomPosition {
+                x: 1919.0,
+                y: 400.0
+            }
+        );
+        let placed = place_detailed(edge, false, 2, w, 1.0, 0.8, Some(pos));
+        assert_eq!(placed.pads.right, FLUSH_PAD);
+        assert_capsule_flush(edge, capsule_screen(&placed, 1.0), &w);
+    }
+
+    #[test]
+    fn free_hover_expansion_keeps_capsule_anchored_in_corners_and_near_edges() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+
+        let assert_stable = |edge: DockEdge,
+                             pos: CustomPosition,
+                             item_count: usize,
+                             ui_scale: f64| {
+            let collapsed = place_detailed(edge, false, item_count, w, 1.0, ui_scale, Some(pos));
+            let expanded = place_detailed(edge, true, item_count, w, 1.0, ui_scale, Some(pos));
+            let c0 = capsule_screen(&collapsed, 1.0);
+            let c1 = capsule_screen(&expanded, 1.0);
+            assert!(
+                (c0.0 - c1.0).abs() <= 1e-6 && (c0.1 - c1.1).abs() <= 1e-6,
+                "edge {edge:?} pos {pos:?} count {item_count} scale {ui_scale}: \
+                 capsule moved ({}, {}) -> ({}, {})",
+                c0.0,
+                c0.1,
+                c1.0,
+                c1.1
+            );
+            assert_eq!((c0.2, c0.3), (c1.2, c1.3));
+            assert_inside_work(collapsed.rect, &w);
+            assert_inside_work(expanded.rect, &w);
+            assert_screen_inside_work(card_screen(&expanded, edge, item_count, ui_scale, 1.0), &w);
+            assert_eq!(collapsed.capsule_offset_x, None);
+            assert_eq!(collapsed.capsule_offset_y, None);
+            if edge.is_vertical() {
+                assert_eq!(expanded.capsule_offset_x, None);
+                let offset = expanded
+                    .capsule_offset_y
+                    .expect("vertical expanded placement needs y offset");
+                assert!(offset >= 0.0);
+                assert!((offset - (expanded.capsule_y - expanded.pads.top as f64)).abs() <= 1e-9);
+            } else {
+                assert_eq!(expanded.capsule_offset_y, None);
+                let offset = expanded
+                    .capsule_offset_x
+                    .expect("horizontal expanded placement needs x offset");
+                assert!(offset >= 0.0);
+                assert!((offset - (expanded.capsule_x - expanded.pads.left as f64)).abs() <= 1e-9);
+            }
+            // Capsule keeps whichever screen edges it touched while collapsed.
+            if (pos.x - w.x).abs() <= 1e-9 {
+                assert!((c0.0 - w.x).abs() <= 0.01);
+            }
+            if (pos.x - (w.right() - 1.0)).abs() <= 1e-9 {
+                assert!(((c0.0 + c0.2) - w.right()).abs() <= 0.01);
+            }
+            if (pos.y - w.y).abs() <= 1e-9 {
+                assert!((c0.1 - w.y).abs() <= 0.01);
+            }
+            if (pos.y - (w.bottom() - 1.0)).abs() <= 1e-9 {
+                assert!(((c0.1 + c0.3) - w.bottom()).abs() <= 0.01);
+            }
+        };
+
+        // Gate case: 0.8 scale, 1920x1040, 3 items, top-right corner settled
+        // from a 3-item drag, then expanded/collapsed.
+        let m = ScaledMetrics::for_scale(0.8);
+        let long = m.capsule_long_length(3);
+        let thickness = m.capsule_thickness as f64;
+        let released = PixelRect {
+            x: (w.right() - 10.0 - long - 16.0) as i32,
+            y: -11,
+            width: (long + 32.0) as u32,
+            height: (thickness + 32.0) as u32,
+        };
+        let (edge, top_right_pos) = settle_free_drag(
+            released,
+            w,
+            1.0,
+            DockEdge::Top,
+            3,
+            0.8,
+            EdgePads::uniform(16),
+        );
+        assert_eq!(edge, DockEdge::Top);
+        assert_eq!(top_right_pos, CustomPosition { x: 1919.0, y: 0.0 });
+        assert_stable(edge, top_right_pos, 3, 0.8);
+
+        // Near-edge right position: pos.x = 1720 with 3 items clamps the
+        // expanded window to x = 1602; the capsule offset keeps it at 1736.
+        let near_pos = CustomPosition { x: 1720.0, y: 0.0 };
+        assert_stable(DockEdge::Top, near_pos, 3, 0.8);
+        let near_expanded = place_detailed(DockEdge::Top, true, 3, w, 1.0, 0.8, Some(near_pos));
+        assert_eq!(near_expanded.rect.x, 1602);
+        assert_eq!(near_expanded.capsule_offset_x, Some(118.0));
+        assert_eq!(capsule_screen(&near_expanded, 1.0).0, 1736.0);
+
+        // Four corners on horizontal edges and four corners on vertical edges,
+        // plus near-edge vertical placements and scale variants.
+        let cases = [
+            (DockEdge::Top, CustomPosition { x: 0.0, y: 0.0 }, 3, 0.8),
+            (DockEdge::Top, CustomPosition { x: 1919.0, y: 0.0 }, 3, 0.8),
+            (
+                DockEdge::Bottom,
+                CustomPosition { x: 0.0, y: 1039.0 },
+                3,
+                0.8,
+            ),
+            (
+                DockEdge::Bottom,
+                CustomPosition {
+                    x: 1919.0,
+                    y: 1039.0,
+                },
+                3,
+                0.8,
+            ),
+            (DockEdge::Left, CustomPosition { x: 0.0, y: 0.0 }, 3, 0.8),
+            (DockEdge::Left, CustomPosition { x: 0.0, y: 1039.0 }, 3, 0.8),
+            (
+                DockEdge::Right,
+                CustomPosition { x: 1919.0, y: 0.0 },
+                3,
+                0.8,
+            ),
+            (
+                DockEdge::Right,
+                CustomPosition {
+                    x: 1919.0,
+                    y: 1039.0,
+                },
+                3,
+                0.8,
+            ),
+            (DockEdge::Left, CustomPosition { x: 0.0, y: 400.0 }, 2, 0.8),
+            (
+                DockEdge::Right,
+                CustomPosition {
+                    x: 1919.0,
+                    y: 400.0,
+                },
+                2,
+                0.8,
+            ),
+            (DockEdge::Top, CustomPosition { x: 1919.0, y: 0.0 }, 2, 1.3),
+            (
+                DockEdge::Bottom,
+                CustomPosition {
+                    x: 1919.0,
+                    y: 1039.0,
+                },
+                0,
+                0.6,
+            ),
+            (DockEdge::Left, CustomPosition { x: 0.0, y: 0.0 }, 2, 1.3),
+            (
+                DockEdge::Right,
+                CustomPosition {
+                    x: 1919.0,
+                    y: 1039.0,
+                },
+                0,
+                0.6,
+            ),
+        ];
+        for (edge, pos, item_count, ui_scale) in cases {
+            assert_stable(edge, pos, item_count, ui_scale);
+        }
     }
 }

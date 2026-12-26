@@ -139,9 +139,26 @@ select {
   display: grid;
   place-items: center;
   flex: none;
-  background: linear-gradient(145deg, var(--orca-primary, var(--ai-primary-f)), color-mix(in srgb, var(--orca-primary, var(--ai-primary-f)) 55%, #7c3aed));
-  color: #fff;
-  box-shadow: var(--ai-shadow);
+  overflow: hidden;
+  background: linear-gradient(150deg, #1b2f6e 0%, #124a7d 50%, #0e7490 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 1px 2px rgba(0, 0, 0, 0.35),
+    0 2px 8px rgba(14, 116, 144, 0.24);
+}
+
+.brand-mark-svg {
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+
+html.light .brand-mark {
+  background: linear-gradient(150deg, #1d3a7a 0%, #14548a 50%, #0f7d9b 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(15, 23, 42, 0.18),
+    0 4px 10px rgba(15, 74, 122, 0.2);
 }
 
 .brand-text {
@@ -173,6 +190,19 @@ select {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.remote-hint {
+  color: var(--ai-muted-fg-f);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 4px 0 10px;
+}
+
+.remote-error {
+  color: var(--ai-danger);
+  margin-top: 4px;
+  word-break: break-word;
 }
 
 /* ---------- pills & badges ---------- */
@@ -591,6 +621,19 @@ select {
   height: 68%;
   border-radius: 0;
   object-fit: contain;
+}
+
+/* Full-bleed brand PNGs (opaque / rounded-square app-icon tiles): fill the
+   whole circle like real Bot avatars, clipping the square corners/frame. */
+.item-avatar-brand-img.item-avatar-brand-fullbleed {
+  box-shadow: none;
+}
+
+.item-avatar-brand-img.item-avatar-brand-fullbleed .item-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
 }
 
 .item-avatar-svg {
@@ -1262,6 +1305,170 @@ select {
     justify-content: space-between;
   }
 }
+
+/* ---------- dedicated Bot fallback + remote Bot avatar picker ---------- */
+
+.item-avatar-bot-fallback,
+.remote-bot-avatar-fallback {
+  color: var(--orca-foreground, var(--ai-fg-f));
+  background: color-mix(in srgb, var(--orca-muted, var(--ai-muted-f)) 82%, var(--ai-accent) 18%);
+  box-shadow: inset 0 0 0 1px var(--orca-border, var(--ai-border-f));
+}
+
+.item-avatar-bot-svg {
+  display: block;
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.remote-bots {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--orca-border, var(--ai-border-f));
+}
+
+.remote-bots-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.remote-bots-hint,
+.remote-bot-hint {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  line-height: 1.5;
+}
+
+.remote-bot-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: 10px;
+  background: var(--orca-muted, var(--ai-muted-f));
+}
+
+.remote-bot-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remote-bot-avatar-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--orca-muted, var(--ai-muted-f));
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  font-size: 15px;
+  line-height: 1;
+}
+
+.remote-bot-avatar-preview .item-avatar-img {
+  width: 28px;
+  height: 28px;
+}
+
+.remote-bot-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.remote-bot-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.remote-bot-server {
+  font-size: 11px;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  overflow-wrap: anywhere;
+}
+
+.remote-bot-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.remote-bot-error {
+  font-size: 11.5px;
+  color: var(--ai-danger);
+  overflow-wrap: anywhere;
+}
+
+.remote-bot-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--orca-border, var(--ai-border-f));
+}
+
+.mascot-grid,
+.color-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mascot-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mascot-option[data-selected='true'] {
+  border-color: var(--orca-primary, var(--ai-primary-f));
+  box-shadow: 0 0 0 1px var(--orca-primary, var(--ai-primary-f));
+}
+
+.mascot-option .item-avatar-img {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.color-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.color-swatch[data-current='true'] {
+  box-shadow:
+    0 0 0 2px var(--orca-background, var(--ai-bg-f)),
+    0 0 0 3px var(--orca-primary, var(--ai-primary-f));
+}
+
+.color-swatch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 </style>
   </head>
   <body>
@@ -1297,6 +1504,11 @@ select {
   var MIN_ISLAND_SCALE = 0.6;
   var DEFAULT_ISLAND_SCALE = 0.8;
   var MAX_ISLAND_SCALE = 1.3;
+  var CAPSULE_HISTORY_WINDOW_MS = {
+    "24h": 864e5,
+    "7d": 6048e5,
+    all: Number.POSITIVE_INFINITY
+  };
 
   // src/i18n.ts
   var LANGUAGE_LABELS = {
@@ -1339,6 +1551,12 @@ select {
     "items.subtitleBot": " · 含 Orca Bot",
     "items.dismissAll": "全部标为已读（{count}）",
     "settings.title": "悬浮岛控制",
+    "sortMode.status-recent": "按状态与最近活跃",
+    "sortMode.unread-first": "未读优先",
+    "sortMode.recent": "仅按最近活跃",
+    "history.24h": "最近 24 小时",
+    "history.7d": "最近 7 天",
+    "history.all": "全部历史",
     "settings.on": "已开启",
     "settings.off": "已关闭",
     "settings.enableIsland": "启用悬浮岛",
@@ -1479,6 +1697,10 @@ select {
     "panel.visibilitySet": "显示时机已设为“{label}”。",
     "panel.dockSet": "停靠位置已设为“{label}”。",
     "panel.languageSet": "界面语言已切换为“{label}”。",
+    "panel.sortModeSet": "排序规则已设为“{label}”。",
+    "panel.remoteMonitorOn": "已开启远程服务器监控。",
+    "panel.remoteMonitorOff": "已关闭远程服务器监控。",
+    "panel.capsuleHistorySet": "悬浮岛胶囊历史范围已设为“{label}”。",
     "panel.botMonitorOn": "已开启 Orca Bot 监控。",
     "panel.botMonitorOff": "已关闭 Orca Bot 监控。",
     "panel.notificationsOn": "已开启系统通知。",
@@ -1545,12 +1767,25 @@ select {
     "settingsError.pathString": "helperBinaryPath 必须是字符串。",
     "settingsError.pathTooLong": "Helper 路径过长。",
     "settingsError.scale": "悬浮岛大小必须在 0.6 到 1.3 之间。",
+    "settingsError.sortMode": "排序规则只能是 status-recent、unread-first 或 recent。",
+    "settingsError.capsuleHistoryWindow": "悬浮岛胶囊历史范围只能是 24h、7d 或 all。",
     "settingsError.language": "界面语言只能是 en、zh-CN、ko 或 ja。",
     "settingsError.empty": "没有需要更新的设置项。",
     "jump.invalidTarget": "跳转目标无效，缺少终端、工作区或 Bot 会话信息。",
     "jump.windowFocusFailed": "无法还原 Orca 窗口。",
     "jump.openBotChatFailed": "打开 Bot 对话失败。",
     "jump.openBotChatError": "无法打开 Bot 对话：{message}",
+    "jump.windowListFailed": "无法列出 Orca 窗口。",
+    "jump.botWindowFocusFailed": "无法聚焦 Bot 窗口。",
+    "jump.remoteBotChatError": "无法打开远程 Bot 对话：{message}",
+    "jump.remoteMainWorkspaceDetail": "主窗口已显示该远程 Bot 工作区",
+    "jump.mainWindowFocusFailed": "无法聚焦主窗口。",
+    "jump.openBotWindowFailed": "打开 Bot 窗口失败。",
+    "jump.remoteBotWindowError": "无法打开远程 Bot 窗口：{message}",
+    "jump.remoteBotWindowNotFoundDetail": "未找到该远程 Bot 的桌面窗口",
+    "jump.remoteBotWindowNotFound": "无法打开远程 Bot 窗口：未找到该远程 Bot 的桌面窗口。",
+    "jump.remoteFocusDetail": "远程服务器「{server}」的终端不支持从本机直接聚焦",
+    "jump.remoteFocusUnavailable": "无法直接聚焦远程终端：请在 Orca 中切换到远程服务器「{server}」，再手动打开对应工作区或会话。",
     "jump.missingTerminalId": "终端目标缺少 terminalId。",
     "jump.noTerminalFocus": "当前 Orca 不提供 terminal.focus",
     "jump.terminalFocusUnsupported": "当前 Orca 版本不支持 terminal.focus，且目标没有可打开的工作区。",
@@ -1580,9 +1815,19 @@ select {
     "cli.error.invalidBot": "未指定 Orca Bot 名称。",
     "cli.error.invalidChat": "会话 id 为空。",
     "cli.error.invalidPlugin": "未指定插件 key。",
+    "cli.error.invalidEnvironment": "未指定远程服务器选择器。",
+    "cli.error.invalidEnvironmentSelector": "远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。",
+    "cli.error.invalidWindowKey": "窗口 key 无效：只能包含字母、数字和 . _ : -，且不能以 - 开头。",
+    "cli.error.invalidBotName": "Bot 名称无效：不能为空、不能以 - 开头、不能包含控制字符，且长度不能超过 256。",
+    "cli.error.invalidChatLeadingDash": "会话 id 无效：不能以 - 开头。",
+    "cli.error.badOutput.windows": "orca window list 返回的窗口列表格式异常。",
+    "cli.error.badOutput.environments": "orca environment list 返回的服务器列表格式异常。",
+    "cli.error.badOutput.worktrees": "orca worktree ps 返回的工作区列表格式异常。",
     "bot.errorSeparator": "；",
+    "bot.error.invalidRemoteSelector": "无效的远程服务器选择器",
     "error.codeSuffix": "（{code}）",
     "tracker.terminalAgent": "终端 Agent",
+    "tracker.remotePrefix": "远程 {server} · ",
     "tracker.unnamedBotChat": "未命名 Bot 会话",
     "tracker.botChatSubtitle": "Bot 会话 · {name}",
     "tracker.botItemFallbackTitle": "{name} 事项 #{number}",
@@ -1669,7 +1914,67 @@ select {
     "bot.monitored.items.one": "{items} 条可见事项",
     "bot.monitored.items.other": "{items} 条可见事项",
     "helper.steps.pathFallback": "Helper 路径",
-    "helper.error.exitNone": "无退出信息"
+    "helper.error.exitNone": "无退出信息",
+    "settings.sortMode": "默认排序规则",
+    "settings.sortModeHint.status-recent": "需要你（待确认/等待）> 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。",
+    "settings.sortModeHint.unread-first": "需要你 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。",
+    "settings.sortModeHint.recent": "需要你优先，其余条目统一按最近活跃倒序。",
+    "settings.capsuleHistoryWindow": "悬浮岛胶囊历史范围",
+    "settings.capsuleHistoryHint.24h": "悬浮岛胶囊隐藏超过 24 小时的已读完工/失败记录；活跃与未读条目始终保留。",
+    "settings.capsuleHistoryHint.7d": "悬浮岛胶囊隐藏超过 7 天的已读完工/失败记录；活跃与未读条目始终保留。",
+    "settings.capsuleHistoryHint.all": "悬浮岛胶囊显示全部已读历史；活跃与未读条目始终保留。",
+    "item.remoteBadge": "远程 · {host}",
+    "settings.remoteMonitor": "远程服务器监控",
+    "settings.remoteMonitorHintOn": "通过本机 orca CLI 只读轮询已配对 Remote Orca Server 的远程工作区与远程 Bot；离线服务器按 30/60/120 秒独立退避。",
+    "settings.remoteMonitorHintOff": "已关闭：不会轮询远程服务器的工作区与远程 Bot。",
+    "remote.title": "远程服务器",
+    "remote.serverFallback": "远程服务器",
+    "remote.pillOff": "已关闭",
+    "remote.pillNone": "未发现",
+    "remote.pillOnline": "{online}/{total} 在线",
+    "remote.agentsCount": "{count} 个 Agent",
+    "remote.consecutiveFailures": "连续失败 {count} 次",
+    "remote.nextRetryLabel": "下次重试",
+    "remote.noAgents": "暂无远程 Agent",
+    "remote.hint.noServer": "尚未发现已配对的 Remote Orca Server。",
+    "remote.hint.disabled": "已关闭：不会轮询远程 Orca Server 的工作区与远程 Bot。",
+    "remote.hint.noServerError": "尚未发现已配对的 Remote Orca Server；发现异常：{error}",
+    "remote.hint.onlineSummary": "在线 {online}/{total} 台服务器",
+    "remote.hint.counts": "远程 Agent {agents} · 远程 Bot {bots}",
+    "remote.hint.throttled": "悬浮岛隐藏且 Orca 在前台：已自适应降频至 {seconds} 秒",
+    "remote.hint.lastPolled": '上次轮询 <span data-remote-relative-ts="{ts}">{relative}</span>',
+    "remote.hint.neverPolled": "尚未轮询",
+    "remote.hint.error": "异常：{error}",
+    "remote.state.online": "在线",
+    "remote.state.backoff": "退避中",
+    "remote.state.offline": "离线",
+    "remoteBots.title": "远程 Bot 头像",
+    "remoteBots.hint": "为远程 Bot 选择本地 Orca 吉祥物与背景色；未设置时自动使用 Bot 同步的头像，否则显示专属 Bot 图标。",
+    "remoteBots.changeAvatar": "更换头像",
+    "remoteBots.resetAuto": "恢复自动",
+    "remoteBots.pickerNoMascots": "未发现可用的本地 Orca 吉祥物；安装后即可更换头像与背景色。",
+    "remoteBots.mascotGroup": "本地 Orca 吉祥物",
+    "remoteBots.swatchGroup": "吉祥物背景色",
+    "remoteBots.selectMascot": "选择吉祥物 {id}",
+    "remoteBots.currentSuffix": "（当前）",
+    "remoteBots.swatchLabel": "背景色 {color}",
+    "remoteBots.errorFallback": "更换远程 Bot 头像失败。",
+    "remoteBots.requestFailed": "请求失败：{detail}",
+    "remoteBots.failedWith": "更换远程 Bot 头像失败：{message}",
+    "remoteBots.invalidMascot": "无效的本地吉祥物。",
+    "remoteBots.noMascotForColor": "未发现可用的本地 Orca 吉祥物；无法设置背景色。",
+    "remoteBots.errorInvalidInput": "invalid_input: 参数格式无效。",
+    "remoteBots.errorInvalidKey": "invalid_key: 远程 Bot 标识无效。",
+    "remoteBots.errorMissingAvatar": "invalid_avatar: 缺少 avatar 参数。",
+    "remoteBots.errorInvalidColor": "invalid_avatar_color: 背景色必须为 #rrggbb 格式或 null。",
+    "remoteBots.errorInvalidMascot": "invalid_avatar: 头像必须为合法的本地吉祥物（mascot:<ID>）。",
+    "remoteBots.errorTooManyOverrides": "too_many_overrides: 远程 Bot 头像覆盖数量已达上限（{max}）。",
+    "notify.remoteFailedTitle": "远程 Agent 失败{server}：{title}",
+    "notify.remoteDoneTitle": "远程 Agent 完工{server}：{title}",
+    "notify.remoteFailedBody": "远程任务未完成，点击 Agent Island 查看详情。",
+    "notify.remoteDoneBody": "远程任务已完成，点击 Agent Island 查看详情。",
+    "notify.remoteServerSuffix": "（{host}）",
+    "notify.remoteAgentFallback": "远程 Agent"
   };
   var EN = {
     "lang.label": "Interface language",
@@ -1705,6 +2010,12 @@ select {
     "items.subtitleBot": " · incl. Orca Bot",
     "items.dismissAll": "Mark all read ({count})",
     "settings.title": "Island controls",
+    "sortMode.status-recent": "Status & recent activity",
+    "sortMode.unread-first": "Unread first",
+    "sortMode.recent": "Recent activity only",
+    "history.24h": "Last 24 hours",
+    "history.7d": "Last 7 days",
+    "history.all": "All history",
     "settings.on": "On",
     "settings.off": "Off",
     "settings.enableIsland": "Enable floating island",
@@ -1845,6 +2156,10 @@ select {
     "panel.visibilitySet": "Visibility mode set to “{label}”.",
     "panel.dockSet": "Dock position set to “{label}”.",
     "panel.languageSet": "Interface language switched to “{label}”.",
+    "panel.sortModeSet": "Sort mode set to “{label}”.",
+    "panel.remoteMonitorOn": "Remote server monitoring enabled.",
+    "panel.remoteMonitorOff": "Remote server monitoring disabled.",
+    "panel.capsuleHistorySet": "Capsule history window set to “{label}”.",
     "panel.botMonitorOn": "Orca Bot monitoring enabled.",
     "panel.botMonitorOff": "Orca Bot monitoring disabled.",
     "panel.notificationsOn": "System notifications enabled.",
@@ -1911,12 +2226,25 @@ select {
     "settingsError.pathString": "helperBinaryPath must be a string.",
     "settingsError.pathTooLong": "Helper path is too long.",
     "settingsError.scale": "Island size must be between 0.6 and 1.3.",
+    "settingsError.sortMode": "Sort mode must be status-recent, unread-first or recent.",
+    "settingsError.capsuleHistoryWindow": "Capsule history window must be 24h, 7d or all.",
     "settingsError.language": "Language must be en, zh-CN, ko or ja.",
     "settingsError.empty": "No settings to update.",
     "jump.invalidTarget": "Jump target is invalid: missing terminal, workspace or Bot chat information.",
     "jump.windowFocusFailed": "Could not restore the Orca window.",
     "jump.openBotChatFailed": "Failed to open the Bot chat.",
     "jump.openBotChatError": "Could not open the Bot chat: {message}",
+    "jump.windowListFailed": "Could not list Orca windows.",
+    "jump.botWindowFocusFailed": "Could not focus the Bot window.",
+    "jump.remoteBotChatError": "Could not open the remote Bot chat: {message}",
+    "jump.remoteMainWorkspaceDetail": "The main window already shows this remote Bot workspace",
+    "jump.mainWindowFocusFailed": "Could not focus the main window.",
+    "jump.openBotWindowFailed": "Failed to open the Bot window.",
+    "jump.remoteBotWindowError": "Could not open the remote Bot window: {message}",
+    "jump.remoteBotWindowNotFoundDetail": "No desktop window found for this remote Bot",
+    "jump.remoteBotWindowNotFound": "Could not open the remote Bot window: no desktop window found for this remote Bot.",
+    "jump.remoteFocusDetail": 'The terminal on remote server "{server}" cannot be focused directly from this machine',
+    "jump.remoteFocusUnavailable": 'Cannot focus the remote terminal directly: switch to remote server "{server}" in Orca, then open the workspace or session manually.',
     "jump.missingTerminalId": "The terminal target is missing terminalId.",
     "jump.noTerminalFocus": "This version of Orca does not provide terminal.focus",
     "jump.terminalFocusUnsupported": "This version of Orca does not support terminal.focus, and the target has no workspace to open.",
@@ -1946,9 +2274,19 @@ select {
     "cli.error.invalidBot": "No Orca Bot name was specified.",
     "cli.error.invalidChat": "The chat id is empty.",
     "cli.error.invalidPlugin": "No plugin key was specified.",
+    "cli.error.invalidEnvironment": "No remote server selector was specified.",
+    "cli.error.invalidEnvironmentSelector": "Invalid remote server selector: it must not be empty or start with -, and must not contain whitespace, control characters or path separators.",
+    "cli.error.invalidWindowKey": "Invalid window key: only letters, digits and . _ : - are allowed, and it must not start with -.",
+    "cli.error.invalidBotName": "Invalid Bot name: it must not be empty, start with - or contain control characters, and must be at most 256 characters.",
+    "cli.error.invalidChatLeadingDash": "Invalid chat id: it must not start with -.",
+    "cli.error.badOutput.windows": "orca window list returned a malformed window list.",
+    "cli.error.badOutput.environments": "orca environment list returned a malformed server list.",
+    "cli.error.badOutput.worktrees": "orca worktree ps returned a malformed worktree list.",
     "bot.errorSeparator": "; ",
+    "bot.error.invalidRemoteSelector": "Invalid remote server selector",
     "error.codeSuffix": " ({code})",
     "tracker.terminalAgent": "Terminal Agent",
+    "tracker.remotePrefix": "Remote {server} · ",
     "tracker.unnamedBotChat": "Untitled Bot chat",
     "tracker.botChatSubtitle": "Bot chat · {name}",
     "tracker.botItemFallbackTitle": "{name} item #{number}",
@@ -2035,7 +2373,67 @@ select {
     "bot.monitored.items.one": "{items} visible item",
     "bot.monitored.items.other": "{items} visible items",
     "helper.steps.pathFallback": "Helper path",
-    "helper.error.exitNone": "no exit information"
+    "helper.error.exitNone": "no exit information",
+    "settings.sortMode": "Default sort order",
+    "settings.sortModeHint.status-recent": "Needs you (blocked/waiting) > Working > Unread done/failed > Read history; ties sorted by most recent activity.",
+    "settings.sortModeHint.unread-first": "Needs you > Unread done/failed > Working > Read history; ties sorted by most recent activity.",
+    "settings.sortModeHint.recent": "Needs you first; everything else sorted by most recent activity.",
+    "settings.capsuleHistoryWindow": "Island capsule history window",
+    "settings.capsuleHistoryHint.24h": "The island capsule hides read done/failed records older than 24 hours; active and unread items are always kept.",
+    "settings.capsuleHistoryHint.7d": "The island capsule hides read done/failed records older than 7 days; active and unread items are always kept.",
+    "settings.capsuleHistoryHint.all": "The island capsule shows all read history; active and unread items are always kept.",
+    "item.remoteBadge": "Remote · {host}",
+    "settings.remoteMonitor": "Remote server monitoring",
+    "settings.remoteMonitorHintOn": "Polls paired Remote Orca Servers read-only through the local orca CLI for remote workspaces and bots; offline servers back off independently at 30/60/120 seconds.",
+    "settings.remoteMonitorHintOff": "Disabled: remote server workspaces and remote bots are not polled.",
+    "remote.title": "Remote servers",
+    "remote.serverFallback": "Remote server",
+    "remote.pillOff": "Off",
+    "remote.pillNone": "None",
+    "remote.pillOnline": "{online}/{total} online",
+    "remote.agentsCount": "{count} agents",
+    "remote.consecutiveFailures": "{count} consecutive failures",
+    "remote.nextRetryLabel": "Next retry",
+    "remote.noAgents": "No remote agents yet",
+    "remote.hint.noServer": "No paired Remote Orca Server found yet.",
+    "remote.hint.disabled": "Disabled: remote Orca Server workspaces and remote bots are not polled.",
+    "remote.hint.noServerError": "No paired Remote Orca Server found yet; error: {error}",
+    "remote.hint.onlineSummary": "{online}/{total} servers online",
+    "remote.hint.counts": "Remote agents {agents} · Remote bots {bots}",
+    "remote.hint.throttled": "Island hidden and Orca in foreground: throttled to {seconds}s",
+    "remote.hint.lastPolled": 'Last polled <span data-remote-relative-ts="{ts}">{relative}</span>',
+    "remote.hint.neverPolled": "Not polled yet",
+    "remote.hint.error": "Error: {error}",
+    "remote.state.online": "Online",
+    "remote.state.backoff": "Backing off",
+    "remote.state.offline": "Offline",
+    "remoteBots.title": "Remote Bot avatars",
+    "remoteBots.hint": "Choose a local Orca mascot and background colour for remote Bots; when unset, the Bot-synced avatar is used automatically, otherwise the dedicated Bot glyph is shown.",
+    "remoteBots.changeAvatar": "Change avatar",
+    "remoteBots.resetAuto": "Reset to auto",
+    "remoteBots.pickerNoMascots": "No local Orca mascots available; install some to change avatars and background colours.",
+    "remoteBots.mascotGroup": "Local Orca mascots",
+    "remoteBots.swatchGroup": "Mascot background colours",
+    "remoteBots.selectMascot": "Select mascot {id}",
+    "remoteBots.currentSuffix": " (current)",
+    "remoteBots.swatchLabel": "Background colour {color}",
+    "remoteBots.errorFallback": "Failed to change the remote Bot avatar.",
+    "remoteBots.requestFailed": "Request failed: {detail}",
+    "remoteBots.failedWith": "Failed to change the remote Bot avatar: {message}",
+    "remoteBots.invalidMascot": "Invalid local mascot.",
+    "remoteBots.noMascotForColor": "No local Orca mascots available; cannot set a background colour.",
+    "remoteBots.errorInvalidInput": "invalid_input: Invalid parameter format.",
+    "remoteBots.errorInvalidKey": "invalid_key: Invalid remote Bot identifier.",
+    "remoteBots.errorMissingAvatar": "invalid_avatar: Missing avatar parameter.",
+    "remoteBots.errorInvalidColor": "invalid_avatar_color: Background colour must be #rrggbb or null.",
+    "remoteBots.errorInvalidMascot": "invalid_avatar: Avatar must be a valid local mascot (mascot:<ID>).",
+    "remoteBots.errorTooManyOverrides": "too_many_overrides: Remote Bot avatar overrides reached the limit ({max}).",
+    "notify.remoteFailedTitle": "Remote Agent failed{server}: {title}",
+    "notify.remoteDoneTitle": "Remote Agent finished{server}: {title}",
+    "notify.remoteFailedBody": "The remote task did not finish; click Agent Island for details.",
+    "notify.remoteDoneBody": "The remote task finished; click Agent Island for details.",
+    "notify.remoteServerSuffix": " ({host})",
+    "notify.remoteAgentFallback": "Remote Agent"
   };
   var KO = {
     "lang.label": "인터페이스 언어",
@@ -2071,6 +2469,12 @@ select {
     "items.subtitleBot": " · Orca Bot 포함",
     "items.dismissAll": "모두 읽음으로 표시({count})",
     "settings.title": "플로팅 아일랜드 제어",
+    "sortMode.status-recent": "상태 및 최근 활동순",
+    "sortMode.unread-first": "읽지 않은 항목 우선",
+    "sortMode.recent": "최근 활동순만",
+    "history.24h": "최근 24시간",
+    "history.7d": "최근 7일",
+    "history.all": "전체 기록",
     "settings.on": "켜짐",
     "settings.off": "꺼짐",
     "settings.enableIsland": "플로팅 아일랜드 사용",
@@ -2211,6 +2615,10 @@ select {
     "panel.visibilitySet": "표시 시점을 다음으로 설정했습니다: “{label}”",
     "panel.dockSet": "도킹 위치를 다음으로 설정했습니다: “{label}”",
     "panel.languageSet": "인터페이스 언어를 다음으로 전환했습니다: “{label}”",
+    "panel.sortModeSet": "정렬 규칙을 다음으로 설정했습니다: “{label}”",
+    "panel.remoteMonitorOn": "원격 서버 모니터링을 켰습니다.",
+    "panel.remoteMonitorOff": "원격 서버 모니터링을 껐습니다.",
+    "panel.capsuleHistorySet": "플로팅 아일랜드 캡슐 기록 범위를 다음으로 설정했습니다: “{label}”",
     "panel.botMonitorOn": "Orca Bot 모니터링이 켜졌습니다.",
     "panel.botMonitorOff": "Orca Bot 모니터링이 꺼졌습니다.",
     "panel.notificationsOn": "시스템 알림이 켜졌습니다.",
@@ -2277,12 +2685,25 @@ select {
     "settingsError.pathString": "helperBinaryPath는 문자열이어야 합니다.",
     "settingsError.pathTooLong": "Helper 경로가 너무 깁니다.",
     "settingsError.scale": "플로팅 아일랜드 크기는 0.6에서 1.3 사이여야 합니다.",
+    "settingsError.sortMode": "정렬 규칙은 status-recent, unread-first 또는 recent여야 합니다.",
+    "settingsError.capsuleHistoryWindow": "플로팅 아일랜드 캡슐 기록 범위는 24h, 7d 또는 all이어야 합니다.",
     "settingsError.language": "인터페이스 언어는 en, zh-CN, ko 또는 ja여야 합니다.",
     "settingsError.empty": "업데이트할 설정 항목이 없습니다.",
     "jump.invalidTarget": "점프 대상이 유효하지 않습니다. 터미널, 작업 공간 또는 Bot 대화 정보가 없습니다.",
     "jump.windowFocusFailed": "Orca 창을 복원할 수 없습니다.",
     "jump.openBotChatFailed": "Bot 대화를 열지 못했습니다.",
     "jump.openBotChatError": "Bot 대화를 열 수 없습니다: {message}",
+    "jump.windowListFailed": "Orca 창 목록을 가져올 수 없습니다.",
+    "jump.botWindowFocusFailed": "Bot 창에 포커스를 맞출 수 없습니다.",
+    "jump.remoteBotChatError": "원격 Bot 대화를 열 수 없습니다: {message}",
+    "jump.remoteMainWorkspaceDetail": "기본 창에 이미 이 원격 Bot 작업 공간이 표시되어 있습니다",
+    "jump.mainWindowFocusFailed": "기본 창에 포커스를 맞출 수 없습니다.",
+    "jump.openBotWindowFailed": "Bot 창을 열지 못했습니다.",
+    "jump.remoteBotWindowError": "원격 Bot 창을 열 수 없습니다: {message}",
+    "jump.remoteBotWindowNotFoundDetail": "이 원격 Bot의 데스크톱 창을 찾을 수 없습니다",
+    "jump.remoteBotWindowNotFound": "원격 Bot 창을 열 수 없습니다: 이 원격 Bot의 데스크톱 창을 찾을 수 없습니다.",
+    "jump.remoteFocusDetail": '원격 서버 "{server}"의 터미널은 이 컴퓨터에서 직접 포커스를 맞출 수 없습니다',
+    "jump.remoteFocusUnavailable": '원격 터미널에 직접 포커스를 맞출 수 없습니다: Orca에서 원격 서버 "{server}"로 전환한 뒤 해당 작업 공간이나 세션을 수동으로 여세요.',
     "jump.missingTerminalId": "터미널 대상에 terminalId가 없습니다.",
     "jump.noTerminalFocus": "현재 Orca는 terminal.focus를 제공하지 않습니다",
     "jump.terminalFocusUnsupported": "현재 Orca 버전은 terminal.focus를 지원하지 않으며 대상에 열 수 있는 작업 공간이 없습니다.",
@@ -2312,9 +2733,19 @@ select {
     "cli.error.invalidBot": "Orca Bot 이름이 지정되지 않았습니다.",
     "cli.error.invalidChat": "대화 id가 비어 있습니다.",
     "cli.error.invalidPlugin": "플러그인 key가 지정되지 않았습니다.",
+    "cli.error.invalidEnvironment": "원격 서버 선택자가 지정되지 않았습니다.",
+    "cli.error.invalidEnvironmentSelector": "원격 서버 선택자가 유효하지 않습니다: 비어 있거나 -로 시작할 수 없으며 공백, 제어 문자 또는 경로 구분자를 포함할 수 없습니다.",
+    "cli.error.invalidWindowKey": "창 key가 유효하지 않습니다: 영문자, 숫자 및 . _ : -만 허용되며 -로 시작할 수 없습니다.",
+    "cli.error.invalidBotName": "Bot 이름이 유효하지 않습니다: 비어 있거나 -로 시작할 수 없고 제어 문자를 포함할 수 없으며 256자를 초과할 수 없습니다.",
+    "cli.error.invalidChatLeadingDash": "대화 id가 유효하지 않습니다: -로 시작할 수 없습니다.",
+    "cli.error.badOutput.windows": "orca window list가 잘못된 창 목록을 반환했습니다.",
+    "cli.error.badOutput.environments": "orca environment list가 잘못된 서버 목록을 반환했습니다.",
+    "cli.error.badOutput.worktrees": "orca worktree ps가 잘못된 작업 트리 목록을 반환했습니다.",
     "bot.errorSeparator": "; ",
+    "bot.error.invalidRemoteSelector": "유효하지 않은 원격 서버 선택자",
     "error.codeSuffix": " ({code})",
     "tracker.terminalAgent": "터미널 Agent",
+    "tracker.remotePrefix": "원격 {server} · ",
     "tracker.unnamedBotChat": "이름 없는 Bot 대화",
     "tracker.botChatSubtitle": "Bot 대화 · {name}",
     "tracker.botItemFallbackTitle": "{name} 항목 #{number}",
@@ -2401,7 +2832,67 @@ select {
     "bot.monitored.items.one": "표시 항목 {items}개",
     "bot.monitored.items.other": "표시 항목 {items}개",
     "helper.steps.pathFallback": "Helper 경로",
-    "helper.error.exitNone": "종료 정보 없음"
+    "helper.error.exitNone": "종료 정보 없음",
+    "settings.sortMode": "기본 정렬 규칙",
+    "settings.sortModeHint.status-recent": "확인 필요(차단/대기) > 실행 중 > 미확인 완료/실패 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+    "settings.sortModeHint.unread-first": "확인 필요 > 미확인 완료/실패 > 실행 중 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+    "settings.sortModeHint.recent": "확인 필요 우선, 나머지는 최근 활동 역순.",
+    "settings.capsuleHistoryWindow": "플로팅 아일랜드 캡슐 기록 범위",
+    "settings.capsuleHistoryHint.24h": "플로팅 아일랜드 캡슐은 24시간이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
+    "settings.capsuleHistoryHint.7d": "플로팅 아일랜드 캡슐은 7일이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
+    "settings.capsuleHistoryHint.all": "플로팅 아일랜드 캡슐은 모든 읽은 기록을 표시합니다. 활성 및 미확인 항목은 항상 유지됩니다.",
+    "item.remoteBadge": "원격 · {host}",
+    "settings.remoteMonitor": "원격 서버 모니터링",
+    "settings.remoteMonitorHintOn": "로컬 orca CLI로 페어링된 Remote Orca Server의 원격 작업 공간과 원격 Bot을 읽기 전용으로 폴링합니다. 오프라인 서버는 30/60/120초 간격으로 독립 백오프합니다.",
+    "settings.remoteMonitorHintOff": "꺼짐: 원격 서버 작업 공간과 원격 Bot을 폴링하지 않습니다.",
+    "remote.title": "원격 서버",
+    "remote.serverFallback": "원격 서버",
+    "remote.pillOff": "꺼짐",
+    "remote.pillNone": "없음",
+    "remote.pillOnline": "{online}/{total} 온라인",
+    "remote.agentsCount": "Agent {count}개",
+    "remote.consecutiveFailures": "연속 실패 {count}회",
+    "remote.nextRetryLabel": "다음 재시도",
+    "remote.noAgents": "원격 Agent 없음",
+    "remote.hint.noServer": "페어링된 Remote Orca Server가 아직 없습니다.",
+    "remote.hint.disabled": "꺼짐: 원격 Orca Server 작업 공간과 원격 Bot을 폴링하지 않습니다.",
+    "remote.hint.noServerError": "페어링된 Remote Orca Server가 아직 없습니다. 오류: {error}",
+    "remote.hint.onlineSummary": "온라인 서버 {online}/{total}대",
+    "remote.hint.counts": "원격 Agent {agents} · 원격 Bot {bots}",
+    "remote.hint.throttled": "아일랜드 숨김 및 Orca 포그라운드: {seconds}초로 자동 조정됨",
+    "remote.hint.lastPolled": '마지막 폴링 <span data-remote-relative-ts="{ts}">{relative}</span>',
+    "remote.hint.neverPolled": "아직 폴링하지 않음",
+    "remote.hint.error": "오류: {error}",
+    "remote.state.online": "온라인",
+    "remote.state.backoff": "백오프 중",
+    "remote.state.offline": "오프라인",
+    "remoteBots.title": "원격 Bot 아바타",
+    "remoteBots.hint": "원격 Bot에 로컬 Orca 마스코트와 배경색을 선택하세요. 설정하지 않으면 Bot 동기화 아바타를 자동으로 사용하고, 없으면 전용 Bot 아이콘을 표시합니다.",
+    "remoteBots.changeAvatar": "아바타 변경",
+    "remoteBots.resetAuto": "자동으로 복원",
+    "remoteBots.pickerNoMascots": "사용 가능한 로컬 Orca 마스코트가 없습니다. 설치하면 아바타와 배경색을 변경할 수 있습니다.",
+    "remoteBots.mascotGroup": "로컬 Orca 마스코트",
+    "remoteBots.swatchGroup": "마스코트 배경색",
+    "remoteBots.selectMascot": "마스코트 {id} 선택",
+    "remoteBots.currentSuffix": " (현재)",
+    "remoteBots.swatchLabel": "배경색 {color}",
+    "remoteBots.errorFallback": "원격 Bot 아바타 변경에 실패했습니다.",
+    "remoteBots.requestFailed": "요청 실패: {detail}",
+    "remoteBots.failedWith": "원격 Bot 아바타 변경 실패: {message}",
+    "remoteBots.invalidMascot": "유효하지 않은 로컬 마스코트입니다.",
+    "remoteBots.noMascotForColor": "사용 가능한 로컬 Orca 마스코트가 없어 배경색을 설정할 수 없습니다.",
+    "remoteBots.errorInvalidInput": "invalid_input: 매개변수 형식이 유효하지 않습니다.",
+    "remoteBots.errorInvalidKey": "invalid_key: 원격 Bot 식별자가 유효하지 않습니다.",
+    "remoteBots.errorMissingAvatar": "invalid_avatar: avatar 매개변수가 없습니다.",
+    "remoteBots.errorInvalidColor": "invalid_avatar_color: 배경색은 #rrggbb 형식 또는 null이어야 합니다.",
+    "remoteBots.errorInvalidMascot": "invalid_avatar: 아바타는 유효한 로컬 마스코트(mascot:<ID>)여야 합니다.",
+    "remoteBots.errorTooManyOverrides": "too_many_overrides: 원격 Bot 아바타 재정의 수가 한도({max})에 도달했습니다.",
+    "notify.remoteFailedTitle": "원격 Agent 실패{server}: {title}",
+    "notify.remoteDoneTitle": "원격 Agent 완료{server}: {title}",
+    "notify.remoteFailedBody": "원격 작업이 완료되지 않았습니다. 자세한 내용은 Agent Island를 클릭하세요.",
+    "notify.remoteDoneBody": "원격 작업이 완료되었습니다. 자세한 내용은 Agent Island를 클릭하세요.",
+    "notify.remoteServerSuffix": " ({host})",
+    "notify.remoteAgentFallback": "원격 Agent"
   };
   var JA = {
     "lang.label": "表示言語",
@@ -2437,6 +2928,12 @@ select {
     "items.subtitleBot": " · Orca Bot 含む",
     "items.dismissAll": "すべて既読にする（{count}）",
     "settings.title": "フローティングアイランドの制御",
+    "sortMode.status-recent": "ステータスと最近のアクティビティ順",
+    "sortMode.unread-first": "未読優先",
+    "sortMode.recent": "最近のアクティビティのみ",
+    "history.24h": "直近 24 時間",
+    "history.7d": "直近 7 日",
+    "history.all": "すべての履歴",
     "settings.on": "オン",
     "settings.off": "オフ",
     "settings.enableIsland": "フローティングアイランドを有効化",
@@ -2577,6 +3074,10 @@ select {
     "panel.visibilitySet": "表示タイミングを「{label}」に設定しました。",
     "panel.dockSet": "ドッキング位置を「{label}」に設定しました。",
     "panel.languageSet": "表示言語を「{label}」に切り替えました。",
+    "panel.sortModeSet": "並べ替えルールを「{label}」に設定しました。",
+    "panel.remoteMonitorOn": "リモートサーバーの監視を有効にしました。",
+    "panel.remoteMonitorOff": "リモートサーバーの監視を無効にしました。",
+    "panel.capsuleHistorySet": "フローティングアイランドのカプセル履歴範囲を「{label}」に設定しました。",
     "panel.botMonitorOn": "Orca Bot モニタリングをオンにしました。",
     "panel.botMonitorOff": "Orca Bot モニタリングをオフにしました。",
     "panel.notificationsOn": "システム通知をオンにしました。",
@@ -2643,12 +3144,25 @@ select {
     "settingsError.pathString": "helperBinaryPath は文字列である必要があります。",
     "settingsError.pathTooLong": "ヘルパーパスが長すぎます。",
     "settingsError.scale": "フローティングアイランドのサイズは 0.6 から 1.3 の間である必要があります。",
+    "settingsError.sortMode": "並べ替えルールは status-recent、unread-first、recent のいずれかである必要があります。",
+    "settingsError.capsuleHistoryWindow": "フローティングアイランドのカプセル履歴範囲は 24h、7d、all のいずれかである必要があります。",
     "settingsError.language": "表示言語は en、zh-CN、ko、ja のいずれかである必要があります。",
     "settingsError.empty": "更新する設定項目がありません。",
     "jump.invalidTarget": "ジャンプ先が無効です：ターミナル、ワークスペース、Bot チャットの情報がありません。",
     "jump.windowFocusFailed": "Orca ウィンドウを復元できませんでした。",
     "jump.openBotChatFailed": "Bot チャットを開けませんでした。",
     "jump.openBotChatError": "Bot チャットを開けません：{message}",
+    "jump.windowListFailed": "Orca ウィンドウを一覧表示できませんでした。",
+    "jump.botWindowFocusFailed": "Bot ウィンドウにフォーカスできませんでした。",
+    "jump.remoteBotChatError": "リモート Bot チャットを開けませんでした：{message}",
+    "jump.remoteMainWorkspaceDetail": "メインウィンドウにこのリモート Bot ワークスペースが表示されています",
+    "jump.mainWindowFocusFailed": "メインウィンドウにフォーカスできませんでした。",
+    "jump.openBotWindowFailed": "Bot ウィンドウを開けませんでした。",
+    "jump.remoteBotWindowError": "リモート Bot ウィンドウを開けませんでした：{message}",
+    "jump.remoteBotWindowNotFoundDetail": "このリモート Bot のデスクトップウィンドウが見つかりません",
+    "jump.remoteBotWindowNotFound": "リモート Bot ウィンドウを開けませんでした：このリモート Bot のデスクトップウィンドウが見つかりません。",
+    "jump.remoteFocusDetail": "リモートサーバー「{server}」のターミナルはこのマシンから直接フォーカスできません",
+    "jump.remoteFocusUnavailable": "リモートターミナルを直接フォーカスできません：Orca でリモートサーバー「{server}」に切り替えてから、該当するワークスペースまたはセッションを手動で開いてください。",
     "jump.missingTerminalId": "ターミナル対象に terminalId がありません。",
     "jump.noTerminalFocus": "このバージョンの Orca は terminal.focus を提供していません",
     "jump.terminalFocusUnsupported": "このバージョンの Orca は terminal.focus に対応しておらず、対象に開けるワークスペースもありません。",
@@ -2678,9 +3192,19 @@ select {
     "cli.error.invalidBot": "Orca Bot 名が指定されていません。",
     "cli.error.invalidChat": "チャット id が空です。",
     "cli.error.invalidPlugin": "プラグイン key が指定されていません。",
+    "cli.error.invalidEnvironment": "リモートサーバーのセレクターが指定されていません。",
+    "cli.error.invalidEnvironmentSelector": "リモートサーバーのセレクターが無効です：空でなく - で始まらず、空白・制御文字・パス区切り文字を含まない必要があります。",
+    "cli.error.invalidWindowKey": "ウィンドウ key が無効です：英字、数字、. _ : - のみ使用でき、- で始めることはできません。",
+    "cli.error.invalidBotName": "Bot 名が無効です：空でなく - で始まらず、制御文字を含まず、256 文字以内である必要があります。",
+    "cli.error.invalidChatLeadingDash": "チャット id が無効です：- で始めることはできません。",
+    "cli.error.badOutput.windows": "orca window list が不正なウィンドウリストを返しました。",
+    "cli.error.badOutput.environments": "orca environment list が不正なサーバーリストを返しました。",
+    "cli.error.badOutput.worktrees": "orca worktree ps が不正なワークツリーリストを返しました。",
     "bot.errorSeparator": "; ",
+    "bot.error.invalidRemoteSelector": "無効なリモートサーバーセレクター",
     "error.codeSuffix": "（{code}）",
     "tracker.terminalAgent": "ターミナル Agent",
+    "tracker.remotePrefix": "リモート {server} · ",
     "tracker.unnamedBotChat": "無題の Bot チャット",
     "tracker.botChatSubtitle": "Bot チャット · {name}",
     "tracker.botItemFallbackTitle": "{name} の項目 #{number}",
@@ -2767,7 +3291,67 @@ select {
     "bot.monitored.items.one": "表示項目 {items} 件",
     "bot.monitored.items.other": "表示項目 {items} 件",
     "helper.steps.pathFallback": "ヘルパーパス",
-    "helper.error.exitNone": "終了情報なし"
+    "helper.error.exitNone": "終了情報なし",
+    "settings.sortMode": "既定の並べ替え規則",
+    "settings.sortModeHint.status-recent": "要確認（ブロック/待機）> 実行中 > 未読の完了/失敗 > 既読履歴、同層は最近のアクティビティ降順。",
+    "settings.sortModeHint.unread-first": "要確認 > 未読の完了/失敗 > 実行中 > 既読履歴、同層は最近のアクティビティ降順。",
+    "settings.sortModeHint.recent": "要確認を優先し、それ以外は最近のアクティビティ降順。",
+    "settings.capsuleHistoryWindow": "フローティングアイランドのカプセル履歴範囲",
+    "settings.capsuleHistoryHint.24h": "フローティングアイランドのカプセルは 24 時間を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
+    "settings.capsuleHistoryHint.7d": "フローティングアイランドのカプセルは 7 日を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
+    "settings.capsuleHistoryHint.all": "フローティングアイランドのカプセルはすべての既読履歴を表示します。アクティブと未読の項目は常に保持されます。",
+    "item.remoteBadge": "リモート · {host}",
+    "settings.remoteMonitor": "リモートサーバーの監視",
+    "settings.remoteMonitorHintOn": "ローカルの orca CLI でペアリング済み Remote Orca Server のリモートワークスペースとリモート Bot を読み取り専用でポーリングします。オフラインのサーバーは 30/60/120 秒で独立してバックオフします。",
+    "settings.remoteMonitorHintOff": "無効：リモートサーバーのワークスペースとリモート Bot はポーリングされません。",
+    "remote.title": "リモートサーバー",
+    "remote.serverFallback": "リモートサーバー",
+    "remote.pillOff": "無効",
+    "remote.pillNone": "未検出",
+    "remote.pillOnline": "{online}/{total} オンライン",
+    "remote.agentsCount": "Agent {count} 件",
+    "remote.consecutiveFailures": "{count} 回連続失敗",
+    "remote.nextRetryLabel": "次回再試行",
+    "remote.noAgents": "リモート Agent はまだありません",
+    "remote.hint.noServer": "ペアリング済みの Remote Orca Server はまだ見つかりません。",
+    "remote.hint.disabled": "無効：リモート Orca Server のワークスペースとリモート Bot はポーリングされません。",
+    "remote.hint.noServerError": "ペアリング済みの Remote Orca Server はまだ見つかりません。エラー：{error}",
+    "remote.hint.onlineSummary": "オンラインサーバー {online}/{total} 台",
+    "remote.hint.counts": "リモート Agent {agents} · リモート Bot {bots}",
+    "remote.hint.throttled": "アイランド非表示かつ Orca がフォアグラウンド：{seconds} 秒に自動で間引き中",
+    "remote.hint.lastPolled": '前回ポーリング <span data-remote-relative-ts="{ts}">{relative}</span>',
+    "remote.hint.neverPolled": "未ポーリング",
+    "remote.hint.error": "エラー：{error}",
+    "remote.state.online": "オンライン",
+    "remote.state.backoff": "バックオフ中",
+    "remote.state.offline": "オフライン",
+    "remoteBots.title": "リモート Bot のアバター",
+    "remoteBots.hint": "リモート Bot にローカル Orca マスコットと背景色を選択できます。未設定時は Bot 同期のアバターを自動使用し、なければ専用 Bot アイコンを表示します。",
+    "remoteBots.changeAvatar": "アバターを変更",
+    "remoteBots.resetAuto": "自動に戻す",
+    "remoteBots.pickerNoMascots": "利用可能なローカル Orca マスコットが見つかりません。インストールするとアバターと背景色を変更できます。",
+    "remoteBots.mascotGroup": "ローカル Orca マスコット",
+    "remoteBots.swatchGroup": "マスコットの背景色",
+    "remoteBots.selectMascot": "マスコット {id} を選択",
+    "remoteBots.currentSuffix": "（現在）",
+    "remoteBots.swatchLabel": "背景色 {color}",
+    "remoteBots.errorFallback": "リモート Bot のアバター変更に失敗しました。",
+    "remoteBots.requestFailed": "リクエスト失敗：{detail}",
+    "remoteBots.failedWith": "リモート Bot のアバター変更に失敗しました：{message}",
+    "remoteBots.invalidMascot": "無効なローカルマスコットです。",
+    "remoteBots.noMascotForColor": "利用可能なローカル Orca マスコットがないため、背景色を設定できません。",
+    "remoteBots.errorInvalidInput": "invalid_input: パラメータ形式が無効です。",
+    "remoteBots.errorInvalidKey": "invalid_key: リモート Bot 識別子が無効です。",
+    "remoteBots.errorMissingAvatar": "invalid_avatar: avatar パラメータがありません。",
+    "remoteBots.errorInvalidColor": "invalid_avatar_color: 背景色は #rrggbb 形式または null である必要があります。",
+    "remoteBots.errorInvalidMascot": "invalid_avatar: アバターは有効なローカルマスコット（mascot:<ID>）である必要があります。",
+    "remoteBots.errorTooManyOverrides": "too_many_overrides: リモート Bot アバターの上書き数が上限（{max}）に達しました。",
+    "notify.remoteFailedTitle": "リモート Agent の失敗{server}：{title}",
+    "notify.remoteDoneTitle": "リモート Agent の完了{server}：{title}",
+    "notify.remoteFailedBody": "リモートタスクは完了しませんでした。詳細は Agent Island をクリックして確認してください。",
+    "notify.remoteDoneBody": "リモートタスクが完了しました。詳細は Agent Island をクリックして確認してください。",
+    "notify.remoteServerSuffix": "（{host}）",
+    "notify.remoteAgentFallback": "リモート Agent"
   };
   var MESSAGES = {
     en: EN,
@@ -3071,6 +3655,40 @@ select {
   function visibilityLabel(mode, language = "zh-CN") {
     return visibilityLabelIn(mode, language) || mode;
   }
+  var SORT_MODE_LABELS = {
+    "status-recent": "按状态与最近活跃",
+    "unread-first": "未读优先",
+    recent: "仅按最近活跃"
+  };
+  var CAPSULE_HISTORY_WINDOW_LABELS = {
+    "24h": "最近 24 小时",
+    "7d": "最近 7 天",
+    all: "全部历史"
+  };
+  function sortModeLabel(mode, language = "zh-CN") {
+    switch (mode) {
+      case "status-recent":
+        return t(language, "sortMode.status-recent");
+      case "unread-first":
+        return t(language, "sortMode.unread-first");
+      case "recent":
+        return t(language, "sortMode.recent");
+      default:
+        return SORT_MODE_LABELS[mode] ?? mode;
+    }
+  }
+  function capsuleHistoryWindowLabel(range, language = "zh-CN") {
+    switch (range) {
+      case "24h":
+        return t(language, "history.24h");
+      case "7d":
+        return t(language, "history.7d");
+      case "all":
+        return t(language, "history.all");
+      default:
+        return CAPSULE_HISTORY_WINDOW_LABELS[range] ?? range;
+    }
+  }
   function dockLabel(edge, language = "zh-CN") {
     return dockLabelIn(edge, language) || edge;
   }
@@ -3093,6 +3711,70 @@ select {
     if (item.state === "done" || item.state === "failed") return Math.max(0, item.elapsedMs);
     const drift = Number.isFinite(generatedAt) ? Math.max(0, now - generatedAt) : 0;
     return Math.max(0, item.elapsedMs) + drift;
+  }
+  var REMOTE_SERVER_STATE_LABELS = {
+    online: "在线",
+    backoff: "退避中",
+    offline: "离线"
+  };
+  function remoteServerStateLabel(state, language = "zh-CN") {
+    switch (state) {
+      case "online":
+        return t(language, "remote.state.online");
+      case "backoff":
+        return t(language, "remote.state.backoff");
+      case "offline":
+        return t(language, "remote.state.offline");
+      default:
+        return REMOTE_SERVER_STATE_LABELS[state] ?? state;
+    }
+  }
+  function remoteServerStateTone(state) {
+    switch (state) {
+      case "online":
+        return "success";
+      case "backoff":
+        return "warning";
+      case "offline":
+      default:
+        return "danger";
+    }
+  }
+  function remoteHint(remote, now, language = "zh-CN") {
+    if (!remote) return t(language, "remote.hint.noServer");
+    if (!remote.enabled) return t(language, "remote.hint.disabled");
+    if (remote.servers === 0) {
+      return remote.lastError ? t(language, "remote.hint.noServerError", { error: escapeHtml(remote.lastError) }) : t(language, "remote.hint.noServer");
+    }
+    const parts = [];
+    parts.push(
+      t(language, "remote.hint.onlineSummary", {
+        online: escapeHtml(remote.online),
+        total: escapeHtml(remote.servers)
+      })
+    );
+    parts.push(
+      t(language, "remote.hint.counts", {
+        agents: escapeHtml(remote.agents),
+        bots: escapeHtml(remote.bots)
+      })
+    );
+    if (remote.throttled) {
+      const seconds = Math.max(1, Math.round(remote.pollIntervalMs / 1e3));
+      parts.push(t(language, "remote.hint.throttled", { seconds: escapeHtml(seconds) }));
+    }
+    if (remote.lastPolledAt !== null) {
+      parts.push(
+        t(language, "remote.hint.lastPolled", {
+          ts: escapeHtml(remote.lastPolledAt),
+          relative: escapeHtml(formatRelativeTime(remote.lastPolledAt, now, "—", language))
+        })
+      );
+    } else {
+      parts.push(t(language, "remote.hint.neverPolled"));
+    }
+    if (remote.lastError) parts.push(t(language, "remote.hint.error", { error: escapeHtml(remote.lastError) }));
+    return parts.join(" · ");
   }
 
   // src/agent-brand-data.json
@@ -3144,46 +3826,57 @@ select {
         lightBackdrop: false
       },
       ante: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       antigravity: {
         lightBackdrop: false
       },
       aug: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       autohand: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       cline: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       codebuddy: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       codebuff: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "command-code": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       continue: {
         lightBackdrop: true
       },
       crush: {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       cursor: {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       devin: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       dsh: {
         lightBackdrop: false
       },
       freebuff: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       gemini: {
         lightBackdrop: false
@@ -3192,22 +3885,28 @@ select {
         lightBackdrop: true
       },
       hermes: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       jcode: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       kimi: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       kiro: {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       "mimo-code": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "minimax-code": {
-        lightBackdrop: false
+        lightBackdrop: false,
+        fullBleed: true
       },
       "mistral-vibe": {
         lightBackdrop: false
@@ -3222,13 +3921,16 @@ select {
         lightBackdrop: false
       },
       "prime-agent": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       qoder: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "qoder-cn": {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       "qwen-code": {
         lightBackdrop: false
@@ -3240,10 +3942,12 @@ select {
         lightBackdrop: false
       },
       trae: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       },
       zcode: {
-        lightBackdrop: true
+        lightBackdrop: true,
+        fullBleed: true
       }
     },
     aliases: {
@@ -3275,6 +3979,7 @@ select {
       pidev: "pi",
       omp: "omp",
       ompsh: "omp",
+      ohmypi: "omp",
       kilo: "kilo",
       kilocode: "kilo",
       kilocli: "kilo",
@@ -3287,6 +3992,7 @@ select {
       deepseek: "dsh",
       deepseekharness: "dsh",
       dshtui: "dsh",
+      dst: "dsh",
       cursor: "cursor",
       cursoragent: "cursor",
       cursorcli: "cursor",
@@ -3338,6 +4044,7 @@ select {
       minimaxcode: "minimax-code",
       minimax: "minimax-code",
       minimaxai: "minimax-code",
+      mcode: "minimax-code",
       continue: "continue",
       continuecli: "continue",
       continuedev: "continue",
@@ -3387,6 +4094,11 @@ select {
       Object.keys(data.png).map((key) => [key, data.png[key]?.lightBackdrop === true])
     )
   );
+  var AGENT_BRAND_PNG_FULL_BLEED = nullProtoFrozen(
+    Object.fromEntries(
+      Object.keys(data.png).map((key) => [key, data.png[key]?.fullBleed === true])
+    )
+  );
   var AGENT_BRAND_ALIASES = nullProtoFrozen(
     data.aliases
   );
@@ -3425,6 +4137,10 @@ select {
     }
     return null;
   }
+  function isFullBleedBrandAvatarKey(avatarKey) {
+    if (typeof avatarKey !== "string" || !avatarKey.startsWith("brand:")) return false;
+    return AGENT_BRAND_PNG_FULL_BLEED[avatarKey.slice("brand:".length)] === true;
+  }
   function buildAgentBrandSvgMarkup(key, className) {
     const icon2 = SVG_BRAND_ICONS[key];
     if (!icon2) return null;
@@ -3449,7 +4165,6 @@ select {
     return `<span class="item-avatar item-avatar-brand" aria-hidden="true">${svg}</span>`;
   }
   var ICON_PATHS = {
-    island: '<path d="M12 3l8 4.5-8 4.5-8-4.5L12 3z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 16.5L12 21l8-4.5"/>',
     refresh: '<path d="M20 11a8 8 0 0 0-14.9-3.9"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3.9"/><path d="M20 20v-4h-4"/>',
     restart: '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>',
     download: '<path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 19h16"/>',
@@ -3471,6 +4186,19 @@ select {
     const paths = ICON_PATHS[name] ?? ICON_PATHS.info;
     return `<span class="icon" aria-hidden="true"><svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${paths}</svg></span>`;
   }
+  var BRAND_MARK_SVG = '<svg class="brand-mark-svg" viewBox="0 0 30 30" width="30" height="30" aria-hidden="true"><rect x="2.2" y="2.2" width="25.6" height="25.6" rx="7.6" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="0.7"/><circle cx="6.4" cy="5.5" r="0.85" fill="#a5d4ff" fill-opacity="0.9"/><circle cx="26.7" cy="24.7" r="0.75" fill="#c7c3ff" fill-opacity="0.85"/><rect x="4.4" y="8.2" width="11.8" height="14.6" rx="2.7" fill="#0b1f3f" stroke="#ffffff" stroke-opacity="0.14" stroke-width="0.55"/><rect x="6" y="10.3" width="7.6" height="1.5" rx="0.75" fill="#eaf2ff"/><rect x="6" y="12.6" width="6.6" height="0.95" rx="0.475" fill="#8fa7c9"/><rect x="6" y="14.1" width="4.6" height="0.95" rx="0.475" fill="#7189ad"/><circle cx="6.95" cy="17.2" r="1.05" fill="#ff7a45"/><rect x="8.65" y="16.72" width="4.9" height="0.95" rx="0.475" fill="#c3d3ea"/><rect x="8.65" y="18.12" width="3" height="0.95" rx="0.475" fill="#8fa7c9"/><circle cx="6.95" cy="20.7" r="1.05" fill="#4d9bff"/><rect x="8.65" y="20.22" width="4.3" height="0.95" rx="0.475" fill="#c3d3ea"/><rect x="8.65" y="21.62" width="2.5" height="0.95" rx="0.475" fill="#8fa7c9"/><rect x="18" y="5.6" width="6.8" height="18.4" rx="3.4" fill="#f7fbff"/><circle cx="21.4" cy="9.6" r="1.8" fill="#ff7a45"/><circle cx="21.4" cy="15" r="2.55" fill="none" stroke="#9fe7df" stroke-width="0.75"/><circle cx="21.4" cy="15" r="1.9" fill="#12b8a6"/><circle cx="21.4" cy="20.4" r="1.8" fill="#3f8cff"/><circle cx="25.2" cy="6.7" r="1.7" fill="#2bd17e" stroke="#e2f1ff" stroke-width="0.9"/></svg>';
+  function renderBrandMark() {
+    return `<div class="brand-mark" aria-hidden="true">${BRAND_MARK_SVG}</div>`;
+  }
+  var REMOTE_BOT_AVATAR_COLORS = [
+    "#b3dbf4",
+    "#f4c4cf",
+    "#c9b8e8",
+    "#bfe5c8",
+    "#f7dfb0",
+    "#d6d9e0"
+  ];
+  var REMOTE_BOT_MASCOT_KEY_PATTERN = /^mascot:[A-Z][0-9]{1,2}$/;
   function visibilityHint(mode, language) {
     switch (mode) {
       case "when-minimized":
@@ -3488,22 +4216,37 @@ select {
   function isSafePanelAvatarUri(value) {
     return isAvatarDataUri(value);
   }
-  function renderPanelAvatar(item, state) {
+  function lookupPanelAvatarUri(key, state, mascots) {
+    if (!isAvatarKey(key)) return void 0;
     const rawAvatars = state.avatars;
     const avatars = rawAvatars !== null && typeof rawAvatars === "object" && !Array.isArray(rawAvatars) ? rawAvatars : {};
+    const avatarUri = Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : void 0;
+    if (isSafePanelAvatarUri(avatarUri)) return avatarUri;
+    const list = mascots ?? sanitizePanelMascots(state);
+    const mascotUri = list.find((mascot) => mascot.key === key)?.dataUri;
+    return isSafePanelAvatarUri(mascotUri) ? mascotUri : void 0;
+  }
+  function renderBotFallbackGlyph(className) {
+    return `<span class="${className}" aria-hidden="true"><svg class="item-avatar-bot-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${ICON_PATHS.bot}</svg></span>`;
+  }
+  function renderPanelAvatar(item, state) {
     const key = isAvatarKey(item.avatarKey) ? item.avatarKey : "";
-    const uri = key && Object.prototype.hasOwnProperty.call(avatars, key) ? avatars[key] : void 0;
+    const uri = lookupPanelAvatarUri(key, state);
     const bg = isAvatarBg(item.avatarBg) ? item.avatarBg : "";
     const bgStyle = bg ? ` style="background-color:${bg}"` : "";
     const isBrandKey = key.startsWith("brand:");
     if (isSafePanelAvatarUri(uri)) {
       if (isBrandKey) {
-        return `<span class="item-avatar item-avatar-brand-img" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
+        const fullBleedClass = isFullBleedBrandAvatarKey(key) ? " item-avatar-brand-fullbleed" : "";
+        return `<span class="item-avatar item-avatar-brand-img${fullBleedClass}" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
       }
       return `<span class="item-avatar" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
     }
     if (isAvatarEmoji(item.avatarEmoji)) {
       return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`;
+    }
+    if (item.kind === "bot") {
+      return renderBotFallbackGlyph("item-avatar item-avatar-bot-fallback");
     }
     if (isBrandKey) {
       const label2 = item.agent || item.botName || item.title || "?";
@@ -3534,6 +4277,28 @@ select {
         return t(language, "settings.dockHint.bottom");
     }
   }
+  function sortModeHint(mode, language = DEFAULT_UI_LANGUAGE) {
+    switch (mode) {
+      case "unread-first":
+        return t(language, "settings.sortModeHint.unread-first");
+      case "recent":
+        return t(language, "settings.sortModeHint.recent");
+      case "status-recent":
+      default:
+        return t(language, "settings.sortModeHint.status-recent");
+    }
+  }
+  function capsuleHistoryWindowHint(window2, language = DEFAULT_UI_LANGUAGE) {
+    switch (window2) {
+      case "7d":
+        return t(language, "settings.capsuleHistoryHint.7d");
+      case "all":
+        return t(language, "settings.capsuleHistoryHint.all");
+      case "24h":
+      default:
+        return t(language, "settings.capsuleHistoryHint.24h");
+    }
+  }
   function renderTopbar(state, pending2 = EMPTY_PENDING) {
     const h = state.helper;
     const language = languageOf(state);
@@ -3546,7 +4311,7 @@ select {
     });
     return `<header class="topbar">
     <div class="brand">
-      <div class="brand-mark">${icon("island", 17)}</div>
+      ${renderBrandMark()}
       <div class="brand-text">
         <span class="brand-title">Agent Island</span>
         <span class="brand-sub">${escapeHtml(subtitle)}</span>
@@ -3637,6 +4402,7 @@ select {
         <span class="item-title">${escapeHtml(item.title || t(language, "item.untitled"))}</span>
         <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state, language))}</span>
         ${item.kind === "bot" ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ""}</span>` : ""}
+        ${item.hostLabel ? `<span class="badge" data-tone="neutral">${escapeHtml(t(language, "item.remoteBadge", { host: item.hostLabel }))}</span>` : ""}
         ${unread ? `<span class="badge" data-tone="success">${escapeHtml(t(language, "item.unread"))}</span>` : ""}
       </div>
       ${sub ? `<div class="item-sub">${escapeHtml(sub)}</div>` : ""}
@@ -3773,14 +4539,23 @@ select {
     const toggleDisabled = pending2.has("toggle");
     const visibilityDisabled = pending2.has("visibility");
     const dockDisabled = pending2.has("dockEdge");
+    const sortDisabled = pending2.has("sortMode");
+    const capsuleWindowDisabled = pending2.has("capsuleHistoryWindow");
     const languageDisabled = pending2.has("language");
     const botDisabled = pending2.has("botMonitor");
+    const remoteDisabled = pending2.has("remoteMonitor");
     const notifyDisabled = pending2.has("notifications");
     const visibilityOptions = ["when-minimized", "when-unfocused", "always"].map(
       (mode) => `<option value="${escapeHtml(mode)}"${s.visibility === mode ? " selected" : ""}>${escapeHtml(visibilityLabel(mode, language))}</option>`
     ).join("");
     const dockOptions = ["left", "right", "top", "bottom"].map(
       (edge) => `<option value="${escapeHtml(edge)}"${s.dockEdge === edge ? " selected" : ""}>${escapeHtml(dockLabel(edge, language))}</option>`
+    ).join("");
+    const sortOptions = Object.keys(SORT_MODE_LABELS).map(
+      (mode) => `<option value="${escapeHtml(mode)}"${s.sortMode === mode ? " selected" : ""}>${escapeHtml(sortModeLabel(mode, language))}</option>`
+    ).join("");
+    const capsuleWindowOptions = Object.keys(CAPSULE_HISTORY_WINDOW_LABELS).map(
+      (range) => `<option value="${escapeHtml(range)}"${s.capsuleHistoryWindow === range ? " selected" : ""}>${escapeHtml(capsuleHistoryWindowLabel(range, language))}</option>`
     ).join("");
     const customPosition = state.customPosition ?? null;
     const scaleValue = typeof s.islandScale === "number" && Number.isFinite(s.islandScale) && s.islandScale >= MIN_ISLAND_SCALE && s.islandScale <= MAX_ISLAND_SCALE ? s.islandScale : DEFAULT_ISLAND_SCALE;
@@ -3844,11 +4619,38 @@ select {
     </div>
     <div class="setting-row">
       <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, "settings.sortMode"))}</div>
+        <div class="setting-hint">${escapeHtml(sortModeHint(s.sortMode, language))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select" id="setting-sortMode" data-setting="sortMode" aria-label="${escapeHtml(t(language, "settings.sortMode"))}" ${sortDisabled ? "disabled" : ""}>${sortOptions}</select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, "settings.capsuleHistoryWindow"))}</div>
+        <div class="setting-hint">${escapeHtml(capsuleHistoryWindowHint(s.capsuleHistoryWindow, language))}</div>
+      </div>
+      <div class="setting-control">
+        <select class="select" id="setting-capsuleHistoryWindow" data-setting="capsuleHistoryWindow" aria-label="${escapeHtml(t(language, "settings.capsuleHistoryWindow"))}" ${capsuleWindowDisabled ? "disabled" : ""}>${capsuleWindowOptions}</select>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
         <div class="setting-label">${escapeHtml(t(language, "settings.botMonitor"))}</div>
         <div class="setting-hint">${botHint(state.botMonitor, now, language)}</div>
       </div>
       <div class="setting-control">
         <input class="switch" id="toggle-bot-monitor" type="checkbox" data-action="toggle-bot-monitor" aria-label="${escapeHtml(t(language, "settings.botMonitor"))}" ${s.enableBotMonitor ? "checked" : ""} ${botDisabled ? "disabled" : ""}>
+      </div>
+    </div>
+    <div class="setting-row">
+      <div class="setting-text">
+        <div class="setting-label">${escapeHtml(t(language, "settings.remoteMonitor"))}</div>
+        <div class="setting-hint">${escapeHtml(s.enableRemoteMonitor ? t(language, "settings.remoteMonitorHintOn") : t(language, "settings.remoteMonitorHintOff"))}</div>
+      </div>
+      <div class="setting-control">
+        <input class="switch" id="toggle-remote-monitor" type="checkbox" data-action="toggle-remote-monitor" aria-label="${escapeHtml(t(language, "settings.remoteMonitor"))}" ${s.enableRemoteMonitor ? "checked" : ""} ${remoteDisabled ? "disabled" : ""}>
       </div>
     </div>
     <div class="setting-row">
@@ -3931,6 +4733,141 @@ select {
     <div class="hint-box"><strong>${escapeHtml(t(language, "helper.degradedStrong"))}</strong>${escapeHtml(t(language, "helper.degradedText"))}</div>
   </section>`;
   }
+  function sanitizePanelMascots(state) {
+    const raw = Array.isArray(state.availableMascots) ? state.availableMascots : [];
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const mascot of raw) {
+      if (!mascot || typeof mascot !== "object") continue;
+      const key = mascot.key;
+      if (!isAvatarKey(key) || !REMOTE_BOT_MASCOT_KEY_PATTERN.test(key)) continue;
+      if (!isSafePanelAvatarUri(mascot.dataUri)) continue;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const id = typeof mascot.id === "string" && mascot.id ? mascot.id : key.slice("mascot:".length);
+      out.push({ id, key, dataUri: mascot.dataUri });
+    }
+    return out;
+  }
+  function renderRemoteBotPreview(bot, state, mascots) {
+    const key = isAvatarKey(bot.effectiveAvatarKey) ? bot.effectiveAvatarKey : "";
+    const uri = lookupPanelAvatarUri(key, state, mascots);
+    if (isSafePanelAvatarUri(uri)) {
+      const bg = isAvatarBg(bot.effectiveAvatarBg) ? bot.effectiveAvatarBg : "";
+      const bgStyle = bg ? ` style="background-color:${bg}"` : "";
+      return `<span class="remote-bot-avatar-preview" aria-hidden="true"${bgStyle}><img class="item-avatar-img" src="${escapeHtml(uri)}" alt="" width="24" height="24" decoding="sync"></span>`;
+    }
+    if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
+      return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`;
+    }
+    return renderBotFallbackGlyph("remote-bot-avatar-preview remote-bot-avatar-fallback");
+  }
+  function renderRemoteBotPicker(bot, mascots, selectedMascotKey, keyAttr, language = DEFAULT_UI_LANGUAGE) {
+    const mascotButtons = mascots.map((mascot) => {
+      const selected = selectedMascotKey === mascot.key;
+      return `<button class="mascot-option" type="button" data-action="remote-bot-avatar-mascot" data-remote-bot-key="${keyAttr}" data-mascot-key="${escapeHtml(mascot.key)}" data-selected="${selected ? "true" : "false"}" aria-pressed="${selected ? "true" : "false"}" aria-label="${escapeHtml(t(language, "remoteBots.selectMascot", { id: mascot.id }))}" title="${escapeHtml(mascot.id)}${selected ? escapeHtml(t(language, "remoteBots.currentSuffix")) : ""}"><img class="item-avatar-img" src="${escapeHtml(mascot.dataUri)}" alt="" width="28" height="28" decoding="sync"></button>`;
+    }).join("");
+    const noMascots = mascots.length === 0;
+    const currentBg = isAvatarBg(bot.effectiveAvatarBg) ? bot.effectiveAvatarBg.toLowerCase() : "";
+    const swatches = REMOTE_BOT_AVATAR_COLORS.map((color) => {
+      const current2 = currentBg === color;
+      return `<button class="color-swatch" type="button" data-action="remote-bot-avatar-color" data-remote-bot-key="${keyAttr}" data-avatar-color="${escapeHtml(color)}" style="background-color:${color}" aria-label="${escapeHtml(t(language, "remoteBots.swatchLabel", { color }))}" title="${escapeHtml(color)}"${current2 ? ' data-current="true"' : ""}${noMascots ? " disabled" : ""}></button>`;
+    }).join("");
+    return `<div class="remote-bot-picker" data-remote-bot-key="${keyAttr}">
+    ${noMascots ? `<div class="remote-bot-hint">${escapeHtml(t(language, "remoteBots.pickerNoMascots"))}</div>` : `<div class="mascot-grid" role="group" aria-label="${escapeHtml(t(language, "remoteBots.mascotGroup"))}">${mascotButtons}</div>`}
+    <div class="color-swatches" role="group" aria-label="${escapeHtml(t(language, "remoteBots.swatchGroup"))}">${swatches}</div>
+  </div>`;
+  }
+  function renderRemoteBotAvatars(state, options = {}) {
+    const language = languageOf(state);
+    const bots = Array.isArray(state.remoteBots) ? state.remoteBots : [];
+    if (bots.length === 0) return "";
+    const expanded = options.expandedRemoteBots ?? EMPTY_PENDING;
+    const errors = options.remoteBotErrors ?? {};
+    const selectedMascots = options.remoteBotSelectedMascots ?? {};
+    const mascots = sanitizePanelMascots(state);
+    const mascotKeys = new Set(mascots.map((mascot) => mascot.key));
+    const rows = bots.map((bot) => {
+      const key = typeof bot.key === "string" ? bot.key : "";
+      if (!key) return "";
+      const keyAttr = escapeHtml(key);
+      const isExpanded = expanded.has(key);
+      const selectedCandidate = selectedMascots[key] || bot.effectiveAvatarKey || "";
+      const selectedMascotKey = mascotKeys.has(selectedCandidate) ? selectedCandidate : "";
+      const error = typeof errors[key] === "string" ? errors[key] : "";
+      return `<div class="remote-bot-row" data-remote-bot-key="${keyAttr}" data-remote-bot-override="${bot.hasOverride ? "true" : "false"}">
+        <div class="remote-bot-main">
+          ${renderRemoteBotPreview(bot, state, mascots)}
+          <div class="remote-bot-text">
+            <div class="remote-bot-name">${escapeHtml(bot.name || "Bot")}</div>
+            <div class="remote-bot-server">${escapeHtml(bot.serverName || bot.selector || t(language, "remote.serverFallback"))}</div>
+          </div>
+          <div class="remote-bot-actions">
+            <button class="btn btn-sm${isExpanded ? "" : " btn-ghost"}" type="button" data-action="remote-bot-avatar-toggle" data-remote-bot-key="${keyAttr}" aria-expanded="${isExpanded ? "true" : "false"}">${escapeHtml(t(language, "remoteBots.changeAvatar"))}</button>
+            ${bot.hasOverride ? `<button class="btn btn-sm btn-ghost" type="button" data-action="remote-bot-avatar-reset" data-remote-bot-key="${keyAttr}">${escapeHtml(t(language, "remoteBots.resetAuto"))}</button>` : ""}
+          </div>
+        </div>
+        ${error ? `<div class="remote-bot-error" role="alert">${escapeHtml(error)}</div>` : ""}
+        ${isExpanded ? renderRemoteBotPicker(bot, mascots, selectedMascotKey, keyAttr, language) : ""}
+      </div>`;
+    }).filter(Boolean).join("");
+    return `<div class="remote-bots" id="remote-bots">
+    <div class="remote-bots-title">${escapeHtml(t(language, "remoteBots.title"))}</div>
+    <div class="remote-bots-hint">${escapeHtml(t(language, "remoteBots.hint"))}</div>
+    ${rows}
+  </div>`;
+  }
+  function renderRemoteServers(state, options = {}) {
+    const language = languageOf(state);
+    const now = typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
+    const remote = state.remoteMonitor;
+    const enabled = remote ? remote.enabled : state.settings.enableRemoteMonitor;
+    const servers = Array.isArray(remote?.serverList) ? remote.serverList : [];
+    const online = servers.filter((server) => server.state === "online").length;
+    const hint = remote ? remoteHint(remote, now, language) : state.settings.enableRemoteMonitor ? t(language, "remote.hint.noServer") : t(language, "remote.hint.disabled");
+    const pillTone = !enabled ? "neutral" : servers.length === 0 ? "neutral" : online === servers.length ? "success" : "warning";
+    const pillText = !enabled ? t(language, "remote.pillOff") : servers.length === 0 ? t(language, "remote.pillNone") : t(language, "remote.pillOnline", { online, total: servers.length });
+    const rows = servers.map((server) => {
+      const tone = remoteServerStateTone(server.state);
+      const label = remoteServerStateLabel(server.state, language);
+      const parts = [];
+      if (server.agents > 0) {
+        parts.push(escapeHtml(t(language, "remote.agentsCount", { count: server.agents })));
+      }
+      if (server.consecutiveFailures > 0) {
+        parts.push(
+          escapeHtml(
+            t(language, "remote.consecutiveFailures", { count: server.consecutiveFailures })
+          )
+        );
+      }
+      if (server.nextRetryAt !== null) {
+        parts.push(
+          `${escapeHtml(t(language, "remote.nextRetryLabel"))} <span data-remote-retry-ts="${escapeHtml(server.nextRetryAt)}">${escapeHtml(formatRelativeTime(server.nextRetryAt, now, "—", language))}</span>`
+        );
+      }
+      return `<div class="setting-row" data-remote-server="true" data-server-state="${escapeHtml(server.state)}">
+        <div class="setting-text">
+          <div class="setting-label">${escapeHtml(server.name || server.id || t(language, "remote.serverFallback"))}</div>
+          <div class="setting-hint">${parts.length > 0 ? parts.join(" · ") : escapeHtml(t(language, "remote.noAgents"))}</div>
+          ${server.lastError ? `<div class="remote-error mono">${escapeHtml(server.lastError)}</div>` : ""}
+        </div>
+        <div class="setting-control">
+          <span class="badge" data-tone="${tone}">${escapeHtml(label)}</span>
+        </div>
+      </div>`;
+    }).join("");
+    const botAvatars = renderRemoteBotAvatars(state, options);
+    return `<section class="card" id="remote-card">
+    <div class="card-header">
+      <div class="card-title">${icon("shield", 14)}${escapeHtml(t(language, "remote.title"))} <span class="card-subtitle">${escapeHtml(pillText)}</span></div>
+      <span class="pill" data-tone="${pillTone}"><span class="pill-dot"></span>${escapeHtml(pillText)}</span>
+    </div>
+    <div class="remote-hint">${hint}</div>
+    ${rows}
+    ${botAvatars}
+  </section>`;
+  }
   var PANEL_SLOT_IDS = [
     "slot-topbar",
     "slot-notice",
@@ -3973,13 +4910,19 @@ select {
     const pathDraft2 = context.pathDraft ?? null;
     const pathDirty2 = context.pathDirty === true;
     const now = typeof context.now === "number" && Number.isFinite(context.now) ? context.now : Date.now();
+    const remoteOptions = {
+      now,
+      ...context.remoteBotExpanded ? { expandedRemoteBots: context.remoteBotExpanded } : {},
+      ...context.remoteBotErrors ? { remoteBotErrors: context.remoteBotErrors } : {},
+      ...context.remoteBotSelectedMascots ? { remoteBotSelectedMascots: context.remoteBotSelectedMascots } : {}
+    };
     return {
       "slot-topbar": renderTopbar(state, pending2),
       "slot-notice": renderNotice(notice2, language),
       "slot-banner": state.degraded ? renderBanner(language) : "",
       "slot-kpis": renderKpis(state),
       "slot-items": renderItems(state, pending2),
-      "slot-settings": renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now }),
+      "slot-settings": `${renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now })}${renderRemoteServers(state, remoteOptions)}`,
       "slot-helper": renderHelper(state, { pending: pending2, pathDraft: pathDraft2, pathDirty: pathDirty2 }),
       "slot-footer": renderFooter(language)
     };
@@ -3995,6 +4938,12 @@ select {
       return html.replace(
         /<span data-relative-ts="[^"]*">[^<]*<\/span>/g,
         '<span data-relative-ts="·">·</span>'
+      ).replace(
+        /<span data-remote-relative-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-remote-relative-ts="·">·</span>'
+      ).replace(
+        /<span data-remote-retry-ts="[^"]*">[^<]*<\/span>/g,
+        '<span data-remote-retry-ts="·">·</span>'
       );
     }
     return html;
@@ -4050,6 +4999,126 @@ select {
       }
     }
     return moves;
+  }
+
+  // src/panel/remote-bot-control.ts
+  function createRemoteBotControlState() {
+    return {
+      expanded: /* @__PURE__ */ new Set(),
+      selectedMascots: /* @__PURE__ */ new Map(),
+      selectedColors: /* @__PURE__ */ new Map(),
+      errors: /* @__PURE__ */ new Map()
+    };
+  }
+  function toggleRemoteBotPicker(state, key) {
+    if (!key) return false;
+    if (state.expanded.has(key)) {
+      state.expanded.delete(key);
+      return false;
+    }
+    state.expanded.add(key);
+    return true;
+  }
+  function pruneRemoteBotControlState(state, bots) {
+    const live = new Set(bots.map((bot) => bot.key));
+    for (const key of [...state.expanded]) {
+      if (!live.has(key)) state.expanded.delete(key);
+    }
+    for (const key of [...state.errors.keys()]) {
+      if (!live.has(key)) state.errors.delete(key);
+    }
+    for (const key of [...state.selectedMascots.keys()]) {
+      if (!live.has(key)) state.selectedMascots.delete(key);
+    }
+    for (const key of [...state.selectedColors.keys()]) {
+      if (!live.has(key)) state.selectedColors.delete(key);
+    }
+  }
+  function validMascotKey(key) {
+    return typeof key === "string" && REMOTE_BOT_MASCOT_KEY_PATTERN.test(key);
+  }
+  function usableMascots(state) {
+    return sanitizePanelMascots(state ?? {});
+  }
+  function resolveMascotForColorClick(control, bot, state) {
+    const mascots = usableMascots(state);
+    const availableKeys = new Set(mascots.map((mascot) => mascot.key));
+    const selected = control.selectedMascots.get(bot.key);
+    if (validMascotKey(selected) && availableKeys.has(selected)) return selected;
+    if (validMascotKey(bot.effectiveAvatarKey)) return bot.effectiveAvatarKey;
+    const first = mascots.find((mascot) => validMascotKey(mascot.key));
+    return first ? first.key : null;
+  }
+  function currentColorForBot(control, bot) {
+    const selected = control.selectedColors.get(bot.key);
+    if (isAvatarBg(selected)) return selected;
+    if (bot.hasOverride && isAvatarBg(bot.effectiveAvatarBg)) return bot.effectiveAvatarBg;
+    if (bot.effectiveAvatarKey && isAvatarBg(bot.effectiveAvatarBg)) return bot.effectiveAvatarBg;
+    return null;
+  }
+  function buildMascotSetInput(control, bot, mascotKey) {
+    if (!bot.key || !validMascotKey(mascotKey)) return null;
+    const input = { key: bot.key, avatar: mascotKey };
+    const color = currentColorForBot(control, bot);
+    if (color) input.avatarColor = color;
+    return input;
+  }
+  function buildColorSetInput(control, bot, state, color) {
+    if (!bot.key || !isAvatarBg(color)) return null;
+    const mascotKey = resolveMascotForColorClick(control, bot, state);
+    if (!mascotKey) return null;
+    return { key: bot.key, avatar: mascotKey, avatarColor: color };
+  }
+  function buildResetInput(key) {
+    if (!key) return null;
+    return { key, avatar: null };
+  }
+  function rememberRemoteBotSelection(control, input) {
+    if (!input || typeof input.key !== "string" || input.key === "") return;
+    if (input.avatar === null) {
+      control.selectedMascots.delete(input.key);
+      control.selectedColors.delete(input.key);
+      return;
+    }
+    if (validMascotKey(input.avatar)) {
+      control.selectedMascots.set(input.key, input.avatar);
+    }
+    if (isAvatarBg(input.avatarColor)) {
+      control.selectedColors.set(input.key, input.avatarColor);
+    }
+  }
+  function applyRemoteBotAvatarOutcome(control, key, result, fallbackError) {
+    if (!key) return;
+    if (result && result.ok === true) {
+      control.errors.delete(key);
+      return;
+    }
+    const fromResult = result && typeof result.error === "string" && result.error.trim() ? result.error.trim() : "";
+    control.errors.set(key, fromResult || fallbackError);
+  }
+  function recordRemoteBotAvatarError(control, key, message, language = "zh-CN") {
+    if (!key) return;
+    const text = message.trim() || t(language, "remoteBots.errorFallback");
+    control.errors.set(key, text);
+  }
+  function remoteBotExpandedSet(control) {
+    return control.expanded;
+  }
+  function remoteBotErrorsRecord(control) {
+    const out = {};
+    for (const [key, value] of control.errors) {
+      if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      out[key] = value;
+    }
+    return out;
+  }
+  function remoteBotSelectedMascotsRecord(control) {
+    const out = {};
+    for (const [key, value] of control.selectedMascots) {
+      if (!key || key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      out[key] = value;
+    }
+    return out;
   }
 
   // src/panel/language.ts
@@ -4124,6 +5193,134 @@ select {
     return result;
   }
 
+  // src/panel/state-cache.ts
+  var PANEL_CACHED_AVATARS_LIMIT = 128;
+  var DANGEROUS_AVATAR_KEYS = /* @__PURE__ */ new Set(["__proto__", "prototype", "constructor"]);
+  var MAX_ATTEMPTED_MISSING_SIGNATURES = 64;
+  function createPanelStateCache() {
+    return { availableMascots: [], mascotsInitialized: false, avatars: /* @__PURE__ */ new Map() };
+  }
+  function createMissingAvatarFetchGate() {
+    return { inFlight: false, lastSignature: null, attempted: /* @__PURE__ */ new Set() };
+  }
+  function isPlainRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+  function isCacheableAvatarKey(key) {
+    return isAvatarKey(key) && !DANGEROUS_AVATAR_KEYS.has(key);
+  }
+  function cloneMascot(mascot) {
+    return { id: mascot.id, key: mascot.key, dataUri: mascot.dataUri };
+  }
+  function cacheAvatarUri(cache, key, uri) {
+    if (!isCacheableAvatarKey(key) || !isSafePanelAvatarUri(uri)) return false;
+    cache.avatars.delete(key);
+    cache.avatars.set(key, uri);
+    while (cache.avatars.size > PANEL_CACHED_AVATARS_LIMIT) {
+      const oldest = cache.avatars.keys().next().value;
+      if (oldest === void 0) break;
+      cache.avatars.delete(oldest);
+    }
+    return true;
+  }
+  function touchCachedAvatar(cache, key) {
+    const uri = cache.avatars.get(key);
+    if (!isSafePanelAvatarUri(uri)) {
+      if (cache.avatars.has(key)) cache.avatars.delete(key);
+      return void 0;
+    }
+    cache.avatars.delete(key);
+    cache.avatars.set(key, uri);
+    return uri;
+  }
+  function referencedPanelAvatarKeys(state) {
+    const keys = /* @__PURE__ */ new Set();
+    if (Array.isArray(state.items)) {
+      for (const item of state.items) {
+        if (item && isCacheableAvatarKey(item.avatarKey)) keys.add(item.avatarKey);
+      }
+    }
+    if (Array.isArray(state.remoteBots)) {
+      for (const bot of state.remoteBots) {
+        if (bot && isCacheableAvatarKey(bot.effectiveAvatarKey)) keys.add(bot.effectiveAvatarKey);
+      }
+    }
+    return [...keys].sort();
+  }
+  function mergePanelState(cache, incoming) {
+    let availableMascots;
+    if (Array.isArray(incoming.availableMascots)) {
+      const sanitized = sanitizePanelMascots({
+        availableMascots: incoming.availableMascots
+      });
+      cache.availableMascots = sanitized.map(cloneMascot);
+      cache.mascotsInitialized = true;
+      availableMascots = sanitized.map(cloneMascot);
+    } else if (cache.mascotsInitialized === true || cache.availableMascots.length > 0) {
+      availableMascots = cache.availableMascots.map(cloneMascot);
+    }
+    const rawAvatars = incoming.avatars;
+    const referenced = referencedPanelAvatarKeys(incoming);
+    const newAvatars = {};
+    if (isPlainRecord(rawAvatars)) {
+      for (const key of Object.keys(rawAvatars)) {
+        const uri = rawAvatars[key];
+        if (isCacheableAvatarKey(key) && isSafePanelAvatarUri(uri)) newAvatars[key] = uri;
+      }
+    }
+    const backfilled = {};
+    for (const key of referenced) {
+      if (Object.prototype.hasOwnProperty.call(newAvatars, key)) continue;
+      const cached = touchCachedAvatar(cache, key);
+      if (cached) backfilled[key] = cached;
+    }
+    for (const key of Object.keys(newAvatars)) {
+      cacheAvatarUri(cache, key, newAvatars[key]);
+    }
+    const mergedAvatars = { ...newAvatars };
+    for (const key of referenced) {
+      if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue;
+      if (Object.prototype.hasOwnProperty.call(backfilled, key)) mergedAvatars[key] = backfilled[key];
+    }
+    const missingAvatarKeys = [];
+    if (rawAvatars === void 0) {
+      const mascotKeys = new Set((availableMascots ?? []).map((mascot) => mascot.key));
+      for (const key of referenced) {
+        if (key.startsWith("mascot:")) continue;
+        if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue;
+        if (mascotKeys.has(key)) continue;
+        if (isSafePanelAvatarUri(cache.avatars.get(key))) continue;
+        missingAvatarKeys.push(key);
+      }
+    }
+    const next = { ...incoming, avatars: mergedAvatars };
+    if (availableMascots !== void 0) next.availableMascots = availableMascots;
+    return { state: next, missingAvatarKeys };
+  }
+  function missingAvatarSignature(keys) {
+    return [...new Set(keys.filter((key) => typeof key === "string" && key.length > 0))].sort().join("\n");
+  }
+  function beginMissingAvatarFetch(gate, keys) {
+    if (gate.inFlight) return null;
+    const signature = missingAvatarSignature(keys);
+    if (!signature || gate.attempted.has(signature)) return null;
+    gate.attempted.add(signature);
+    if (gate.attempted.size > MAX_ATTEMPTED_MISSING_SIGNATURES) {
+      const oldest = gate.attempted.values().next().value;
+      if (oldest !== void 0) gate.attempted.delete(oldest);
+    }
+    gate.lastSignature = signature;
+    gate.inFlight = true;
+    return signature;
+  }
+  function completeMissingAvatarFetch(gate) {
+    gate.inFlight = false;
+  }
+  function clearMissingAvatarFetchAttempts(gate) {
+    gate.attempted.clear();
+    gate.lastSignature = null;
+  }
+
   // src/panel/main.ts
   var frame = globalThis.orca;
   var root = typeof document !== "undefined" ? document.getElementById("app") : null;
@@ -4146,6 +5343,7 @@ select {
   var skeletonMounted = false;
   var sectionSignatures = {};
   var keyedItemSnapshots = [];
+  var remoteBotControl = createRemoteBotControlState();
   var itemsLanguage = null;
   var LANGUAGE_CACHE_KEY = "agentIslandPanelLanguage";
   function readCachedLanguage() {
@@ -4174,6 +5372,8 @@ select {
       }
     }
   }
+  var panelStateCache = createPanelStateCache();
+  var missingAvatarFetchGate = createMissingAvatarFetchGate();
   function isRecord(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
@@ -4188,19 +5388,45 @@ select {
     if (error instanceof Error && error.message) return error.message;
     return String(error ?? t(language, "panel.unknownError"));
   }
+  function setCurrentState(next) {
+    current = next;
+    pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? []);
+  }
+  function requestMissingPanelAvatars(keys) {
+    if (!frame) return;
+    if (beginMissingAvatarFetch(missingAvatarFetchGate, keys) === null) return;
+    void (async () => {
+      try {
+        const state = await frame.plugin.request("island.getState");
+        if (adoptState(state)) render();
+      } catch (error) {
+        if (typeof console !== "undefined" && typeof console.warn === "function") {
+          console.warn(`[agent-island] 补拉面板状态失败：${describeError(error)}`);
+        }
+        render();
+      } finally {
+        completeMissingAvatarFetch(missingAvatarFetchGate);
+      }
+    })();
+  }
   function adoptState(value) {
     if (!isRecord(value)) return false;
     if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
       return false;
     }
     if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
-    current = value;
-    if (isUiLanguage(current.settings.language)) {
-      writeCachedLanguage(current.settings.language);
-      syncDocumentLanguage(current.settings.language);
+    const merged = mergePanelState(panelStateCache, value);
+    setCurrentState(merged.state);
+    if (isUiLanguage(merged.state.settings.language)) {
+      writeCachedLanguage(merged.state.settings.language);
+      syncDocumentLanguage(merged.state.settings.language);
     }
     loading = false;
     connectError = null;
+    if (merged.missingAvatarKeys.length === 0) {
+      clearMissingAvatarFetchAttempts(missingAvatarFetchGate);
+    }
+    requestMissingPanelAvatars(merged.missingAvatarKeys);
     return true;
   }
   function adoptActionResult(value) {
@@ -4442,7 +5668,10 @@ select {
       notice,
       pathDraft,
       pathDirty,
-      now: Date.now()
+      now: Date.now(),
+      remoteBotExpanded: remoteBotExpandedSet(remoteBotControl),
+      remoteBotErrors: remoteBotErrorsRecord(remoteBotControl),
+      remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl)
     });
     const plan = planPanelSlotUpdates(sectionSignatures, sections, {
       skipSettings: sliderDragging
@@ -4524,7 +5753,7 @@ select {
   }
   function setScaleOptimistic(scale) {
     if (!current) return;
-    current = { ...current, settings: { ...current.settings, islandScale: scale } };
+    setCurrentState({ ...current, settings: { ...current.settings, islandScale: scale } });
   }
   async function changeLanguage(setting, value) {
     if (!current || !frame) return;
@@ -4533,7 +5762,7 @@ select {
       getCurrentLanguage: () => current?.settings.language,
       getCachedLanguage: readCachedLanguage,
       setCurrentLanguage: (language) => {
-        if (current) current = { ...current, settings: { ...current.settings, language } };
+        if (current) setCurrentState({ ...current, settings: { ...current.settings, language } });
       },
       setCachedLanguage: writeCachedLanguage,
       setDocumentLanguage: syncDocumentLanguage,
@@ -4574,6 +5803,22 @@ select {
         { dockEdge: edge },
         t(language, "panel.dockSet", { label: dockLabel(edge, language) })
       );
+    } else if (setting === "sortMode") {
+      const mode = value;
+      const language = uiLanguage();
+      await updateSettings(
+        "sortMode",
+        { sortMode: mode },
+        t(language, "panel.sortModeSet", { label: sortModeLabel(mode, language) })
+      );
+    } else if (setting === "capsuleHistoryWindow") {
+      const range = value;
+      const language = uiLanguage();
+      await updateSettings(
+        "capsuleHistoryWindow",
+        { capsuleHistoryWindow: range },
+        t(language, "panel.capsuleHistorySet", { label: capsuleHistoryWindowLabel(range, language) })
+      );
     }
   }
   function scheduleScaleLiveUpdate(scale) {
@@ -4599,7 +5844,10 @@ select {
       }
       if (sliderDragging) {
         if (scaleDraft !== null && current) {
-          current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } };
+          setCurrentState({
+            ...current,
+            settings: { ...current.settings, islandScale: scaleDraft }
+          });
         }
         return;
       }
@@ -4749,6 +5997,83 @@ select {
       }
     });
   }
+  function remoteBotByKey(key) {
+    return current?.remoteBots?.find((bot) => bot.key === key);
+  }
+  async function submitRemoteBotAvatar(key, input) {
+    if (!frame || !key) return;
+    const actionKey = `remote-bot-avatar:${key}`;
+    if (pending.has(actionKey)) return;
+    pending.add(actionKey);
+    render();
+    try {
+      const result = await frame.plugin.request("island.remoteBotAvatar.set", input);
+      if (isRecord(result)) adoptActionResult(result);
+      const typed = result;
+      const language = uiLanguage();
+      applyRemoteBotAvatarOutcome(
+        remoteBotControl,
+        key,
+        isRecord(result) ? typed : null,
+        t(language, "remoteBots.errorFallback")
+      );
+      if (typed && typed.ok === true) {
+        rememberRemoteBotSelection(remoteBotControl, input);
+      } else {
+        const message = remoteBotControl.errors.get(key) || t(language, "remoteBots.errorFallback");
+        showNotice("danger", message);
+      }
+    } catch (error) {
+      const language = uiLanguage();
+      const message = t(language, "remoteBots.requestFailed", {
+        detail: describeError(error, language)
+      });
+      recordRemoteBotAvatarError(remoteBotControl, key, message, language);
+      showNotice("danger", t(language, "remoteBots.failedWith", { message }));
+    } finally {
+      pending.delete(actionKey);
+      render();
+    }
+  }
+  function toggleRemoteBotAvatarPicker(key) {
+    if (!key) return;
+    toggleRemoteBotPicker(remoteBotControl, key);
+    render();
+  }
+  function resetRemoteBotAvatar(key) {
+    const input = buildResetInput(key);
+    if (!input) return;
+    void submitRemoteBotAvatar(key, input);
+  }
+  function selectRemoteBotMascot(key, mascotKey) {
+    const bot = remoteBotByKey(key);
+    if (!bot) return;
+    const input = buildMascotSetInput(remoteBotControl, bot, mascotKey);
+    if (!input) {
+      const language = uiLanguage();
+      recordRemoteBotAvatarError(remoteBotControl, key, t(language, "remoteBots.invalidMascot"), language);
+      render();
+      return;
+    }
+    void submitRemoteBotAvatar(key, input);
+  }
+  function selectRemoteBotColor(key, color) {
+    const bot = remoteBotByKey(key);
+    if (!bot) return;
+    const input = buildColorSetInput(remoteBotControl, bot, current, color);
+    if (!input) {
+      const language = uiLanguage();
+      recordRemoteBotAvatarError(
+        remoteBotControl,
+        key,
+        t(language, "remoteBots.noMascotForColor"),
+        language
+      );
+      render();
+      return;
+    }
+    void submitRemoteBotAvatar(key, input);
+  }
   function onClick(event) {
     const target = event.target;
     if (!target) return;
@@ -4797,6 +6122,24 @@ select {
         case "dismiss-all":
           void dismiss(void 0, true);
           break;
+        case "remote-bot-avatar-toggle":
+          toggleRemoteBotAvatarPicker(actionEl.dataset.remoteBotKey || "");
+          break;
+        case "remote-bot-avatar-reset":
+          resetRemoteBotAvatar(actionEl.dataset.remoteBotKey || "");
+          break;
+        case "remote-bot-avatar-mascot":
+          selectRemoteBotMascot(
+            actionEl.dataset.remoteBotKey || "",
+            actionEl.dataset.mascotKey || ""
+          );
+          break;
+        case "remote-bot-avatar-color":
+          selectRemoteBotColor(
+            actionEl.dataset.remoteBotKey || "",
+            actionEl.dataset.avatarColor || ""
+          );
+          break;
         default:
           break;
       }
@@ -4824,6 +6167,16 @@ select {
           "botMonitor",
           { enableBotMonitor: enabled },
           t(language, enabled ? "panel.botMonitorOn" : "panel.botMonitorOff")
+        );
+        return;
+      }
+      if (action === "toggle-remote-monitor") {
+        const enabled = target.checked;
+        const language = uiLanguage();
+        void updateSettings(
+          "remoteMonitor",
+          { enableRemoteMonitor: enabled },
+          t(language, enabled ? "panel.remoteMonitorOn" : "panel.remoteMonitorOff")
         );
         return;
       }
@@ -4900,6 +6253,19 @@ select {
       const ts = Number(el.dataset.relativeTs);
       el.textContent = formatRelativeTime(ts, now, "—", language);
     }
+    const latestRemotePolledAt = current.remoteMonitor?.lastPolledAt ?? null;
+    for (const el of Array.from(document.querySelectorAll("[data-remote-relative-ts]"))) {
+      if (typeof latestRemotePolledAt === "number" && Number.isFinite(latestRemotePolledAt) && latestRemotePolledAt > 0) {
+        const nextTs = String(latestRemotePolledAt);
+        if (el.dataset.remoteRelativeTs !== nextTs) el.dataset.remoteRelativeTs = nextTs;
+      }
+      const ts = Number(el.dataset.remoteRelativeTs);
+      el.textContent = formatRelativeTime(ts, now, "—", language);
+    }
+    for (const el of Array.from(document.querySelectorAll("[data-remote-retry-ts]"))) {
+      const ts = Number(el.dataset.remoteRetryTs);
+      el.textContent = formatRelativeTime(ts, now, "—", language);
+    }
   }
   function boot() {
     syncDocumentLanguage(uiLanguage());
@@ -4925,7 +6291,10 @@ select {
         if (!adoptState(state)) return;
         if (sliderDragging) {
           if (scaleDraft !== null && current) {
-            current = { ...current, settings: { ...current.settings, islandScale: scaleDraft } };
+            setCurrentState({
+              ...current,
+              settings: { ...current.settings, islandScale: scaleDraft }
+            });
           }
         }
         render();

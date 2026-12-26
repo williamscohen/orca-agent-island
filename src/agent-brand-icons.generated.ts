@@ -2,6 +2,7 @@
 // Do not edit by hand: run `node build.mjs` to regenerate (deterministic, zero diff).
 import {
   AGENT_BRAND_ALIASES,
+  AGENT_BRAND_PNG_FULL_BLEED,
   AGENT_BRAND_PNG_KEYS,
   AGENT_BRAND_PNG_LIGHT_BACKDROP,
   AGENT_BRAND_SVG_KEYS,
@@ -23,6 +24,7 @@ export interface AgentBrandIconPng {
   readonly avatarKey: string
   readonly dataUri: string
   readonly lightBackdrop?: boolean
+  readonly fullBleed?: boolean
 }
 
 export type AgentBrandIcon = AgentBrandIconSvg | AgentBrandIconPng
@@ -31,6 +33,7 @@ interface GeneratedBrandPng {
   readonly bytes: number
   readonly dataUri: string
   readonly lightBackdrop: boolean
+  readonly fullBleed: boolean
 }
 
 const GENERATED_PNG = (generated as { png: Record<string, GeneratedBrandPng> }).png
@@ -57,6 +60,7 @@ export const SVG_BRAND_PATHS: Readonly<Record<string, string>> = Object.freeze(
 
 export {
   AGENT_BRAND_ALIASES,
+  AGENT_BRAND_PNG_FULL_BLEED,
   AGENT_BRAND_PNG_KEYS,
   AGENT_BRAND_PNG_LIGHT_BACKDROP,
   AGENT_BRAND_SVG_KEYS,
@@ -84,7 +88,8 @@ export function agentBrandIconFor(agent: unknown): AgentBrandIcon | null {
     key,
     avatarKey: `${AGENT_BRAND_AVATAR_PREFIX}${key}`,
     dataUri: png.dataUri,
-    ...(png.lightBackdrop ? { lightBackdrop: true } : {})
+    ...(png.lightBackdrop ? { lightBackdrop: true } : {}),
+    ...(png.fullBleed ? { fullBleed: true } : {})
   }
 }
 

@@ -18,13 +18,15 @@
 // SHA256SUMS.txt and remain embedded unchanged. The v0.1.1 digests come from
 // the SHA256SUMS.txt produced by the `helper-v0.1.1` Release workflow run
 // 51750096278 and were checked locally against the downloaded assets before
-// backfill. An empty or malformed digest is always treated as a placeholder:
+// backfill. The v0.2.0 entries are Stage 1 placeholders: they stay empty until
+// backfilled from the `helper-v0.2.0` Draft Release SHA256SUMS.txt in Stage 2.
+// An empty or malformed digest is always treated as a placeholder:
 // downloadAndEnable() refuses with `manifest_placeholder` before any network
 // request and never executes an unverified binary.
 import { posix, win32 } from 'node:path'
 import type { HelperPlatform } from './types'
 
-export const HELPER_VERSION = '0.1.1'
+export const HELPER_VERSION = '0.2.0'
 export const HELPER_REPO = 'williamscohen/orca-agent-island'
 export const HELPER_CHECKSUM_ASSET = 'SHA256SUMS.txt'
 
@@ -47,7 +49,9 @@ export interface ChecksumManifest {
  * The v0.1.0 entries preserve the published v0.1.0 release SHA256SUMS.txt
  * (64-character lowercase hex, checked against the downloaded assets). The
  * v0.1.1 entries mirror the SHA256SUMS.txt from Release workflow run
- * 51750096278 (also verified locally). Empty or malformed values remain
+ * 51750096278 (also verified locally); both are kept as history. The v0.2.0
+ * entries are empty Stage 1 placeholders awaiting the `helper-v0.2.0` Draft
+ * Release SHA256SUMS.txt in Stage 2. Empty or malformed values remain
  * placeholders and are refused by `normalizeDigest()` / `downloadAndEnable()`.
  */
 export const HELPER_SHA256: ChecksumManifest = {
@@ -60,6 +64,11 @@ export const HELPER_SHA256: ChecksumManifest = {
     'win32-x64': 'a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0',
     'darwin-arm64': 'e900211c82c86bcf47e238106101bdd09710fa9195ccb46041d634f2e7e84f5a',
     'darwin-x64': '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be'
+  },
+  '0.2.0': {
+    'win32-x64': '',
+    'darwin-arm64': '',
+    'darwin-x64': ''
   }
 }
 

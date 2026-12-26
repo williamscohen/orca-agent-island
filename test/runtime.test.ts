@@ -238,7 +238,7 @@ async function boot(
 }
 
 function placeholderManifest(): RuntimeOverrides['manifest'] {
-  return { '0.1.1': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
+  return { '0.2.0': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
 }
 
 async function requestState(mock: MockOrca): Promise<IslandStateView> {
@@ -993,7 +993,7 @@ describe('helper integration (custom binary path)', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.1')
+      child.sendReady('win32-x64', '0.2.0')
     })
   }
 
@@ -1203,7 +1203,7 @@ describe('helper integration (custom binary path)', () => {
     await waitFor(() => runtime.getState().items[0].unread === false)
 
     // ready / error messages are logged and forwarded without breaking anything.
-    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.1.1', platform: 'win32-x64' })}\n`)
+    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.2.0', platform: 'win32-x64' })}\n`)
     child.emitStdout(`${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: false })}\n`)
     await waitFor(() => mock.logs.some((line) => line.includes('Helper 报告错误：draw_failed')))
     expect(runtime.getState().helper.running).toBe(true)
@@ -1312,7 +1312,7 @@ describe('settings change listener', () => {
     const mock = createMockOrca()
     addSnapshotHost(mock)
     const cli = createFakeCli()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
     const runtime = await boot(mock, cli, { spawn: spawn.spawn })
 
     mock.settingsStore.visibility = 'always'
@@ -1341,7 +1341,7 @@ describe('settings change listener', () => {
     await writeFile(custom, Buffer.from('helper bytes'))
     const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     await mock.request('island.helper.download')
     expect(runtime.getState().helper.running).toBe(true)
@@ -1365,7 +1365,7 @@ describe('settings change listener', () => {
         child.autoExitOnStdinEnd = false
         child.autoExitOnKill = false
       }
-      child.sendReady('win32-x64', '0.1.1')
+      child.sendReady('win32-x64', '0.2.0')
     })
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     await mock.request('island.helper.download')
@@ -1405,7 +1405,7 @@ describe('unified sorting modes and capsule history window', () => {
   }
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
   }
 
   function snapshotsFrom(
@@ -1759,7 +1759,7 @@ describe('storage persistence', () => {
       storage: { [VISIBLE_STORAGE_KEY]: false, [HELPER_ENABLED_STORAGE_KEY]: true }
     })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     const state = runtime.getState()
     expect(state.islandVisible).toBe(false)
@@ -1786,7 +1786,7 @@ describe('storage persistence', () => {
       }
     })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     expect(runtime.getState().helper.running).toBe(true)
     expect(spawn.records).toHaveLength(1)
@@ -1820,7 +1820,7 @@ describe('free drag position, island scale and Bot avatars', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.1')
+      child.sendReady('win32-x64', '0.2.0')
     })
   }
 
@@ -2559,7 +2559,7 @@ describe('AgentTracker Bot enrichment and first-frame avatar index', () => {
       storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
     })
     addSnapshotHost(mock, { workspaces, agents, sessions: [] })
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
     const avatarResolver = {
       async refresh(): Promise<BotAvatarSnapshot> {
         return snapshot
@@ -2952,7 +2952,7 @@ describe('bottom dock edge and dock_moved settings echo', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.1')
+      child.sendReady('win32-x64', '0.2.0')
     })
   }
 
@@ -3064,7 +3064,7 @@ describe('panel push dedupe and stable state signature', () => {
   const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
   }
 
   async function createCustomHelper(): Promise<string> {
@@ -3904,7 +3904,7 @@ describe('remote Bot avatars, overrides and dedicated fallback', () => {
   }
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
   }
 
   function allLines(child: FakeChildType): Array<Record<string, unknown>> {
@@ -4898,7 +4898,7 @@ describe('UI language setting and end-to-end localization', () => {
       mock.settingsStore[key] = value
       return { ok: true }
     })
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.0'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
 
     await mock.request('island.settings.update', { language: 'en' })

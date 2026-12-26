@@ -769,7 +769,7 @@ describe('round 2 chatless remote open_bot_chat helper messages (Issue #21)', ()
     }
 
     const spawn = createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.1.1')
+      child.sendReady('win32-x64', '0.2.0')
     })
     const runtime = await boot(mock, backend, { spawn: spawn.spawn })
     const started = (await mock.request('island.helper.download')) as IslandActionResult

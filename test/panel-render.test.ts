@@ -1575,7 +1575,7 @@ describe('panel brand mark', () => {
     expect(allElements(marks[0]).some((el) => el.tag === 'path')).toBe(false)
 
     expect(textOf(byClass(doc, 'brand-title')[0])).toBe('Agent Island')
-    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.1.1')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.0')
     expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
     expect(allElements(doc).some((el) => el.attrs['data-action'] === 'refresh')).toBe(true)
 

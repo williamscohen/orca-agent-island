@@ -29,8 +29,9 @@ export interface PanelStateCache {
 
 export interface MergedPanelState {
   state: IslandStateView
-  /** Non-mascot avatar keys referenced by items/remoteBots that are missing
-   *  from both the cache and availableMascots when the push omitted `avatars`. */
+  /** Avatar keys referenced by items/remoteBots that are missing from both
+   *  the cache and availableMascots when the push omitted `avatars`. Includes
+   *  unresolved `mascot:*` keys while the mascot catalog is not initialized. */
   missingAvatarKeys: string[]
 }
 
@@ -157,9 +158,17 @@ export function mergePanelState(
 
   const missingAvatarKeys: string[] = []
   if (rawAvatars === undefined) {
+    // `availableMascots` stays undefined only while the mascot catalog has
+    // never been observed (for example the first full state failed and the
+    // following push omitted it). In that state unresolved `mascot:*`
+    // references are reported as missing so the caller can trigger one gated
+    // background refetch; once the catalog is initialized (even as an explicit
+    // empty list) it stays authoritative and mascot references are not
+    // refetched.
+    const mascotCatalogReady = availableMascots !== undefined
     const mascotKeys = new Set((availableMascots ?? []).map((mascot) => mascot.key))
     for (const key of referenced) {
-      if (key.startsWith('mascot:')) continue
+      if (key.startsWith('mascot:') && mascotCatalogReady) continue
       if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue
       if (mascotKeys.has(key)) continue
       if (isSafePanelAvatarUri(cache.avatars.get(key))) continue

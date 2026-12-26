@@ -134,7 +134,7 @@
 }
 ```
 
-`bot_chat` 目标中，`bot` 必填；本地目标（无 `environment`）必须带非空安全 `chatId`，远程目标（`environment` 为合法选择器）可省略 `chatId` 以表示打开/聚焦该远程 Bot 的本地桌面窗口；`botId`、`environmentId`、`workspaceId` 可选，均须为非空安全文本（1..256/512 字符、无控制字符），`chatId` 还不能以 `-` 开头。远程行的去重/历史折叠优先使用 `environmentId`（`env:<id>`），缺少时回退 `environment` 选择器，使 BotTracker 的 `runtime:<id>` 与 RemoteTracker 的环境名跨写法保持一致。
+`bot_chat` 目标中，`bot` 必填；本地目标（无 `environment`）必须带非空安全 `chatId`，远程目标（`environment` 为合法选择器）可省略 `chatId` 以表示打开/聚焦该远程 Bot 的本地桌面窗口；`botId`、`environmentId`、`workspaceId` 可选，均须为非空安全文本（1..256/512 字符、无控制字符），`chatId` 还不能以 `-` 开头。Rust Helper 的 `parse_target` 与 TS 侧 `hasControlChars` / `sanitizeSnapshotTarget` 校验对齐：`terminalId`、`workspaceId`、`bot`、`chatId`、`environment` 任一字段含控制字符（`char::is_control`，如 `\u0000`、换行、DEL、C1 控制字符）时整个目标判为无效并被拒绝。远程行的去重/历史折叠优先使用 `environmentId`（`env:<id>`），缺少时回退 `environment` 选择器，使 BotTracker 的 `runtime:<id>` 与 RemoteTracker 的环境名跨写法保持一致。
 
 Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.ts`）：读取 `~/.orca/bots/<folder>/bot.json`，绝不访问网络、绝不把 SVG 传入 Web UI；面向 UI 的品牌图标由两部分组成：10 个 Worker 面板与 Helper 各自编译内联的原版 SVG 常量（不经过头像 data URI），以及 35 个构建期嵌入 PNG（`avatarKey = 'brand:<key>'`，经既有 avatar 通道下发 data URI，同样适用于无本地头像/emoji 的 Bot 条目）。`AgentTracker` 条目在 `island.state` 与 `island.jump` 中复用同一富化方法：按工作区目录边界/名称匹配本地 Bot，补齐 `botName`、头像字段，并把缺失或仅有 `workspace` 回退目标的 `target` 升级为 `{ type: "bot_chat", bot, chatId }`（后续事件带入 `terminalId` 时同样把 `workspace` 回退目标升级为终端目标），使面板展示与点击跳转目标一致。Agent 名称优先取事件 `agent` 字段或 `listSessions` 会话元数据，缺失时按标题/`paneKey`/`terminalId` 做安全词边界推断（跳过路径样式文本）；新建非 Bot 条目仍缺 agent 时按 `workspaceId` 去抖、非阻塞、只读调用 `agents.list({ workspaceId })` 回填，匹配 `terminalId`/`sessionId`/标题，错误只记录通用日志。`island.state` 输出前会按 canonical Bot chatId 合并重复条目：同一 chatId 存在 `bot_item` 时抑制非失败 Agent 与重复 Bot 会话；存在 `bot_chat` 时优先保留活跃/未读/最新 Agent 并合并真实标题、副标题、Bot 名称等字段；同一 Bot 的历史已读 `done` 条目折叠为最新一条且在同 Bot 有活跃/未读/失败条目时隐藏，失败项始终保留。`mascot:<ID>` 对应 Orca 安装资源中的透明 WebP，`upload:<version>:<digest>` 对应 Bot 目录内上传的 PNG，旧式 emoji 进入 `avatarEmoji`；`fitSnapshotMessage()` 与 Rust 解码器都会严格校验这些字段，非法值被丢弃而不是原样下发。
 
@@ -300,7 +300,7 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 {
   "type": "ready",
   "protocol": 1,
-  "helperVersion": "0.1.1",
+  "helperVersion": "0.2.0",
   "platform": "win32-x64",
   "capabilities": ["dock", "focus", "dismiss", "visibility", "webview"]
 }
@@ -337,4 +337,4 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 
 - Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验、200 条长快照字节预算裁剪与退化）。
 - Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，含 `bottom`）、`helper/src/state.rs`（revision/seq 单调、可见性状态机、超过 128 个头像时优先淘汰未引用项且被淘汰键可重发）、`helper/src/layout.rs`（布局、`bottom` 向上展开与 `settle_free_drag` 智能定边）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。
-- 测试规模：Worker 侧 `test/` 共 15 个测试文件 365 个 Vitest 用例；Helper 侧 Windows 本地 104 个 Rust 单测。
+- 测试规模：Worker 侧 `test/` 共 22 个测试文件 672 个 Vitest 用例；Helper 侧 Windows 本地 135 个 Rust 单测（含 `parse_target` 各字段控制字符拒绝用例）。

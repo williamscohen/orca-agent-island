@@ -1,6 +1,6 @@
 {
   "name": "orca-agent-island",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Agent Island: an Orca floating-island plugin that watches terminal agents and Orca Bots.",

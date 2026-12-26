@@ -21,7 +21,7 @@ import {
 
 describe('helper release manifest', () => {
   it('uses the agreed version, repo and asset names', () => {
-    expect(HELPER_VERSION).toBe('0.1.1')
+    expect(HELPER_VERSION).toBe('0.2.0')
     expect(HELPER_REPO).toBe('williamscohen/orca-agent-island')
     expect(HELPER_CHECKSUM_ASSET).toBe('SHA256SUMS.txt')
     expect(HELPER_ASSET_NAMES).toEqual({
@@ -75,7 +75,6 @@ describe('helper release manifest', () => {
       '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be  orca-agent-island-helper-darwin-x64'
     ].join('\n')
     const parsed = parseSha256Sums(sums)
-    expect(HELPER_VERSION).toBe('0.1.1')
     expect(HELPER_SHA256['0.1.1']).toEqual({
       'win32-x64': parsed['orca-agent-island-helper-win32-x64.exe'],
       'darwin-arm64': parsed['orca-agent-island-helper-darwin-arm64'],
@@ -104,20 +103,59 @@ describe('helper release manifest', () => {
       expect(digestFor('0.1.0', platform)).toBe(expectedOld[index])
       expect(isDigestReady('0.1.0', platform)).toBe(true)
     })
-    expect(helperDownloadUrl(HELPER_VERSION, 'win32-x64')).toBe(
+    expect(helperDownloadUrl('0.1.1', 'win32-x64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-win32-x64.exe'
     )
-    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
+    expect(helperDownloadUrl('0.1.1', 'darwin-arm64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-darwin-arm64'
-    )
-    expect(helperCachePath('darwin-arm64', undefined, { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
-      '/Users/me/Library/Application Support/orca-agent-island/bin/0.1.1/orca-agent-island-helper-darwin-arm64'
     )
   })
 
-  it('refuses empty or malformed digests (including 0.1.1) from an injected manifest', () => {
+  it('ships v0.2.0 placeholder digests awaiting the Stage 2 backfill', () => {
+    expect(HELPER_VERSION).toBe('0.2.0')
+    expect(HELPER_SHA256['0.2.0']).toEqual({
+      'win32-x64': '',
+      'darwin-arm64': '',
+      'darwin-x64': ''
+    })
     const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    for (const platform of platforms) {
+      expect(digestFor('0.2.0', platform)).toBeNull()
+      expect(isDigestReady('0.2.0', platform)).toBe(false)
+    }
+    // Historical v0.1.0 / v0.1.1 digests remain readable and ready.
+    const historical: Record<'0.1.0' | '0.1.1', readonly string[]> = {
+      '0.1.0': [
+        'e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019',
+        'be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb',
+        '114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6'
+      ],
+      '0.1.1': [
+        'a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0',
+        'e900211c82c86bcf47e238106101bdd09710fa9195ccb46041d634f2e7e84f5a',
+        '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be'
+      ]
+    }
     for (const version of ['0.1.0', '0.1.1'] as const) {
+      platforms.forEach((platform, index) => {
+        expect(digestFor(version, platform)).toBe(historical[version][index])
+        expect(isDigestReady(version, platform)).toBe(true)
+      })
+    }
+    expect(helperDownloadUrl(HELPER_VERSION, 'win32-x64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.0/orca-agent-island-helper-win32-x64.exe'
+    )
+    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.0/orca-agent-island-helper-darwin-arm64'
+    )
+    expect(helperCachePath('darwin-arm64', undefined, { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
+      '/Users/me/Library/Application Support/orca-agent-island/bin/0.2.0/orca-agent-island-helper-darwin-arm64'
+    )
+  })
+
+  it('refuses empty or malformed digests (including 0.2.0) from an injected manifest', () => {
+    const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    for (const version of ['0.1.0', '0.1.1', '0.2.0'] as const) {
       const placeholder = {
         [version]: { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' }
       }

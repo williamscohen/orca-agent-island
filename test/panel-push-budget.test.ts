@@ -44,7 +44,7 @@ function baseState(patch: Partial<IslandStateView> = {}): IslandStateView {
       phase: 'ready',
       platform: 'win32-x64',
       supported: true,
-      version: '0.1.1',
+      version: '0.2.0',
       binaryPath: null,
       source: 'none',
       cached: false,
@@ -54,7 +54,7 @@ function baseState(patch: Partial<IslandStateView> = {}): IslandStateView {
       running: true,
       pid: 1,
       readyAt: 1,
-      helperVersion: '0.1.1',
+      helperVersion: '0.2.0',
       lastError: null,
       summary: 'ok'
     },
@@ -73,7 +73,7 @@ function baseState(patch: Partial<IslandStateView> = {}): IslandStateView {
     degradedReason: null,
     protocolVersion: 1,
     platform: 'win32-x64',
-    helperVersion: '0.1.1',
+    helperVersion: '0.2.0',
     customPosition: null,
     ...patch
   }

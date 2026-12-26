@@ -53,7 +53,6 @@ import {
   buildMascotSetInput,
   buildResetInput,
   createRemoteBotControlState,
-  pruneRemoteBotControlState,
   recordRemoteBotAvatarError,
   rememberRemoteBotSelection,
   remoteBotErrorsRecord,
@@ -65,14 +64,13 @@ import {
 import { handlePanelLanguageChange } from './language'
 import {
   beginMissingAvatarFetch,
-  clearMissingAvatarFetchAttempts,
   completeMissingAvatarFetch,
   createMissingAvatarFetchGate,
   createPanelStateCache,
-  mergePanelState,
   type MissingAvatarFetchGate,
   type PanelStateCache
 } from './state-cache'
+import { adoptPanelState, commitPanelState } from './state-adopt'
 
 // `window.orca` is injected by Orca's frame shell; when the file is opened
 // outside Orca we show a friendly message instead of throwing.
@@ -167,8 +165,7 @@ function describeError(error: unknown, language: UiLanguage = uiLanguage()): str
 /** Single write point for the panel's current state: keeps remote-Bot picker
  *  state (expanded keys / errors / selection) aligned with the live Bot list. */
 function setCurrentState(next: IslandStateView): void {
-  current = next
-  pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? [])
+  current = commitPanelState(remoteBotControl, next)
 }
 
 /** One background `island.getState` fetch per missing non-mascot avatar-key
@@ -193,23 +190,22 @@ function requestMissingPanelAvatars(keys: readonly string[]): void {
 }
 
 function adoptState(value: unknown): value is IslandStateView {
-  if (!isRecord(value)) return false
-  if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
-    return false
-  }
-  if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false
-  const merged = mergePanelState(panelStateCache, value as unknown as IslandStateView)
-  setCurrentState(merged.state)
-  if (isUiLanguage(merged.state.settings.language)) {
-    writeCachedLanguage(merged.state.settings.language)
-    syncDocumentLanguage(merged.state.settings.language)
+  const adopted = adoptPanelState(
+    {
+      cache: panelStateCache,
+      gate: missingAvatarFetchGate,
+      setCurrentState,
+      requestMissingAvatars: requestMissingPanelAvatars
+    },
+    value
+  )
+  if (!adopted) return false
+  if (isUiLanguage(adopted.settings.language)) {
+    writeCachedLanguage(adopted.settings.language)
+    syncDocumentLanguage(adopted.settings.language)
   }
   loading = false
   connectError = null
-  if (merged.missingAvatarKeys.length === 0) {
-    clearMissingAvatarFetchAttempts(missingAvatarFetchGate)
-  }
-  requestMissingPanelAvatars(merged.missingAvatarKeys)
   return true
 }
 

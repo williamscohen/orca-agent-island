@@ -1522,7 +1522,7 @@ html.light .brand-mark {
     "lang.hint": "控制台、状态栏、桌面通知与悬浮岛 Helper 的显示语言；默认简体中文。",
     "topbar.running": "悬浮岛运行中",
     "topbar.degraded": "降级模式",
-    "topbar.subtitle": "v0.1.1 · 协议 v{version} · {platform}",
+    "topbar.subtitle": "v0.2.0 · 协议 v{version} · {platform}",
     "topbar.refresh": "刷新状态",
     "topbar.refreshing": "刷新中…",
     "notice.dismiss": "关闭提示",
@@ -1981,7 +1981,7 @@ html.light .brand-mark {
     "lang.hint": "Display language for the console, status bar, desktop notifications and floating-island helper. Defaults to Simplified Chinese.",
     "topbar.running": "Island running",
     "topbar.degraded": "Degraded mode",
-    "topbar.subtitle": "v0.1.1 · Protocol v{version} · {platform}",
+    "topbar.subtitle": "v0.2.0 · Protocol v{version} · {platform}",
     "topbar.refresh": "Refresh",
     "topbar.refreshing": "Refreshing…",
     "notice.dismiss": "Dismiss notice",
@@ -2440,7 +2440,7 @@ html.light .brand-mark {
     "lang.hint": "콘솔, 상태 표시줄, 데스크톱 알림 및 플로팅 아일랜드 Helper의 표시 언어입니다. 기본값은 중국어 간체입니다.",
     "topbar.running": "플로팅 아일랜드 실행 중",
     "topbar.degraded": "저하 모드",
-    "topbar.subtitle": "v0.1.1 · 프로토콜 v{version} · {platform}",
+    "topbar.subtitle": "v0.2.0 · 프로토콜 v{version} · {platform}",
     "topbar.refresh": "상태 새로고침",
     "topbar.refreshing": "새로고침 중…",
     "notice.dismiss": "알림 닫기",
@@ -2899,7 +2899,7 @@ html.light .brand-mark {
     "lang.hint": "コンソール、ステータスバー、デスクトップ通知、フローティングアイランドヘルパーの表示言語です。デフォルトは簡体中国語です。",
     "topbar.running": "アイランド実行中",
     "topbar.degraded": "縮退モード",
-    "topbar.subtitle": "v0.1.1 · プロトコル v{version} · {platform}",
+    "topbar.subtitle": "v0.2.0 · プロトコル v{version} · {platform}",
     "topbar.refresh": "状態を更新",
     "topbar.refreshing": "更新中…",
     "notice.dismiss": "通知を閉じる",
@@ -5283,10 +5283,13 @@ html.light .brand-mark {
       if (Object.prototype.hasOwnProperty.call(backfilled, key)) mergedAvatars[key] = backfilled[key];
     }
     const missingAvatarKeys = [];
-    if (rawAvatars === void 0) {
+    const mascotCatalogReady = availableMascots !== void 0;
+    if (rawAvatars === void 0 || !mascotCatalogReady) {
       const mascotKeys = new Set((availableMascots ?? []).map((mascot) => mascot.key));
       for (const key of referenced) {
-        if (key.startsWith("mascot:")) continue;
+        const isMascotKey = key.startsWith("mascot:");
+        if (isMascotKey && mascotCatalogReady) continue;
+        if (!isMascotKey && rawAvatars !== void 0) continue;
         if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue;
         if (mascotKeys.has(key)) continue;
         if (isSafePanelAvatarUri(cache.avatars.get(key))) continue;
@@ -5319,6 +5322,28 @@ html.light .brand-mark {
   function clearMissingAvatarFetchAttempts(gate) {
     gate.attempted.clear();
     gate.lastSignature = null;
+  }
+
+  // src/panel/state-adopt.ts
+  function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+  }
+  function hasPanelStateShape(value) {
+    return isRecord(value) && Array.isArray(value.items) && isRecord(value.settings) && isRecord(value.helper) && isRecord(value.counts) && isRecord(value.botMonitor);
+  }
+  function commitPanelState(remoteBotControl2, next) {
+    pruneRemoteBotControlState(remoteBotControl2, next.remoteBots ?? []);
+    return next;
+  }
+  function adoptPanelState(deps, value) {
+    if (!hasPanelStateShape(value)) return null;
+    const merged = mergePanelState(deps.cache, value);
+    deps.setCurrentState(merged.state);
+    if (merged.missingAvatarKeys.length === 0) {
+      clearMissingAvatarFetchAttempts(deps.gate);
+    }
+    deps.requestMissingAvatars(merged.missingAvatarKeys);
+    return merged.state;
   }
 
   // src/panel/main.ts
@@ -5374,11 +5399,11 @@ html.light .brand-mark {
   }
   var panelStateCache = createPanelStateCache();
   var missingAvatarFetchGate = createMissingAvatarFetchGate();
-  function isRecord(value) {
+  function isRecord2(value) {
     return typeof value === "object" && value !== null && !Array.isArray(value);
   }
   function describeError(error, language = uiLanguage()) {
-    if (isRecord(error)) {
+    if (isRecord2(error)) {
       const code = typeof error.code === "string" ? error.code : "";
       const message = typeof error.message === "string" ? error.message : "";
       if (message && code) return `${message}${t(language, "error.codeSuffix", { code })}`;
@@ -5389,8 +5414,7 @@ html.light .brand-mark {
     return String(error ?? t(language, "panel.unknownError"));
   }
   function setCurrentState(next) {
-    current = next;
-    pruneRemoteBotControlState(remoteBotControl, next.remoteBots ?? []);
+    current = commitPanelState(remoteBotControl, next);
   }
   function requestMissingPanelAvatars(keys) {
     if (!frame) return;
@@ -5410,27 +5434,26 @@ html.light .brand-mark {
     })();
   }
   function adoptState(value) {
-    if (!isRecord(value)) return false;
-    if (!Array.isArray(value.items) || !isRecord(value.settings) || !isRecord(value.helper)) {
-      return false;
-    }
-    if (!isRecord(value.counts) || !isRecord(value.botMonitor)) return false;
-    const merged = mergePanelState(panelStateCache, value);
-    setCurrentState(merged.state);
-    if (isUiLanguage(merged.state.settings.language)) {
-      writeCachedLanguage(merged.state.settings.language);
-      syncDocumentLanguage(merged.state.settings.language);
+    const adopted = adoptPanelState(
+      {
+        cache: panelStateCache,
+        gate: missingAvatarFetchGate,
+        setCurrentState,
+        requestMissingAvatars: requestMissingPanelAvatars
+      },
+      value
+    );
+    if (!adopted) return false;
+    if (isUiLanguage(adopted.settings.language)) {
+      writeCachedLanguage(adopted.settings.language);
+      syncDocumentLanguage(adopted.settings.language);
     }
     loading = false;
     connectError = null;
-    if (merged.missingAvatarKeys.length === 0) {
-      clearMissingAvatarFetchAttempts(missingAvatarFetchGate);
-    }
-    requestMissingPanelAvatars(merged.missingAvatarKeys);
     return true;
   }
   function adoptActionResult(value) {
-    if (!isRecord(value)) return null;
+    if (!isRecord2(value)) return null;
     if ("state" in value) adoptState(value.state);
     if (typeof value.ok === "boolean") return value.ok;
     return null;
@@ -6008,13 +6031,13 @@ html.light .brand-mark {
     render();
     try {
       const result = await frame.plugin.request("island.remoteBotAvatar.set", input);
-      if (isRecord(result)) adoptActionResult(result);
+      if (isRecord2(result)) adoptActionResult(result);
       const typed = result;
       const language = uiLanguage();
       applyRemoteBotAvatarOutcome(
         remoteBotControl,
         key,
-        isRecord(result) ? typed : null,
+        isRecord2(result) ? typed : null,
         t(language, "remoteBots.errorFallback")
       );
       if (typed && typed.ok === true) {

@@ -626,20 +626,27 @@ fn parse_counts(v: &Value) -> Option<Counts> {
     })
 }
 
+/// Rejects ASCII/C0-C1 control characters (newlines, NUL, DEL, ...) in jump
+/// target identifiers so they cannot smuggle extra fields into logs or CLI
+/// arguments. Mirrors the TypeScript `hasControlChars` guard in `src/protocol.ts`.
+fn has_control_chars(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
 fn parse_target(v: &Value) -> Option<JumpTarget> {
     let map = v.as_object()?;
     let kind = map.get("type")?.as_str()?;
     match kind {
         "terminal" => {
             let terminal_id = parse_text(map.get("terminalId")?, MAX_ID_CHARS)?;
-            if terminal_id.is_empty() {
+            if terminal_id.is_empty() || has_control_chars(&terminal_id) {
                 return None;
             }
             let workspace_id = match map.get("workspaceId") {
                 None => None,
                 Some(v) => {
                     let s = parse_text(v, MAX_ID_CHARS)?;
-                    if s.is_empty() {
+                    if s.is_empty() || has_control_chars(&s) {
                         return None;
                     }
                     Some(s)
@@ -652,7 +659,7 @@ fn parse_target(v: &Value) -> Option<JumpTarget> {
         }
         "workspace" => {
             let workspace_id = parse_text(map.get("workspaceId")?, MAX_ID_CHARS)?;
-            if workspace_id.is_empty() {
+            if workspace_id.is_empty() || has_control_chars(&workspace_id) {
                 None
             } else {
                 Some(JumpTarget::Workspace { workspace_id })
@@ -660,14 +667,14 @@ fn parse_target(v: &Value) -> Option<JumpTarget> {
         }
         "bot_chat" => {
             let bot = parse_text(map.get("bot")?, MAX_NAME_CHARS)?;
-            if bot.trim().is_empty() {
+            if bot.trim().is_empty() || has_control_chars(&bot) {
                 return None;
             }
             let environment = match map.get("environment") {
                 None => None,
                 Some(v) => {
                     let s = parse_text(v, MAX_ID_CHARS)?;
-                    if s.trim().is_empty() || s.trim().starts_with('-') {
+                    if s.trim().is_empty() || s.trim().starts_with('-') || has_control_chars(&s) {
                         return None;
                     }
                     Some(s)
@@ -677,7 +684,7 @@ fn parse_target(v: &Value) -> Option<JumpTarget> {
                 None => None,
                 Some(v) => {
                     let s = parse_text(v, MAX_ID_CHARS)?;
-                    if s.trim().is_empty() || s.trim().starts_with('-') {
+                    if s.trim().is_empty() || s.trim().starts_with('-') || has_control_chars(&s) {
                         return None;
                     }
                     Some(s)
@@ -1252,13 +1259,13 @@ mod tests {
         let value: Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(value["type"], "ready");
         assert_eq!(value["protocol"], 1);
-        assert_eq!(value["helperVersion"], "0.1.1");
+        assert_eq!(value["helperVersion"], "0.2.0");
         assert_eq!(value["platform"], "win32-x64");
         assert!(value["capabilities"].as_array().unwrap().len() <= MAX_CAPABILITIES);
         // Field order matches docs/protocol.md (serde_json::Value sorts keys,
         // so assert against the raw serialized line).
         assert!(line.starts_with(
-            r#"{"type":"ready","protocol":1,"helperVersion":"0.1.1","platform":"win32-x64","capabilities":["#
+            r#"{"type":"ready","protocol":1,"helperVersion":"0.2.0","platform":"win32-x64","capabilities":["#
         ));
     }
 
@@ -1625,6 +1632,57 @@ mod tests {
                 Err(DecodeError::InvalidField("invalid_item")),
                 "target {bad}"
             );
+        }
+    }
+
+    #[test]
+    fn decode_snapshot_rejects_control_chars_in_target_ids() {
+        let counts = json!({"working":1,"blocked":0,"waiting":0,"done":0,"failed":0,"unreadDone":0,"needsYou":0,"total":1});
+        let frame = |target: Value| {
+            json!({
+                "type": "snapshot", "seq": 5, "generatedAt": 1000.0,
+                "counts": counts.clone(),
+                "items": [{
+                    "id": "control-target",
+                    "kind": "bot", "source": "terminal",
+                    "state": "working", "unread": false,
+                    "title": "ControlTarget",
+                    "startedAt": 1.0, "updatedAt": 2.0, "elapsedMs": 0.0,
+                    "botName": "ControlTarget",
+                    "target": target
+                }]
+            })
+        };
+        // Normal targets with spaces, dots, dashes and digits still decode.
+        for good in [
+            json!({"type": "terminal", "terminalId": "t1", "workspaceId": "ws-1"}),
+            json!({"type": "workspace", "workspaceId": "space.1"}),
+            json!({"type": "bot_chat", "bot": "Remote Alpha", "environment": "remote-a", "chatId": "chat-1"}),
+            json!({"type": "bot_chat", "bot": "LocalBot", "chatId": "chat:42"}),
+        ] {
+            assert!(
+                decode_worker_line(frame(good.clone()).to_string().as_bytes()).is_ok(),
+                "normal target should decode: {good}"
+            );
+        }
+        let controls = [
+            "\u{0000}", "\n", "\r", "\t", "\u{001f}", "\u{007f}", "\u{0085}",
+        ];
+        for control in controls {
+            for bad in [
+                json!({"type": "terminal", "terminalId": format!("t{control}1")}),
+                json!({"type": "terminal", "terminalId": "t1", "workspaceId": format!("ws{control}1")}),
+                json!({"type": "workspace", "workspaceId": format!("ws{control}1")}),
+                json!({"type": "bot_chat", "bot": format!("Bot{control}Name"), "chatId": "chat-1"}),
+                json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": format!("env{control}1")}),
+                json!({"type": "bot_chat", "bot": "RemoteAlpha", "environment": "remote-a", "chatId": format!("chat{control}1")}),
+            ] {
+                assert_eq!(
+                    decode_worker_line(frame(bad.clone()).to_string().as_bytes()),
+                    Err(DecodeError::InvalidField("invalid_item")),
+                    "target with control char must reject: {bad:?}"
+                );
+            }
         }
     }
 }

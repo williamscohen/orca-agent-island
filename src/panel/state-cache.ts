@@ -29,8 +29,9 @@ export interface PanelStateCache {
 
 export interface MergedPanelState {
   state: IslandStateView
-  /** Non-mascot avatar keys referenced by items/remoteBots that are missing
-   *  from both the cache and availableMascots when the push omitted `avatars`. */
+  /** Avatar keys referenced by items/remoteBots that are missing from both
+   *  the cache and availableMascots when the push omitted `avatars`. Includes
+   *  unresolved `mascot:*` keys while the mascot catalog is not initialized. */
   missingAvatarKeys: string[]
 }
 
@@ -156,10 +157,21 @@ export function mergePanelState(
   }
 
   const missingAvatarKeys: string[] = []
-  if (rawAvatars === undefined) {
+  const mascotCatalogReady = availableMascots !== undefined
+  if (rawAvatars === undefined || !mascotCatalogReady) {
+    // `availableMascots` stays undefined only while the mascot catalog has
+    // never been observed (for example the first full state failed and the
+    // following push omitted it). Stage-2 trimmed pushes still carry an
+    // `avatars` object with only non-catalog keys (such as `brand:*`), so the
+    // unresolved `mascot:*` references must be reported even when `avatars`
+    // is present; once the catalog is initialized (even as an explicit empty
+    // list) it stays authoritative and mascot references are not refetched.
+    // Non-mascot missing keys are only reported when `avatars` was omitted.
     const mascotKeys = new Set((availableMascots ?? []).map((mascot) => mascot.key))
     for (const key of referenced) {
-      if (key.startsWith('mascot:')) continue
+      const isMascotKey = key.startsWith('mascot:')
+      if (isMascotKey && mascotCatalogReady) continue
+      if (!isMascotKey && rawAvatars !== undefined) continue
       if (Object.prototype.hasOwnProperty.call(mergedAvatars, key)) continue
       if (mascotKeys.has(key)) continue
       if (isSafePanelAvatarUri(cache.avatars.get(key))) continue

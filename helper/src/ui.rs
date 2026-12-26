@@ -161,6 +161,7 @@ pub fn build_state_payload_with_layout_offsets(
         "cardSide": card_side.as_str(),
         "monitorBot": state.config.monitor_bot,
         "locale": "zh-CN",
+        "language": state.config.ui_language().as_str(),
         "visible": island_visible,
         "receivedAtLocal": now_ms,
         "scale": state.config.scale,
@@ -306,6 +307,13 @@ mod tests {
         assert!(html.contains("Agent Island"));
         assert!(html.contains(".capsule"));
         assert!(html.contains("__agentIsland"));
+        // Static shell text carries no hardcoded Chinese; app.js sets the
+        // localized aria-label / <html lang> dynamically.
+        assert!(INDEX_HTML.contains("aria-label=\"Agent Island\""));
+        assert!(!INDEX_HTML.contains("悬浮岛"));
+        assert!(!INDEX_HTML.contains("已完成"));
+        assert!(APP_JS.contains("capsuleAriaLabel"));
+        assert!(APP_JS.contains("document.documentElement.lang"));
     }
 
     #[test]
@@ -453,6 +461,7 @@ mod tests {
         assert_eq!(payload["expanded"], false);
         assert_eq!(payload["monitorBot"], true);
         assert_eq!(payload["locale"], "zh-CN");
+        assert_eq!(payload["language"], "zh-CN");
         assert_eq!(payload["visible"], true);
         assert_eq!(payload["receivedAtLocal"], 1234.0);
         assert_eq!(payload["snapshot"]["items"][0]["id"], "i1");
@@ -527,6 +536,20 @@ mod tests {
         let payload = build_state_payload(&state, true, 7.0);
         assert!(payload["position"].is_null());
         assert_eq!(payload["cardSide"], "left");
+
+        // UI language is forwarded to the embedded webview payload.
+        for (raw, expected) in [
+            (Some("en"), "en"),
+            (Some("zh-CN"), "zh-CN"),
+            (Some("ko"), "ko"),
+            (Some("ja"), "ja"),
+            (Some("fr"), "zh-CN"),
+            (None, "zh-CN"),
+        ] {
+            state.config.language = raw.map(str::to_string);
+            let payload = build_state_payload(&state, true, 7.0);
+            assert_eq!(payload["language"], expected, "language {raw:?}");
+        }
     }
 
     #[test]

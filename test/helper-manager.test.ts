@@ -1356,3 +1356,120 @@ describe('HelperManager avatar and free-position protocol state', () => {
     await manager.dispose()
   })
 })
+
+describe('config language forwarding', () => {
+  it('defaults missing language to zh-CN and emits language changes with new revisions', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const { manager } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    await manager.start()
+    const child = spawn.records[0].child
+    const parseLines = (): Array<Record<string, unknown>> =>
+      child.stdinChunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+    const base = { visible: true, visibility: 'always' as const, dockEdge: 'right' as const, monitorBot: true }
+    manager.setConfig(base)
+    manager.setConfig({ ...base, language: 'en' })
+    manager.setConfig({ ...base, language: 'en' })
+    manager.setConfig({ ...base, language: 'ja' })
+    const configs = parseLines().filter((msg) => msg.type === 'config')
+    expect(configs).toHaveLength(3)
+    expect(configs[0]).toMatchObject({ revision: 1, language: 'zh-CN', locale: 'zh-CN' })
+    expect(configs[1]).toMatchObject({ revision: 2, language: 'en' })
+    expect(configs[2]).toMatchObject({ revision: 3, language: 'ja' })
+    for (const msg of configs) {
+      expect(decodeWorkerLine(JSON.stringify(msg)).ok).toBe(true)
+    }
+    await manager.dispose()
+  })
+})
+
+describe('HelperManager localization (en / zh-CN / ko / ja)', () => {
+  it('localizes custom path, manifest and summary errors live when the language changes', async () => {
+    const lang = { value: 'zh-CN' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    const missing = makeManager({
+      customBinaryPath: path.join(tempRoot, 'definitely-missing.exe'),
+      getLanguage: () => lang.value
+    })
+    const zh = await missing.manager.detect()
+    expect(zh.lastError?.title).toBe('自定义 Helper 路径不存在')
+    expect(zh.summary).toContain('自定义 Helper 路径不存在')
+    lang.value = 'en'
+    const en = missing.manager.getStatus()
+    expect(en.lastError?.title).toBe('Custom Helper path does not exist')
+    expect(en.lastError?.message).toContain('definitely-missing.exe')
+    expect(en.summary).toBe('Custom Helper path does not exist')
+    lang.value = 'ja'
+    expect(missing.manager.getStatus().lastError?.title).toBe(
+      'カスタムヘルパーパスが存在しません'
+    )
+    lang.value = 'ko'
+    expect(missing.manager.getStatus().lastError?.message).toContain('사용자 지정 Helper 경로')
+
+    const manifestLang = { value: 'en' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    const manifest = makeManager({
+      manifest: placeholderManifest(),
+      getLanguage: () => manifestLang.value
+    })
+    const refused = await manifest.manager.downloadAndEnable()
+    expect(refused.lastError?.code).toBe('manifest_placeholder')
+    expect(refused.lastError?.title).toBe('Built-in SHA-256 manifest unavailable')
+    expect(refused.lastError?.message).toContain('unverified files will not be')
+    manifestLang.value = 'ja'
+    expect(manifest.manager.getStatus().lastError?.title).toBe(
+      '内蔵 SHA-256 検証マニフェストを利用できません'
+    )
+    manifestLang.value = 'ko'
+    expect(manifest.manager.getStatus().lastError?.message).toContain('검증되지 않은 파일')
+  })
+
+  it('localizes fatal helper reports and post-ready exits while preserving raw diagnostics', async () => {
+    const lang = { value: 'en' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => {
+      queueMicrotask(() => {
+        child.emitStdout(
+          `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '无法创建悬浮窗', fatal: true })}\n`
+        )
+        child.exit(1, null)
+      })
+    })
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      spawn: spawn.spawn,
+      getLanguage: () => lang.value
+    })
+    const reported = await manager.start()
+    expect(reported.lastError?.title).toBe('Helper reported an error')
+    // Helper-provided diagnostic text stays verbatim.
+    expect(reported.lastError?.message).toBe('无法创建悬浮窗')
+    lang.value = 'ja'
+    expect(manager.getStatus().lastError?.title).toBe('ヘルパーがエラーを報告しました')
+    expect(manager.getStatus().lastError?.message).toBe('无法创建悬浮窗')
+    await manager.dispose()
+
+    const exitLang = { value: 'en' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    let readyChild: FakeChild | null = null
+    const exitSpawn = createFakeSpawn((child) => {
+      readyChild = child
+      queueMicrotask(() => child.sendReady('win32-x64', '0.1.1'))
+    })
+    const second = makeManager({
+      customBinaryPath: await createCustomBinary(GOOD_BYTES, 'exit-helper.exe'),
+      spawn: exitSpawn.spawn,
+      getLanguage: () => exitLang.value
+    })
+    expect((await second.manager.start()).phase).toBe('running')
+    readyChild!.exit(3, null)
+    await waitFor(() => second.manager.getStatus().phase === 'error')
+    expect(second.manager.getStatus().lastError?.title).toBe('Helper exited')
+    expect(second.manager.getStatus().lastError?.message).toContain('exit code 3')
+    exitLang.value = 'ko'
+    expect(second.manager.getStatus().lastError?.title).toBe('Helper가 종료됨')
+    expect(second.manager.getStatus().lastError?.message).toContain('종료 코드 3')
+    await second.manager.dispose()
+  })
+})

@@ -361,7 +361,8 @@ function panelState(theme, avatars, manifestDigest) {
       enableBotMonitor: true,
       enableNotifications: true,
       helperBinaryPath: '',
-      islandScale: 0.8
+      islandScale: 0.8,
+      language: 'zh-CN'
     },
     islandVisible: true,
     counts,

@@ -905,6 +905,20 @@ html.light .brand-mark {
   cursor: not-allowed;
 }
 
+/* Compact language switcher in the topbar (keeps the same visual weight as
+ * the small action buttons beside it). */
+.lang-select {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+  height: 28px;
+  line-height: 1.2;
+}
+
+.topbar-actions .lang-select {
+  max-width: 136px;
+}
+
 .switch {
   appearance: none;
   -webkit-appearance: none;

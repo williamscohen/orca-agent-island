@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import { executeJump, isJumpTarget, type JumpDeps, type JumpHostMethod } from '../src/jump'
+import {
+  describeHostFailure,
+  executeJump,
+  isJumpTarget,
+  type JumpDeps,
+  type JumpHostMethod
+} from '../src/jump'
 import type { OrcaWindowInfo } from '../src/cli'
 import type { JumpTarget } from '../src/types'
 
@@ -1139,5 +1145,75 @@ describe('round 2 remote Bot jump hardening (Issue #21)', () => {
     ])
     expect(h.calls.find((call) => call.name === 'focusWindowByKey')?.args).toEqual(['main'])
     expect(h.calls.some((call) => call.name === 'openBotWindow')).toBe(false)
+  })
+})
+
+describe('executeJump localization (en / zh-CN / ko / ja)', () => {
+  it('localizes invalid targets and host failure descriptions in all four languages', async () => {
+    const h = makeHarness()
+    for (const [language, expected] of [
+      ['en', 'Jump target is invalid: missing terminal, workspace or Bot chat information.'],
+      ['zh-CN', '跳转目标无效，缺少终端、工作区或 Bot 会话信息。'],
+      ['ko', '점프 대상이 유효하지 않습니다. 터미널, 작업 공간 또는 Bot 대화 정보가 없습니다.'],
+      ['ja', 'ジャンプ先が無効です：ターミナル、ワークスペース、Bot チャットの情報がありません。']
+    ] as const) {
+      const result = await executeJump(h.deps, { type: 'nope' } as unknown as JumpTarget, language)
+      expect(result.error?.message, language).toBe(expected)
+    }
+    expect(describeHostFailure('not_permitted', 'en')).toBe(
+      'Orca does not allow this plugin to perform this jump.'
+    )
+    expect(describeHostFailure('capability_denied', 'ko')).toContain('workspace:write')
+    expect(describeHostFailure('timeout', 'ja')).toContain('タイムアウト')
+    expect(describeHostFailure('unknown_method', 'en')).toContain('does not support')
+  })
+
+  it('localizes terminal/workspace step details and messages without losing raw host diagnostics', async () => {
+    const h = makeHarness()
+    h.failHost('terminal.focus', Object.assign(new Error(''), { code: 'timeout' }))
+    const result = await executeJump(h.deps, { type: 'terminal', terminalId: 't' }, 'en')
+    expect(result.ok).toBe(false)
+    expect(result.steps[1]).toEqual({
+      step: 'terminal-focus',
+      ok: false,
+      detail: 'Orca timed out responding; please retry.'
+    })
+    expect(result.error).toEqual({
+      code: 'host_call_failed:timeout',
+      message: 'Could not focus the terminal: Orca timed out responding; please retry.'
+    })
+
+    // Terminal failures with a workspace fall back with a localized step detail.
+    const fallback = makeHarness()
+    fallback.failHost('terminal.focus', Object.assign(new Error(''), { code: 'timeout' }))
+    const fallbackResult = await executeJump(
+      fallback.deps,
+      { type: 'terminal', workspaceId: 'w', terminalId: 't' },
+      'en'
+    )
+    expect(fallbackResult.ok).toBe(true)
+    expect(fallbackResult.steps[2]).toEqual({
+      step: 'workspace-open',
+      ok: true,
+      detail: 'Fell back to opening the workspace'
+    })
+
+    const raw = makeHarness()
+    raw.failHost('workspace.open', Object.assign(new Error('raw host detail'), { code: 'action_failed' }))
+    const rawResult = await executeJump(raw.deps, { type: 'workspace', workspaceId: 'w' }, 'en')
+    expect(rawResult.steps[1].detail).toBe('raw host detail')
+    expect(rawResult.error?.message).toBe('Could not open the workspace: raw host detail')
+  })
+
+  it('uses the localized CLI error template for bot chat failures', async () => {
+    const { OrcaCliError } = await import('../src/cli')
+    const h = makeHarness({ bot: 'fail' })
+    h.failBot(new OrcaCliError('invalid_chat', '会话 id 为空。', 'cli.error.invalidChat'))
+    const result = await executeJump(h.deps, { type: 'bot_chat', bot: 'reviewer', chatId: 'c' }, 'en')
+    expect(result.error).toEqual({
+      code: 'bot_chat_failed:invalid_chat',
+      message: 'Could not open the Bot chat: The chat id is empty.'
+    })
+    expect(result.steps[1].detail).toBe('The chat id is empty.')
   })
 })

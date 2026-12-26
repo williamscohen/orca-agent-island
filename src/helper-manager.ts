@@ -38,11 +38,15 @@ import {
   classifyLaunchFailure,
   customPathMissing,
   customPathNotExecutable,
-  makeErrorInfo,
+  localizeErrorInfo,
+  makeTemplateErrorInfo,
   toErrorInfo,
   type ClassifiedFailure,
-  type HelperErrorCode
+  type HelperErrorCode,
+  type HelperErrorTemplate,
+  type ManagedErrorInfo
 } from './helper-errors'
+import { t } from './i18n'
 import {
   MAX_LINE_BYTES,
   PROTOCOL_VERSION,
@@ -57,14 +61,16 @@ import {
   type WorkerToHelperMessage
 } from './protocol'
 import {
+  DEFAULT_UI_LANGUAGE,
   isAvatarDataUri,
   isAvatarKey,
+  isUiLanguage,
   type DockEdge,
-  type HelperErrorInfo,
   type HelperPhase,
   type HelperPlatform,
   type HelperStatusView,
   type IslandPosition,
+  type UiLanguage,
   type VisibilityMode
 } from './types'
 
@@ -142,6 +148,8 @@ export interface HelperConfigInput {
   monitorBot: boolean
   position?: IslandPosition | null
   scale?: number
+  /** Optional UI language; defaults to zh-CN when omitted. */
+  language?: UiLanguage
 }
 
 export interface HelperManagerOptions {
@@ -173,6 +181,8 @@ export interface HelperManagerOptions {
   checkExecutable?: (path: string) => Promise<boolean>
   /** SHA-256 function override (tests). Defaults to node:crypto SHA-256 hex. */
   hashBytes?: (data: Buffer) => string
+  /** Current UI language getter; defaults to zh-CN (tests/back-compat). */
+  getLanguage?: () => UiLanguage
 }
 
 interface ActiveProcess {
@@ -186,7 +196,7 @@ interface ActiveProcess {
   readyTimer: ReturnType<typeof setTimeout> | null
   terminateTimer: ReturnType<typeof setTimeout> | null
   exitWaiters: (() => void)[]
-  pendingError: HelperErrorInfo | null
+  pendingError: ManagedErrorInfo | null
   onProcessExit: () => void
   /** Resolves the promise `start()` awaits once ready/failure is known. */
   settleReady: (() => void) | null
@@ -216,13 +226,20 @@ export function isAllowedDownloadUrl(raw: string | URL): boolean {
 }
 
 class DownloadFailure extends Error {
-  constructor(
-    readonly title: string,
-    message: string,
-    readonly detail?: string
-  ) {
-    super(message)
+  readonly title: string
+  readonly template: HelperErrorTemplate
+  readonly detail: string | undefined
+
+  constructor(template: HelperErrorTemplate, detail?: string) {
+    const rendered = makeTemplateErrorInfo('download_failed', template, {
+      language: 'zh-CN',
+      detail
+    })
+    super(rendered.message)
     this.name = 'DownloadFailure'
+    this.title = rendered.title
+    this.template = template
+    this.detail = detail
   }
 }
 
@@ -279,7 +296,7 @@ function isNodeWindows(platform: NodeJS.Platform): boolean {
 function defaultFetch(url: string, init?: FetchInitLike): Promise<FetchResponseLike> {
   const impl = (globalThis as { fetch?: unknown }).fetch
   if (typeof impl !== 'function') {
-    return Promise.reject(new Error('当前环境不支持 fetch'))
+    return Promise.reject(new Error('fetch is not available in this environment'))
   }
   return (impl as FetchLike)(url, init)
 }
@@ -302,13 +319,13 @@ function clipTail(text: string, max = 4000): string {
   return text.length > max ? text.slice(text.length - max) : text
 }
 
-function describeError(error: unknown): string {
+function describeError(error: unknown, language: UiLanguage = DEFAULT_UI_LANGUAGE): string {
   if (error instanceof Error) return error.message
   if (error && typeof error === 'object') {
     const message = (error as { message?: unknown }).message
     if (typeof message === 'string') return message
   }
-  return String(error ?? '未知错误')
+  return String(error ?? t(language, 'panel.unknownError'))
 }
 
 function errorCodeOf(error: unknown): string {
@@ -339,6 +356,7 @@ export class HelperManager {
   private readonly maxDownloadBytes: number
   private readonly checkExecutable: ((path: string) => Promise<boolean>) | undefined
   private readonly hashBytes: (data: Buffer) => string
+  private readonly getLanguage: () => UiLanguage
 
   private phase: HelperPhase
   private supported: boolean
@@ -352,7 +370,7 @@ export class HelperManager {
   private pid: number | null = null
   private readyAt: number | null = null
   private helperVersion: string | null = null
-  private lastError: HelperErrorInfo | null = null
+  private lastError: ManagedErrorInfo | null = null
 
   private active: ActiveProcess | null = null
   private config: ConfigMessage | null = null
@@ -388,17 +406,20 @@ export class HelperManager {
     this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES
     this.checkExecutable = options.checkExecutable
     this.hashBytes = options.hashBytes ?? sha256Hex
+    this.getLanguage = options.getLanguage ?? (() => DEFAULT_UI_LANGUAGE)
     this.customPath = (options.customBinaryPath ?? '').trim()
     this.supported = this.platform !== null
     this.manifestDigest = this.platform ? digestFor(this.version, this.platform, this.manifest) : null
     this.manifestReady = this.manifestDigest !== null
     if (!this.supported) {
       this.phase = 'error'
-      this.lastError = makeErrorInfo(
+      this.lastError = makeTemplateErrorInfo(
         'unsupported_platform',
-        '当前平台暂不支持桌面悬浮岛 Helper',
-        'v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。',
-        { at: this.now() }
+        {
+          titleKey: 'helper.error.unsupported.title',
+          messageKey: 'helper.error.unsupported.message'
+        },
+        { at: this.now(), language: this.getLanguage() }
       )
     } else {
       this.phase = 'idle'
@@ -410,6 +431,8 @@ export class HelperManager {
   // -------------------------------------------------------------------------
 
   getStatus(): HelperStatusView {
+    const language = this.getLanguage()
+    const lastError = this.lastError ? localizeErrorInfo(this.lastError, language) : null
     return {
       phase: this.phase,
       platform: this.platform,
@@ -425,8 +448,8 @@ export class HelperManager {
       pid: this.pid,
       readyAt: this.readyAt,
       helperVersion: this.helperVersion,
-      lastError: this.lastError,
-      summary: this.summary()
+      lastError,
+      summary: this.summary(language)
     }
   }
 
@@ -434,29 +457,32 @@ export class HelperManager {
     return this.running
   }
 
-  private summary(): string {
+  private summary(language: UiLanguage = this.getLanguage()): string {
     switch (this.phase) {
       case 'downloading':
-        return '正在下载 Helper…'
+        return t(language, 'summary.downloading')
       case 'verifying':
-        return '正在校验 SHA-256…'
+        return t(language, 'summary.verifying')
       case 'starting':
-        return '正在启动 Helper…'
+        return t(language, 'summary.starting')
       case 'running':
-        return '运行中'
+        return t(language, 'summary.running')
       case 'ready':
-        return '已就绪（未运行）'
+        return t(language, 'summary.ready')
       case 'stopped':
-        return '已停止'
+        return t(language, 'summary.stopped')
       case 'error': {
-        if (!this.supported) return '当前平台不支持'
-        if (this.lastError?.code === 'manifest_placeholder') return '校验清单不可用'
-        return this.lastError?.title ?? '错误'
+        if (!this.supported) return t(language, 'summary.unsupported')
+        if (this.lastError?.code === 'manifest_placeholder') {
+          return t(language, 'summary.manifestUnavailable')
+        }
+        if (this.lastError) return localizeErrorInfo(this.lastError, language).title
+        return t(language, 'summary.error')
       }
       case 'idle':
       default:
-        if (!this.manifestReady && !this.customPath) return '未下载 · 校验清单不可用'
-        return this.source === 'none' ? '未下载' : '未运行'
+        if (!this.manifestReady && !this.customPath) return t(language, 'summary.idleManifest')
+        return this.source === 'none' ? t(language, 'summary.idleNone') : t(language, 'summary.idleNotRunning')
     }
   }
 
@@ -468,14 +494,27 @@ export class HelperManager {
     }
   }
 
-  private setError(failure: ClassifiedFailure | HelperErrorInfo, phase: HelperPhase = 'error'): void {
+  private setError(failure: ClassifiedFailure | ManagedErrorInfo, phase: HelperPhase = 'error'): void {
     this.lastError = 'at' in failure ? { ...failure } : toErrorInfo(failure, this.now())
     this.phase = phase
   }
 
-  private setErrorInfo(info: HelperErrorInfo, phase: HelperPhase = 'error'): void {
+  private setErrorInfo(info: ManagedErrorInfo, phase: HelperPhase = 'error'): void {
     this.lastError = info
     this.phase = phase
+  }
+
+  /** Builds a localized, re-localizable error from a template. */
+  private templateError(
+    code: HelperErrorCode,
+    template: HelperErrorTemplate,
+    options: { unsignedGuidance?: boolean; detail?: string } = {}
+  ): ManagedErrorInfo {
+    return makeTemplateErrorInfo(code, template, {
+      ...options,
+      at: this.now(),
+      language: this.getLanguage()
+    })
   }
 
   // -------------------------------------------------------------------------
@@ -494,12 +533,10 @@ export class HelperManager {
     this.lastError = null
     if (!this.platform || !this.supported) {
       this.phase = 'error'
-      this.lastError = makeErrorInfo(
-        'unsupported_platform',
-        '当前平台暂不支持桌面悬浮岛 Helper',
-        'v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。',
-        { at: this.now() }
-      )
+      this.lastError = this.templateError('unsupported_platform', {
+        titleKey: 'helper.error.unsupported.title',
+        messageKey: 'helper.error.unsupported.message'
+      })
       this.emitChange('detect')
       return this.getStatus()
     }
@@ -525,12 +562,10 @@ export class HelperManager {
       this.source = 'none'
       this.cached = false
       this.setError(
-        makeErrorInfo(
-          'cache_unavailable',
-          '无法确定 Helper 缓存目录',
-          '缺少 LOCALAPPDATA 或 HOME 环境变量，无法定位用户缓存目录。',
-          { at: this.now() }
-        )
+        this.templateError('cache_unavailable', {
+          titleKey: 'helper.error.cacheDirUnknown.title',
+          messageKey: 'helper.error.cacheDirUnknown.message'
+        })
       )
       this.emitChange('detect')
       return this.getStatus()
@@ -551,12 +586,10 @@ export class HelperManager {
       this.binaryPath = null
       this.source = 'none'
       this.setError(
-        makeErrorInfo(
-          'manifest_placeholder',
-          '内置 SHA-256 校验清单不可用',
-          '缓存的 Helper 无法通过内置 SHA-256 清单校验（摘要为空或不合法），不会执行。请检查版本发布清单，或设置自定义 helperBinaryPath。',
-          { at: this.now() }
-        )
+        this.templateError('manifest_placeholder', {
+          titleKey: 'helper.error.manifestCache.title',
+          messageKey: 'helper.error.manifestCache.message'
+        })
       )
       this.emitChange('detect')
       return this.getStatus()
@@ -575,11 +608,13 @@ export class HelperManager {
       this.source = 'none'
       this.cached = false
       this.setError(
-        makeErrorInfo(
+        this.templateError(
           'checksum_mismatch',
-          '缓存 Helper 校验失败',
-          '缓存的 Helper 与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。',
-          { at: this.now(), detail: `expected ${this.manifestDigest}, got ${actual || '(read failed)'}` }
+          {
+            titleKey: 'helper.error.cacheChecksum.title',
+            messageKey: 'helper.error.cacheChecksum.message'
+          },
+          { detail: `expected ${this.manifestDigest}, got ${actual || '(read failed)'}` }
         )
       )
       this.emitChange('detect')
@@ -669,12 +704,10 @@ export class HelperManager {
       this.source = 'none'
       this.cached = false
       this.setError(
-        makeErrorInfo(
-          'manifest_placeholder',
-          '内置 SHA-256 校验清单不可用',
-          '当前版本内置的 SHA-256 校验清单为空或不合法（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或检查版本发布清单。',
-          { at: this.now() }
-        )
+        this.templateError('manifest_placeholder', {
+          titleKey: 'helper.error.manifestCache.title',
+          messageKey: 'helper.error.manifestDownload.message'
+        })
       )
       this.emitChange('download-refused')
       return this.getStatus()
@@ -683,8 +716,9 @@ export class HelperManager {
     const cachePath = this.cachePath()
     if (!cachePath) {
       this.setError(
-        makeErrorInfo('cache_unavailable', '无法确定 Helper 缓存目录', '缺少 LOCALAPPDATA 或 HOME 环境变量。', {
-          at: this.now()
+        this.templateError('cache_unavailable', {
+          titleKey: 'helper.error.cacheDirUnknown.title',
+          messageKey: 'helper.error.cacheDirUnknown.messageShort'
         })
       )
       this.emitChange('download-refused')
@@ -705,10 +739,15 @@ export class HelperManager {
       await mkdir(dir, { recursive: true })
     } catch (error) {
       this.setError(
-        makeErrorInfo('cache_write_failed', '无法创建 Helper 缓存目录', `创建缓存目录失败：${describeError(error)}`, {
-          at: this.now(),
-          detail: dir
-        })
+        this.templateError(
+          'cache_write_failed',
+          {
+            titleKey: 'helper.error.cacheMkdir.title',
+            messageKey: 'helper.error.cacheMkdir.message',
+            messageVars: { detail: describeError(error, this.getLanguage()) }
+          },
+          { detail: dir }
+        )
       )
       this.emitChange('download-error')
       return this.getStatus()
@@ -723,10 +762,15 @@ export class HelperManager {
         tempCreated = true
       } catch (error) {
         this.setError(
-          makeErrorInfo('cache_write_failed', '无法写入临时文件', `保存下载文件失败：${describeError(error)}`, {
-            at: this.now(),
-            detail: dir
-          })
+          this.templateError(
+            'cache_write_failed',
+            {
+              titleKey: 'helper.error.cacheTempWrite.title',
+              messageKey: 'helper.error.cacheTempWrite.message',
+              messageVars: { detail: describeError(error, this.getLanguage()) }
+            },
+            { detail: dir }
+          )
         )
         this.emitChange('download-error')
         return this.getStatus()
@@ -741,11 +785,13 @@ export class HelperManager {
         await unlink(tempPath).catch(() => {})
         tempCreated = false
         this.setError(
-          makeErrorInfo(
+          this.templateError(
             'checksum_mismatch',
-            'Helper SHA-256 校验失败',
-            '下载文件的 SHA-256 与内置清单不一致，已立即删除临时文件并拒绝执行。可能下载被篡改或 Release 资产与插件版本不匹配。',
-            { at: this.now(), detail: `expected ${digest}\nactual   ${actual}` }
+            {
+              titleKey: 'helper.error.downloadChecksum.title',
+              messageKey: 'helper.error.downloadChecksum.message'
+            },
+            { detail: `expected ${digest}\nactual   ${actual}` }
           )
         )
         this.emitChange('checksum-mismatch')
@@ -760,10 +806,15 @@ export class HelperManager {
         await unlink(tempPath).catch(() => {})
         tempCreated = false
         this.setError(
-          makeErrorInfo('cache_write_failed', '无法保存 Helper', `移动校验后的文件失败：${describeError(error)}`, {
-            at: this.now(),
-            detail: cachePath
-          })
+          this.templateError(
+            'cache_write_failed',
+            {
+              titleKey: 'helper.error.cacheSave.title',
+              messageKey: 'helper.error.cacheSave.message',
+              messageVars: { detail: describeError(error, this.getLanguage()) }
+            },
+            { detail: cachePath }
+          )
         )
         this.emitChange('download-error')
         return this.getStatus()
@@ -792,20 +843,34 @@ export class HelperManager {
         const isAbort = error instanceof Error && error.name === 'AbortError'
         if (error instanceof DownloadFailure) {
           this.setError(
-            makeErrorInfo('download_failed', error.title, error.message, {
+            makeTemplateErrorInfo('download_failed', error.template, {
               at: this.now(),
-              ...(error.detail ? { detail: error.detail } : {})
+              ...(error.detail ? { detail: error.detail } : {}),
+              language: this.getLanguage()
             })
+          )
+        } else if (isAbort) {
+          this.setError(
+            this.templateError(
+              'download_failed',
+              {
+                titleKey: 'helper.error.downloadTimeout.title',
+                messageKey: 'helper.error.downloadTimeout.message',
+                messageVars: { seconds: Math.round(this.fetchTimeoutMs / 1000) }
+              },
+              { detail: url }
+            )
           )
         } else {
           this.setError(
-            makeErrorInfo(
+            this.templateError(
               'download_failed',
-              isAbort ? '下载 Helper 超时' : '下载 Helper 失败',
-              isAbort
-                ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1000)} 秒仍未完成，请检查网络后重试。`
-                : `下载 Helper 时出错：${describeError(error)}`,
-              { at: this.now(), detail: url }
+              {
+                titleKey: 'helper.error.downloadFailed.title',
+                messageKey: 'helper.error.downloadFailed.message',
+                messageVars: { detail: describeError(error, this.getLanguage()) }
+              },
+              { detail: url }
             )
           )
         }
@@ -856,7 +921,13 @@ export class HelperManager {
     let response: FetchResponseLike | null = null
     for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop += 1) {
       if (!isAllowedDownloadUrl(current)) {
-        throw new DownloadFailure('下载 Helper 失败', '下载地址不受信任，已拒绝请求。', this.safeUrlDetail(current))
+        throw new DownloadFailure(
+          {
+            titleKey: 'helper.error.downloadFailed.title',
+            messageKey: 'helper.error.downloadUntrusted.message'
+          },
+          this.safeUrlDetail(current)
+        )
       }
       let candidate: FetchResponseLike
       try {
@@ -872,15 +943,21 @@ export class HelperManager {
         const location = candidate.headers?.get('location')?.trim() ?? ''
         if (!location) {
           throw new DownloadFailure(
-            '下载 Helper 失败',
-            `GitHub Releases 返回 HTTP ${candidate.status}，但缺少重定向地址。`,
+            {
+              titleKey: 'helper.error.downloadFailed.title',
+              messageKey: 'helper.error.redirectMissing.message',
+              messageVars: { status: candidate.status }
+            },
             this.safeUrlDetail(current)
           )
         }
         if (hop >= MAX_DOWNLOAD_REDIRECTS) {
           throw new DownloadFailure(
-            '下载 Helper 失败',
-            `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+            {
+              titleKey: 'helper.error.downloadFailed.title',
+              messageKey: 'helper.error.redirectTooMany.message',
+              messageVars: { max: MAX_DOWNLOAD_REDIRECTS }
+            },
             this.safeUrlDetail(current)
           )
         }
@@ -889,15 +966,20 @@ export class HelperManager {
           next = new URL(location, current)
         } catch {
           throw new DownloadFailure(
-            '下载 Helper 失败',
-            '下载重定向地址无效，已拒绝继续。',
+            {
+              titleKey: 'helper.error.downloadFailed.title',
+              messageKey: 'helper.error.redirectInvalid.message'
+            },
             this.safeUrlDetail(current)
           )
         }
         if (!isAllowedDownloadUrl(next)) {
           throw new DownloadFailure(
-            '下载 Helper 失败',
-            `下载被重定向到不受信任的地址，已拒绝继续：${redirectOrigin(next)}`,
+            {
+              titleKey: 'helper.error.downloadFailed.title',
+              messageKey: 'helper.error.redirectUntrusted.message',
+              messageVars: { origin: redirectOrigin(next) }
+            },
             this.safeUrlDetail(current)
           )
         }
@@ -909,23 +991,34 @@ export class HelperManager {
     }
     if (!response) {
       throw new DownloadFailure(
-        '下载 Helper 失败',
-        `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+        {
+          titleKey: 'helper.error.downloadFailed.title',
+          messageKey: 'helper.error.redirectTooMany.message',
+          messageVars: { max: MAX_DOWNLOAD_REDIRECTS }
+        },
         this.safeUrlDetail(current)
       )
     }
     if (!response.ok) {
       throw new DownloadFailure(
-        '下载 Helper 失败',
-        `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}。请检查网络连接，或稍后重试。`,
+        {
+          titleKey: 'helper.error.downloadFailed.title',
+          messageKey: 'helper.error.downloadHttp.message',
+          messageVars: {
+            status: response.status,
+            statusText: response.statusText ? ` ${response.statusText}` : ''
+          }
+        },
         this.safeUrlDetail(current)
       )
     }
     const declaredLength = Number(response.headers?.get('content-length') ?? '')
     if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
       throw new DownloadFailure(
-        '下载的 Helper 过大',
-        '下载内容超过大小上限，已拒绝保存与执行。',
+        {
+          titleKey: 'helper.error.downloadTooLarge.title',
+          messageKey: 'helper.error.downloadTooLarge.message'
+        },
         `content-length ${declaredLength} > ${this.maxDownloadBytes}`
       )
     }
@@ -943,15 +1036,19 @@ export class HelperManager {
     const buffer = Buffer.from(raw)
     if (buffer.byteLength === 0) {
       throw new DownloadFailure(
-        '下载的 Helper 为空',
-        '下载得到 0 字节文件，已拒绝保存与执行。',
+        {
+          titleKey: 'helper.error.downloadEmpty.title',
+          messageKey: 'helper.error.downloadEmpty.message'
+        },
         this.safeUrlDetail(current)
       )
     }
     if (buffer.byteLength > this.maxDownloadBytes) {
       throw new DownloadFailure(
-        '下载的 Helper 过大',
-        '下载内容超过大小上限，已拒绝保存与执行。',
+        {
+          titleKey: 'helper.error.downloadTooLarge.title',
+          messageKey: 'helper.error.downloadTooLarge.message'
+        },
         `${buffer.byteLength} > ${this.maxDownloadBytes}`
       )
     }
@@ -981,8 +1078,10 @@ export class HelperManager {
           }
           controller.abort()
           throw new DownloadFailure(
-            '下载的 Helper 过大',
-            '下载内容超过大小上限，已拒绝保存与执行。',
+            {
+              titleKey: 'helper.error.downloadTooLarge.title',
+              messageKey: 'helper.error.downloadTooLarge.message'
+            },
             `${total} > ${this.maxDownloadBytes}`
           )
         }
@@ -999,8 +1098,10 @@ export class HelperManager {
     const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total)
     if (buffer.byteLength === 0) {
       throw new DownloadFailure(
-        '下载的 Helper 为空',
-        '下载得到 0 字节文件，已拒绝保存与执行。',
+        {
+          titleKey: 'helper.error.downloadEmpty.title',
+          messageKey: 'helper.error.downloadEmpty.message'
+        },
         this.safeUrlDetail(url)
       )
     }
@@ -1045,14 +1146,13 @@ export class HelperManager {
         this.source = 'none'
         this.cached = false
         this.setError(
-          makeErrorInfo(
+          this.templateError(
             'checksum_mismatch',
-            '缓存 Helper 校验失败',
-            '缓存 Helper 在启动前复核时与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。',
             {
-              at: this.now(),
-              detail: `expected ${digest ?? '(none)'}, got ${actual || '(read failed)'}`
-            }
+              titleKey: 'helper.error.cacheChecksum.title',
+              messageKey: 'helper.error.preSpawnChecksum.message'
+            },
+            { detail: `expected ${digest ?? '(none)'}, got ${actual || '(read failed)'}` }
           )
         )
         this.emitChange('checksum-mismatch')
@@ -1381,13 +1481,23 @@ export class HelperManager {
       reason: this.source === 'custom' ? 'custom_path' : undefined
     })
     if (wasReady && !failure.unsignedGuidance && failure.code === 'helper_exited') {
-      this.setError({
-        code: 'helper_exited',
-        title: 'Helper 已退出',
-        message: `Helper 进程意外退出（${code !== null ? `退出码 ${code}` : signal ? `信号 ${signal}` : '无退出信息'}）。插件已降级为状态栏 + 控制台 + 系统通知；点击「重新检测 / 启动 Helper」可重试。`,
-        unsignedGuidance: false,
-        ...(failure.detail ? { detail: failure.detail } : {})
-      })
+      const exitVar =
+        code !== null
+          ? { i18nKey: 'helper.error.exitCode' as const, vars: { code } }
+          : signal
+            ? { i18nKey: 'helper.error.signal' as const, vars: { signal } }
+            : { i18nKey: 'helper.error.exitNone' as const }
+      this.setError(
+        this.templateError(
+          'helper_exited',
+          {
+            titleKey: 'helper.error.exitedAfterReady.title',
+            messageKey: 'helper.error.exitedAfterReady.message',
+            messageVars: { exit: exitVar }
+          },
+          failure.detail ? { detail: failure.detail } : {}
+        )
+      )
     } else {
       this.setError(failure)
     }
@@ -1443,13 +1553,16 @@ export class HelperManager {
         detail: `${message.code}: ${message.message}`,
         binaryPath: this.binaryPath ?? undefined
       })
-      const info: HelperErrorInfo =
-        classified.unsignedGuidance
-          ? toErrorInfo(classified, this.now())
-          : makeErrorInfo(`helper_${message.code}` as HelperErrorCode, 'Helper 报告错误', message.message || message.code, {
-              at: this.now(),
-              detail: message.code
-            })
+      const info: ManagedErrorInfo = classified.unsignedGuidance
+        ? toErrorInfo(classified, this.now())
+        : makeTemplateErrorInfo(
+            `helper_${message.code}` as HelperErrorCode,
+            {
+              titleKey: 'helper.error.report.title',
+              rawMessage: message.message || message.code
+            },
+            { at: this.now(), detail: message.code, language: this.getLanguage() }
+          )
       if (message.fatal) {
         proc.pendingError = info
         proc.fatal = true
@@ -1479,7 +1592,8 @@ export class HelperManager {
       visibility: input.visibility,
       dockEdge: input.dockEdge,
       monitorBot: input.monitorBot,
-      locale: 'zh-CN'
+      locale: 'zh-CN',
+      language: isUiLanguage(input.language) ? input.language : 'zh-CN'
     }
     if (input.position !== undefined) next.position = input.position
     if (input.scale !== undefined) next.scale = input.scale
@@ -1593,6 +1707,7 @@ function configsEqual(a: ConfigMessage, b: ConfigMessage): boolean {
     a.dockEdge === b.dockEdge &&
     a.monitorBot === b.monitorBot &&
     (a.locale ?? 'zh-CN') === (b.locale ?? 'zh-CN') &&
+    (a.language ?? 'zh-CN') === (b.language ?? 'zh-CN') &&
     samePosition(a.position, b.position) &&
     a.scale === b.scale
   )

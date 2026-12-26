@@ -1,0 +1,160 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import {
+  LANGUAGE_LABELS,
+  MESSAGES,
+  formatElapsedIn,
+  formatRelativeTimeIn,
+  languageLabel,
+  languageOptions,
+  normalizeLanguage,
+  t,
+  tPlural
+} from '../src/i18n'
+import { UI_LANGUAGES } from '../src/types'
+
+describe('offline i18n dictionary completeness', () => {
+  const zhKeys = Object.keys(MESSAGES['zh-CN']).sort()
+
+  it('defines the four supported languages with the exact endonym labels', () => {
+    expect([...UI_LANGUAGES]).toEqual(['en', 'zh-CN', 'ko', 'ja'])
+    expect(LANGUAGE_LABELS).toEqual({
+      en: 'English',
+      'zh-CN': '简体中文',
+      ko: '한국어',
+      ja: '日本語'
+    })
+    expect(languageOptions()).toEqual([
+      { value: 'en', label: 'English' },
+      { value: 'zh-CN', label: '简体中文' },
+      { value: 'ko', label: '한국어' },
+      { value: 'ja', label: '日本語' }
+    ])
+  })
+
+  it('has no missing or extra keys in any language', () => {
+    expect(zhKeys.length).toBeGreaterThan(100)
+    for (const lang of UI_LANGUAGES) {
+      const dict: Record<string, string> = MESSAGES[lang]
+      const keys = Object.keys(dict).sort()
+      expect(keys, `${lang} key set`).toEqual(zhKeys)
+      for (const key of zhKeys) {
+        const value = dict[key]
+        expect(typeof value, `${lang}:${key}`).toBe('string')
+        expect(value.trim().length, `${lang}:${key}`).toBeGreaterThan(0)
+      }
+    }
+  })
+
+  it('aligns the {placeholder} set of every key across all four languages', () => {
+    const placeholders = (value: string): string[] =>
+      [...new Set(value.match(/\{(\w+)\}/g) ?? [])].sort()
+    for (const lang of UI_LANGUAGES) {
+      expect(Object.keys(MESSAGES[lang]).sort(), `${lang} keys`).toEqual(zhKeys)
+      for (const key of zhKeys) {
+        const expected = placeholders(MESSAGES['zh-CN'][key as keyof typeof MESSAGES['zh-CN']])
+        const actual = placeholders(
+          (MESSAGES[lang] as Record<string, string>)[key]
+        )
+        expect(actual, `${lang}:${key} placeholders`).toEqual(expected)
+      }
+    }
+  })
+
+  it('interpolates placeholders consistently and safely', () => {
+    expect(t('en', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('Blocked 2 · Waiting 3')
+    expect(t('zh-CN', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('待确认 2 · 等待 3')
+    expect(t('ko', 'item.messages.other', { count: 4 })).toBe('메시지 4개')
+    expect(t('ja', 'item.messages.other', { count: 4 })).toBe('4 件のメッセージ')
+    expect(tPlural('en', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 message')
+    expect(tPlural('en', 2, 'item.messages.one', 'item.messages.other', { count: 2 })).toBe('2 messages')
+    expect(tPlural('en', 1, 'item.tokens.one', 'item.tokens.other', { count: 1 })).toBe('1 token')
+    expect(tPlural('en', 1, 'items.subtitle.one', 'items.subtitle.other', { total: 1 })).toBe('1 item')
+    expect(tPlural('zh-CN', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 条消息')
+    expect(tPlural('ja', 1, 'item.tokens.one', 'item.tokens.other', { count: 1 })).toBe('1 トークン')
+    // Missing variables stay literal instead of printing "undefined".
+    expect(t('en', 'kpi.needsYouSub', { blocked: 1 })).toBe('Blocked 1 · Waiting {waiting}')
+    // Unknown keys fall back to the key itself instead of throwing.
+    expect(t('en', 'definitely.missing' as never)).toBe('definitely.missing')
+  })
+
+  it('falls back to zh-CN for unknown or malformed language values', () => {
+    for (const bad of ['fr', 'en-US', 'ZH-CN', '', null, undefined, 42, {}]) {
+      expect(normalizeLanguage(bad), String(bad)).toBe('zh-CN')
+      expect(languageLabel(bad), String(bad)).toBe('简体中文')
+      expect(t(bad as never, 'topbar.refresh')).toBe('刷新状态')
+    }
+    for (const bad of ['fr', 'en-US', '', null]) {
+      expect(formatElapsedIn(42_000, bad)).toBe('42 秒')
+      expect(formatRelativeTimeIn(1_000, 2_000, '—', bad)).toBe('刚刚')
+    }
+  })
+
+  it('stays fully offline and free of external links or network primitives', () => {
+    const source = readFileSync(new URL('../src/i18n.ts', import.meta.url), 'utf8')
+    expect(source).not.toContain('http://')
+    expect(source).not.toContain('https://')
+    expect(source).not.toMatch(/\bfetch\s*\(/)
+    expect(source).not.toMatch(/\bWebSocket\b/)
+    expect(source).not.toMatch(/\bXMLHttpRequest\b/)
+    expect(source).not.toContain('\r')
+  })
+
+  it('guards relative time against non-finite clocks and keeps dead keys removed', () => {
+    const now = 1_700_000_000_000
+    expect(formatRelativeTimeIn(now - 1000, Number.NaN, 'n/a')).toBe('n/a')
+    expect(formatRelativeTimeIn(now - 1000, Number.POSITIVE_INFINITY, 'n/a')).toBe('n/a')
+    expect(formatRelativeTimeIn(Number.NaN, now, 'n/a')).toBe('n/a')
+    for (const lang of UI_LANGUAGES) {
+      expect('status.degraded' in MESSAGES[lang]).toBe(false)
+      expect(MESSAGES[lang]['statusBar.needsYou']).toContain('{count}')
+    }
+    expect(t('en', 'statusBar.needsYou', { count: 2 })).toBe('2 needs you')
+  })
+
+  it('uses unified Korean Helper / 플로팅 아일랜드 and Japanese ヘルパー / アイランド terminology', () => {
+    for (const value of Object.values(MESSAGES.ko as Record<string, string>)) {
+      expect(value, 'ko leftover 도우미').not.toContain('도우미')
+      expect(value, 'ko leftover 섬').not.toMatch(/섬/)
+    }
+    const koValues = Object.values(MESSAGES.ko as Record<string, string>).join('\n')
+    expect(koValues).toContain('플로팅 아일랜드')
+    expect(koValues).toContain('Helper')
+    expect(koValues).not.toContain('(으)로')
+    expect(koValues).not.toContain('플로팅 아일랜드을')
+    expect(koValues).not.toContain('플로팅 아일랜드이')
+    expect(koValues).toContain('플로팅 아일랜드를')
+    expect(koValues).toContain('플로팅 아일랜드가')
+    const jaValues = Object.values(MESSAGES.ja as Record<string, string>).join('\n')
+    expect(jaValues).not.toMatch(/フローティング島|島が|島は/)
+    expect(jaValues).not.toContain('Helper')
+    expect(jaValues).toContain('フローティングアイランド')
+    expect(jaValues).toContain('ヘルパー')
+    expect(MESSAGES.ja['helper.notRunning']).toBe('未起動')
+    expect(MESSAGES.ja['summary.idleNotRunning']).toBe('未起動')
+    expect(MESSAGES.ja['summary.stopped']).toBe('停止')
+    expect(MESSAGES.ja['phase.stopped']).toBe('停止')
+    expect(MESSAGES.ja['item.tokens.other']).toContain('トークン')
+    expect(t('en', 'command.refreshed', { needsYou: 2, working: 1, unreadDone: 3, total: 6 })).toContain(
+      '2 needs you'
+    )
+    expect(t('en', 'command.refreshed', { needsYou: 2, working: 1, unreadDone: 3, total: 6 })).not.toContain(
+      'blocked'
+    )
+    // Error-code suffixes avoid full-width parentheses in en/ko.
+    expect(t('en', 'error.codeSuffix', { code: 'E1' })).toBe(' (E1)')
+    expect(t('ko', 'error.codeSuffix', { code: 'E1' })).toBe(' (E1)')
+    expect(t('zh-CN', 'error.codeSuffix', { code: 'E1' })).toBe('（E1）')
+    expect(t('ja', 'error.codeSuffix', { code: 'E1' })).toBe('（E1）')
+  })
+
+  it('keeps the Chinese dictionary byte-compatible with the historical UI wording', () => {
+    expect(t('zh-CN', 'topbar.refresh')).toBe('刷新状态')
+    expect(t('zh-CN', 'items.empty')).toContain('岛上很安静')
+    expect(t('zh-CN', 'notify.agentDoneTitle', { title: 'T' })).toBe('Agent 完工：T')
+    expect(t('zh-CN', 'notify.botNeedsYouTitle', { bot: 'Orca Bot「reviewer」', number: ' #3' })).toBe(
+      'Orca Bot「reviewer」需要你确认 #3'
+    )
+    expect(t('zh-CN', 'helper.degradedStrong')).toBe('降级模式说明：')
+  })
+})

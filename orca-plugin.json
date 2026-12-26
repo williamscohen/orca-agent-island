@@ -138,6 +138,25 @@
         ]
       },
       {
+        "key": "language",
+        "title": "界面语言",
+        "description": "控制台面板、状态栏、桌面通知与悬浮岛界面的显示语言；默认简体中文。",
+        "type": "string",
+        "default": "zh-CN",
+        "enum": [
+          "en",
+          "zh-CN",
+          "ko",
+          "ja"
+        ],
+        "enumLabels": [
+          "English",
+          "简体中文",
+          "한국어",
+          "日本語"
+        ]
+      },
+      {
         "key": "enableBotMonitor",
         "title": "监控 Orca Bot",
         "description": "通过本机 orca CLI 只读轮询 Orca Bot 的 Needs you 事项与活跃会话。",

@@ -344,7 +344,8 @@ describe('activation — snapshot and degraded mode', () => {
       helperBinaryPath: '',
       islandScale: 0.8,
       sortMode: 'status-recent',
-      capsuleHistoryWindow: '24h'
+      capsuleHistoryWindow: '24h',
+      language: 'zh-CN'
     })
   })
 
@@ -746,7 +747,8 @@ describe('panel requests', () => {
       helperBinaryPath: '',
       islandScale: 0.8,
       sortMode: 'status-recent',
-      capsuleHistoryWindow: '24h'
+      capsuleHistoryWindow: '24h',
+      language: 'zh-CN'
     })
     expect(mock.settingsStore).toMatchObject({
       visibility: 'always',
@@ -4811,5 +4813,182 @@ describe('remote Bot avatars, overrides and dedicated fallback', () => {
       'mascot:B2'
     ])
     expect(requested.avatars).toEqual({ 'mascot:A1': WEBP_URI_A })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// UI language (Issue #14)
+// ---------------------------------------------------------------------------
+
+describe('UI language setting and end-to-end localization', () => {
+  it('persists language updates, localizes status bar text and desktop notifications', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const runtime = await boot(mock, createFakeCli())
+
+    // Invalid values are refused in the current language and never persisted.
+    const bad = (await mock.request('island.settings.update', { language: 'fr' })) as IslandActionResult
+    expect(bad.ok).toBe(false)
+    expect(bad.error).toContain('界面语言')
+    expect(runtime.getState().settings.language).toBe('zh-CN')
+
+    const toEn = (await mock.request('island.settings.update', { language: 'en' })) as IslandActionResult
+    expect(toEn.ok).toBe(true)
+    expect(toEn.state.settings.language).toBe('en')
+    expect(mock.settingsStore.language).toBe('en')
+    expect(runtime.getState().settings.language).toBe('en')
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 working'
+      )
+    )
+
+    // Validation errors now use English too.
+    const badEn = (await mock.request('island.settings.update', { language: 'fr' })) as IslandActionResult
+    expect(badEn.ok).toBe(false)
+    expect(badEn.error).toBe('Language must be en, zh-CN, ko or ja.')
+
+    await mock.emit('agent.status.changed', agentEvent({ state: 'blocked', receivedAt: clock.t + 1000 }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect(mock.host.callsOf('notifications.show')[0]).toEqual({
+      title: 'Agent needs confirmation: 实现登录页',
+      body: 'alpha'
+    })
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 needs you' && call.tone === 'warning'
+      )
+    )
+
+    clock.t += 10_000
+    await mock.emit('agent.status.changed', agentEvent({ state: 'done', receivedAt: clock.t }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
+    expect(mock.host.callsOf('notifications.show')[1]).toEqual({
+      title: 'Agent finished: 实现登录页',
+      body: 'alpha'
+    })
+
+    for (const language of ['ko', 'ja'] as const) {
+      const result = (await mock.request('island.settings.update', { language })) as IslandActionResult
+      expect(result.ok, language).toBe(true)
+      expect(result.state.settings.language).toBe(language)
+    }
+    const toZh = (await mock.request('island.settings.update', { language: 'zh-CN' })) as IslandActionResult
+    expect(toZh.ok).toBe(true)
+    await waitFor(() =>
+      (mock.host.callsOf('statusBar.update') as Record<string, unknown>[]).some(
+        (call) => call.text === 'Island · 1 完工'
+      )
+    )
+  })
+
+  it('forwards language changes to the helper config with monotonic revisions', async () => {
+    const file = path.join(tempRoot, 'i18n-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    const mock = createMockOrca({ settings: { helperBinaryPath: file } })
+    addSnapshotHost(mock)
+    mock.host.on('settings.set', (params) => {
+      const { key, value } = params as { key: string; value: never }
+      mock.settingsStore[key] = value
+      return { ok: true }
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.1.1'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+
+    await mock.request('island.settings.update', { language: 'en' })
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    const child = spawn.records[0].child
+    const configs = (): Array<Record<string, unknown>> =>
+      child.stdinChunks
+        .join('')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>)
+        .filter((msg) => msg.type === 'config')
+    await waitFor(() => configs().length >= 1)
+    expect(configs()[0]).toMatchObject({ language: 'en', locale: 'zh-CN' })
+    expect(decodeWorkerLine(JSON.stringify(configs()[0])).ok).toBe(true)
+
+    await mock.request('island.settings.update', { language: 'ja' })
+    await waitFor(() => configs().some((msg) => msg.language === 'ja'))
+    const ja = configs().find((msg) => msg.language === 'ja')!
+    const en = configs().find((msg) => msg.language === 'en')!
+    expect(Number(ja.revision)).toBeGreaterThan(Number(en.revision))
+    expect(decodeWorkerLine(JSON.stringify(ja)).ok).toBe(true)
+
+    // A settings change coming from the host settings page also reaches the helper.
+    mock.settingsStore.language = 'ko'
+    await mock.triggerSettingsChange('language')
+    await waitFor(() => configs().some((msg) => msg.language === 'ko'))
+    expect(runtime.getState().settings.language).toBe('ko')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Round-3 localization residuals
+// ---------------------------------------------------------------------------
+
+describe('Needs-you notification body localization and runJump language', () => {
+  const localBot: BotInfo = { id: 'bot-local', name: 'reviewer', agent: 'claude', paused: false, remote: false }
+
+  for (const [language, expectedTitle, expectedBody] of [
+    ['en', 'Orca Bot "reviewer" needs your confirmation #4', 'reviewer item #4'],
+    ['ko', 'Orca Bot "reviewer" 확인 필요 #4', 'reviewer 항목 #4'],
+    ['ja', 'Orca Bot「reviewer」の確認が必要 #4', 'reviewer の項目 #4']
+  ] as const) {
+    it(`sends a localized fallback title as the notification body in ${language}`, async () => {
+      const mock = createMockOrca({ settings: { language } })
+      addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+      let items: OrcaCliItem[] = []
+      const cli = createFakeCli({
+        bots: [localBot],
+        items: () => items,
+        chats: () => []
+      })
+      const runtime = await boot(mock, cli)
+      await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+      expect(mock.host.callsOf('notifications.show')).toEqual([])
+
+      clock.t += 5000
+      items = [
+        makeItem(4, 'needs_you', {
+          title: '',
+          question: null,
+          description: null,
+          updatedAt: clock.t,
+          rawStatus: 'needs_you',
+          chat: { id: 'chat-4', title: '对话' }
+        })
+      ]
+      await mock.request('island.refresh')
+      await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+      const shown = mock.host.callsOf('notifications.show')[0] as { title: string; body: string }
+      expect(shown.title).toBe(expectedTitle)
+      expect(shown.body).toBe(expectedBody)
+      expect(shown.body).not.toContain('事项')
+      if (language === 'en') expect(shown.body).not.toMatch(/[\u4e00-\u9fff]/)
+    })
+  }
+
+  it('passes the current UI language into executeJump for jump failure messages', async () => {
+    const mock = createMockOrca({ settings: { language: 'en' } })
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli())
+    const item = runtime.getState().items.find((entry) => entry.id === 'agent:w1:t1')
+    expect(item).toBeDefined()
+    const result = (await mock.request('island.jump', { id: item!.id })) as JumpResponse
+    expect(result.ok).toBe(false)
+    expect(result.error?.code.startsWith('host_unavailable')).toBe(true)
+    expect(result.error?.message).toBe(
+      'This version of Orca does not support terminal.focus, and the target has no workspace to open.'
+    )
+    expect(result.steps[1]?.detail).toBe('This version of Orca does not provide terminal.focus')
   })
 })

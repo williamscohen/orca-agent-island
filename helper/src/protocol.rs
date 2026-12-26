@@ -126,6 +126,43 @@ impl ThemeMode {
     }
 }
 
+/// UI language shared with the panel/status bar/notifications. Missing or
+/// unknown values safely fall back to Simplified Chinese (`zh-CN`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiLanguage {
+    En,
+    ZhCn,
+    Ko,
+    Ja,
+}
+
+impl UiLanguage {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "en" => Some(Self::En),
+            "zh-CN" => Some(Self::ZhCn),
+            "ko" => Some(Self::Ko),
+            "ja" => Some(Self::Ja),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::ZhCn => "zh-CN",
+            Self::Ko => "ko",
+            Self::Ja => "ja",
+        }
+    }
+}
+
+impl Default for UiLanguage {
+    fn default() -> Self {
+        Self::ZhCn
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentState {
@@ -258,7 +295,7 @@ pub struct CustomPosition {
     pub y: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     pub visible: bool,
     pub visibility: VisibilityMode,
@@ -266,6 +303,19 @@ pub struct Config {
     pub monitor_bot: bool,
     pub position: Option<CustomPosition>,
     pub scale: f64,
+    /// Optional UI language (`en` / `zh-CN` / `ko` / `ja`), validated at decode
+    /// time; `None` keeps the historical zh-CN behaviour.
+    pub language: Option<String>,
+}
+
+impl Config {
+    /// Resolved UI language; missing or unknown values fall back to zh-CN.
+    pub fn ui_language(&self) -> UiLanguage {
+        self.language
+            .as_deref()
+            .and_then(UiLanguage::parse)
+            .unwrap_or(UiLanguage::ZhCn)
+    }
 }
 
 impl Default for Config {
@@ -277,6 +327,7 @@ impl Default for Config {
             monitor_bot: true,
             position: None,
             scale: DEFAULT_SCALE,
+            language: None,
         }
     }
 }
@@ -778,6 +829,12 @@ fn parse_config(map: &Map<String, Value>) -> Result<(u64, Config), DecodeError> 
     if locale != "zh-CN" {
         return Err(DecodeError::InvalidField("invalid_locale"));
     }
+    // `language` is optional for backward compatibility with older workers;
+    // absent or invalid values become `None` and resolve to zh-CN.
+    let language = match map.get("language") {
+        Some(Value::String(s)) => UiLanguage::parse(s).map(|lang| lang.as_str().to_string()),
+        _ => None,
+    };
     let position = parse_config_position(map)?;
     let scale = parse_config_scale(map)?;
     Ok((
@@ -789,6 +846,7 @@ fn parse_config(map: &Map<String, Value>) -> Result<(u64, Config), DecodeError> 
             monitor_bot,
             position,
             scale,
+            language,
         },
     ))
 }
@@ -1015,6 +1073,65 @@ mod tests {
         });
         assert_eq!(
             decode_worker_line(bad.to_string().as_bytes()),
+            Err(DecodeError::InvalidField("invalid_locale"))
+        );
+    }
+
+    #[test]
+    fn decode_config_language_is_optional_and_falls_back_to_zh_cn() {
+        let base = json!({
+            "type": "config", "revision": 4, "visible": true,
+            "visibility": "always", "dockEdge": "right",
+            "monitorBot": true, "locale": "zh-CN"
+        });
+        // Missing language (old worker) keeps the historical zh-CN behaviour.
+        match decode_worker_line(base.to_string().as_bytes()).unwrap() {
+            WorkerMessage::Config { config, .. } => {
+                assert_eq!(config.language, None);
+                assert_eq!(config.ui_language(), UiLanguage::ZhCn);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        for (raw, expected) in [
+            ("en", UiLanguage::En),
+            ("zh-CN", UiLanguage::ZhCn),
+            ("ko", UiLanguage::Ko),
+            ("ja", UiLanguage::Ja),
+        ] {
+            let mut msg = base.clone();
+            msg["language"] = json!(raw);
+            match decode_worker_line(msg.to_string().as_bytes()).unwrap() {
+                WorkerMessage::Config { config, .. } => {
+                    assert_eq!(config.language.as_deref(), Some(raw));
+                    assert_eq!(config.ui_language(), expected);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        // Unknown, wrong-typed and null language values safely fall back.
+        for bad in [
+            json!("fr"),
+            json!("en-US"),
+            json!("ZH-CN"),
+            json!(42),
+            json!(null),
+        ] {
+            let mut msg = base.clone();
+            msg["language"] = bad.clone();
+            match decode_worker_line(msg.to_string().as_bytes()).unwrap() {
+                WorkerMessage::Config { config, .. } => {
+                    assert_eq!(config.language, None, "language {bad}");
+                    assert_eq!(config.ui_language(), UiLanguage::ZhCn, "language {bad}");
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        // The accepted `language` field must not weaken `locale` validation.
+        let mut bad_locale = base.clone();
+        bad_locale["locale"] = json!("en-US");
+        bad_locale["language"] = json!("en");
+        assert_eq!(
+            decode_worker_line(bad_locale.to_string().as_bytes()),
             Err(DecodeError::InvalidField("invalid_locale"))
         );
     }

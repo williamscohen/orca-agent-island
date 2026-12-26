@@ -23,6 +23,7 @@
 
 import {
   OrcaCliError,
+  formatCliError,
   isNeedsYou,
   isValidEnvironmentSelector,
   type BotChat,
@@ -31,6 +32,7 @@ import {
   type ListItemsOptions,
   type OrcaCliItem
 } from './cli'
+import { t } from './i18n'
 import { RemoteBackoffTracker } from './remote-tracker'
 import { clipText } from './protocol'
 import {
@@ -44,7 +46,8 @@ import {
   type BotMonitorView,
   type IslandCounts,
   type IslandItemView,
-  type JumpTarget
+  type JumpTarget,
+  type UiLanguage
 } from './types'
 
 export const DEFAULT_BOT_POLL_INTERVAL_MS = 15_000
@@ -181,11 +184,18 @@ interface BotEntryInternal {
   remote: boolean
   /** Notification scope: `local:<bot>` or `remote:<server selector>`. */
   scope: string
+  titleFallback?: 'botItem' | 'botChat'
+  fallbackBotName?: string
+  fallbackItemNumber?: number
+  chatSubtitleBotName?: string
+  itemSubtitleBotName?: string
+  itemSubtitleNumber?: number
+  remoteServerName?: string
 }
 
 interface BotPollResult {
   entries: BotEntryInternal[]
-  errors: string[]
+  errors: BotPollError[]
   chatsOk: boolean
   itemsOk: boolean
   scope: string
@@ -202,7 +212,7 @@ interface RemoteBotTask {
 interface RemoteBotPlan {
   eligible: RemoteBotTask[]
   tasks: RemoteBotTask[]
-  errors: string[]
+  errors: BotPollError[]
   eligibleCount: number
 }
 
@@ -218,6 +228,11 @@ interface RemoteOutcome {
 interface PreviousNeedsYou {
   fingerprint: string
   scope: string
+}
+
+interface BotPollError {
+  botName?: string
+  error: unknown
 }
 
 export interface BotAvatarResolver {
@@ -260,6 +275,8 @@ export interface BotTrackerOptions {
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void
   /** Resolves a remote server selector to its environment id, when known. */
   resolveEnvironmentId?: (selector: string) => string | undefined
+  /** Current UI language getter; defaults to zh-CN (tests/back-compat). */
+  getLanguage?: () => UiLanguage
 }
 
 export class BotTracker {
@@ -284,6 +301,7 @@ export class BotTracker {
   private readonly resolveEnvironmentId:
     | ((selector: string) => string | undefined)
     | undefined
+  private readonly getLanguage: () => UiLanguage
 
   private enabled: boolean
   private remoteEnabled: boolean
@@ -311,8 +329,8 @@ export class BotTracker {
   private remoteHasPolled = false
   private initializedRemoteServers = new Set<string>()
   private lastPolledAt: number | null = null
-  private localError: string | null = null
-  private remoteError: string | null = null
+  private localErrors: BotPollError[] = []
+  private remoteErrors: BotPollError[] = []
   private lastBotCount = 0
   private lastRemoteBotCount = 0
   private knownRemoteServers: BotServerInfo[] = []
@@ -345,6 +363,7 @@ export class BotTracker {
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms))
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer))
     this.resolveEnvironmentId = options.resolveEnvironmentId
+    this.getLanguage = options.getLanguage ?? (() => 'zh-CN')
     this.adaptive = options.adaptive ?? {
       islandVisible: true,
       orcaVisible: true,
@@ -410,8 +429,8 @@ export class BotTracker {
       this.hasPolledLocal = false
       this.remoteHasPolled = false
       this.initializedRemoteServers.clear()
-      this.localError = null
-      this.remoteError = null
+      this.localErrors = []
+      this.remoteErrors = []
       this.lastPolledAt = null
       this.lastBotCount = 0
       this.lastRemoteBotCount = 0
@@ -440,7 +459,7 @@ export class BotTracker {
       // items; a successful remote poll refreshes them.
       this.remoteBackoff.reset()
       this.lastRemoteBotCount = 0
-      this.remoteError = null
+      this.remoteErrors = []
       this.emitChange('remote-disabled')
       return
     }
@@ -612,7 +631,7 @@ export class BotTracker {
     this.activeLocalRemotePromise = null
     const run = this.runLocalPoll(generation, onRemote)
       .catch((error) => {
-        this.log(`Bot 轮询失败：${describeError(error)}`)
+        this.log(`Bot 轮询失败：${describeError(error, this.getLanguage())}`)
       })
       .finally(() => {
         this.localPolling = false
@@ -643,8 +662,8 @@ export class BotTracker {
     } catch (error) {
       if (!this.isPollValid(generation)) return
       this.pollErrorCount += 1
-      this.localError = describeError(error)
-      this.log(`orca bot list 失败：${this.localError}`)
+      this.localErrors = [{ error }]
+      this.log(`orca bot list 失败：${describeError(error, this.getLanguage())}`)
       this.emitChange('poll-error')
       return
     }
@@ -710,7 +729,7 @@ export class BotTracker {
   }
 
   private buildRemotePlan(bots: BotInfo[], now: number): RemoteBotPlan {
-    const errors: string[] = []
+    const errors: BotPollError[] = []
     if (!this.remoteEnabled) {
       return { eligible: [], tasks: [], errors, eligibleCount: 0 }
     }
@@ -719,7 +738,14 @@ export class BotTracker {
     for (const bot of candidates) {
       const selector = remoteSelectorFor(bot.server)
       if (!selector) {
-        errors.push(`${bot.name}: 无效的远程服务器选择器`)
+        errors.push({
+          botName: bot.name,
+          error: new OrcaCliError(
+            'invalid_environment',
+            t('zh-CN', 'bot.error.invalidRemoteSelector'),
+            'bot.error.invalidRemoteSelector'
+          )
+        })
         continue
       }
       valid.push({
@@ -786,12 +812,15 @@ export class BotTracker {
         lastFailureAt: null,
         lastSuccessAt: null
       }
+      const firstError = result.errors[0]
+        ? describeError(result.errors[0].error, this.getLanguage())
+        : null
       if (result.chatsOk) {
         outcome.ok += 1
         outcome.lastSuccessAt = completedAt
       } else {
         outcome.failed += 1
-        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null
+        outcome.lastError = outcome.lastError ?? firstError
         outcome.lastFailureAt = completedAt
       }
       if (result.itemsOk) {
@@ -799,7 +828,7 @@ export class BotTracker {
         outcome.lastSuccessAt = completedAt
       } else {
         outcome.failed += 1
-        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null
+        outcome.lastError = outcome.lastError ?? firstError
         outcome.lastFailureAt = completedAt
       }
       outcomes.set(task.selector, outcome)
@@ -847,6 +876,7 @@ export class BotTracker {
       if (successfulScopes.has(value.scope)) nextPrevious.delete(id)
     }
     const fresh: IslandItemView[] = []
+    const language = this.getLanguage()
     for (const entry of localEntries) {
       if (entry.item.state !== 'blocked') continue
       const prior = previous.get(entry.item.id)
@@ -856,14 +886,14 @@ export class BotTracker {
         successfulScopes.has(entry.scope) &&
         (!prior || prior.fingerprint !== entry.fingerprint)
       ) {
-        fresh.push(entry.item)
+        fresh.push(this.localizeEntry(entry, language, this.now()))
       }
     }
     this.previousNeedsYou = nextPrevious
 
     const firstPoll = !this.hasPolledLocal
     this.entries = next
-    this.localError = errors.length > 0 ? errors.join('；') : null
+    this.localErrors = errors
     this.lastBotCount = localBots.length + this.lastRemoteBotCount
     this.lastPolledAt = this.now()
     this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0
@@ -871,7 +901,7 @@ export class BotTracker {
 
     const changed = firstPoll || entriesSignature(next) !== previousSignature
     if (changed) this.emitChange(firstPoll ? 'initial-poll' : 'poll')
-    else if (this.localError !== null) this.emitChange('poll-error')
+    else if (this.localErrors.length > 0) this.emitChange('poll-error')
 
     if (!firstPoll && fresh.length > 0) {
       try {
@@ -917,7 +947,7 @@ export class BotTracker {
         successScopes.has(scope) &&
         (!prior || prior.fingerprint !== entry.fingerprint)
       ) {
-        fresh.push(entry.item)
+        fresh.push(this.localizeEntry(entry, this.getLanguage(), this.now()))
       }
     }
     for (const scope of successScopes) {
@@ -929,11 +959,11 @@ export class BotTracker {
 
     const firstPoll = !this.remoteHasPolled
     this.entries = next
-    this.remoteError = errors.length > 0 ? errors.join('；') : null
+    this.remoteErrors = errors
     this.remoteHasPolled = true
 
     const changed = firstPoll || entriesSignature(next) !== previousSignature
-    const error = this.combinedError()
+    const error = this.combinedError(this.getLanguage())
     if (changed) this.emitChange(firstPoll ? 'initial-poll' : 'poll')
     else if (error !== null) this.emitChange('poll-error')
 
@@ -952,7 +982,7 @@ export class BotTracker {
     now: number
   ): Promise<BotPollResult> {
     const entries: BotEntryInternal[] = []
-    const errors: string[] = []
+    const errors: BotPollError[] = []
     let chatsOk = true
     let itemsOk = true
     const scope = environment ? `remote:${environment}` : `local:${bot.name}`
@@ -964,7 +994,7 @@ export class BotTracker {
         : await this.cli.listChats(bot.name)
     } catch (error) {
       chatsOk = false
-      errors.push(`${bot.name}: ${describeError(error)}`)
+      errors.push({ botName: bot.name, error })
     }
     const homeChat = chats.find((chat) => chat.home) ?? null
 
@@ -976,7 +1006,7 @@ export class BotTracker {
       )
     } catch (error) {
       itemsOk = false
-      errors.push(`${bot.name}: ${describeError(error)}`)
+      errors.push({ botName: bot.name, error })
     }
 
     const itemChatIds = new Set<string>()
@@ -1015,8 +1045,10 @@ export class BotTracker {
     now: number,
     environment?: string
   ): BotEntryInternal | null {
+    const explicitTitle = item.title || item.question
     const title = clipText(
-      item.title || item.question || `${bot.name} 事项 #${item.number}`,
+      explicitTitle ||
+        t('zh-CN', 'tracker.botItemFallbackTitle', { name: bot.name, number: item.number }),
       200
     )
     const target = itemTarget(
@@ -1058,7 +1090,17 @@ export class BotTracker {
       item: view,
       fingerprint,
       remote: Boolean(environment),
-      scope: environment ? `remote:${environment}` : `local:${bot.name}`
+      scope: environment ? `remote:${environment}` : `local:${bot.name}`,
+      ...(explicitTitle
+        ? {}
+        : {
+            titleFallback: 'botItem' as const,
+            fallbackBotName: bot.name,
+            fallbackItemNumber: item.number
+          }),
+      itemSubtitleBotName: bot.name,
+      itemSubtitleNumber: item.number,
+      ...(environment ? { remoteServerName: clipText(serverName, 120) } : {})
     }
   }
 
@@ -1068,9 +1110,12 @@ export class BotTracker {
     now: number,
     environment?: string
   ): BotEntryInternal {
-    const title = clipText(chat.title || '未命名 Bot 会话', 200)
+    const explicitTitle = chat.title || ''
+    const title = clipText(explicitTitle || t('zh-CN', 'tracker.unnamedBotChat'), 200)
     const serverName = bot.server?.name || bot.server?.on || environment || ''
-    const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : ''
+    const remotePrefix = environment
+      ? t('zh-CN', 'tracker.remotePrefix', { server: clipText(serverName, 120) })
+      : ''
     const rawId = environment
       ? `bot:chat:${environment}:${bot.name}:${chat.id}`
       : `bot:chat:${bot.name}:${chat.id}`
@@ -1083,7 +1128,7 @@ export class BotTracker {
       state: 'working',
       unread: false,
       title,
-      subtitle: `${remotePrefix}Bot 会话 · ${bot.name}`,
+      subtitle: `${remotePrefix}${t('zh-CN', 'tracker.botChatSubtitle', { name: bot.name })}`,
       agent: bot.agent || undefined,
       startedAt: chat.lastActivityAt ?? now,
       updatedAt: chat.lastActivityAt ?? now,
@@ -1105,7 +1150,10 @@ export class BotTracker {
       item: view,
       fingerprint: `working|${chat.lastActivityAt ?? 0}`,
       remote: Boolean(environment),
-      scope: environment ? `remote:${environment}` : `local:${bot.name}`
+      scope: environment ? `remote:${environment}` : `local:${bot.name}`,
+      ...(explicitTitle ? {} : { titleFallback: 'botChat' as const }),
+      chatSubtitleBotName: bot.name,
+      ...(environment ? { remoteServerName: clipText(serverName, 120) } : {})
     }
   }
 
@@ -1130,12 +1178,49 @@ export class BotTracker {
     return out
   }
 
+  /** Renders an internal entry in the requested language (shared by
+   *  `getEntries()` and `onNeedsYou` notifications so fallback titles match). */
+  private localizeEntry(entry: BotEntryInternal, language: UiLanguage, now: number): IslandItemView {
+    const item = entry.item
+    let title = item.title
+    if (entry.titleFallback === 'botChat') {
+      title = t(language, 'tracker.unnamedBotChat')
+    } else if (entry.titleFallback === 'botItem') {
+      title = clipText(
+        t(language, 'tracker.botItemFallbackTitle', {
+          name: entry.fallbackBotName ?? '',
+          number: entry.fallbackItemNumber ?? ''
+        }),
+        200
+      )
+    }
+    const subtitle = this.subtitleFor(entry, language) ?? item.subtitle
+    return {
+      ...item,
+      title,
+      ...(subtitle !== undefined ? { subtitle } : {}),
+      elapsedMs: Math.max(0, now - item.startedAt)
+    }
+  }
+
+  private subtitleFor(entry: BotEntryInternal, language: UiLanguage): string | undefined {
+    const remotePrefix =
+      entry.remoteServerName !== undefined
+        ? t(language, 'tracker.remotePrefix', { server: entry.remoteServerName })
+        : ''
+    if (entry.chatSubtitleBotName !== undefined) {
+      return `${remotePrefix}${t(language, 'tracker.botChatSubtitle', { name: entry.chatSubtitleBotName })}`
+    }
+    if (entry.itemSubtitleBotName !== undefined) {
+      return `${remotePrefix}Bot · ${entry.itemSubtitleBotName} · #${entry.itemSubtitleNumber ?? ''}`
+    }
+    return undefined
+  }
+
   getEntries(): IslandItemView[] {
     const now = this.now()
-    return this.entries.map(({ item }) => ({
-      ...item,
-      elapsedMs: Math.max(0, now - item.startedAt)
-    }))
+    const language = this.getLanguage()
+    return this.entries.map((entry) => this.localizeEntry(entry, language, now))
   }
 
   getCounts(): IslandCounts {
@@ -1150,10 +1235,22 @@ export class BotTracker {
     })
   }
 
-  private combinedError(): string | null {
+  private formatErrors(errors: readonly BotPollError[], language: UiLanguage): string {
+    const separator = t(language, 'bot.errorSeparator')
+    return errors
+      .map(({ botName, error }) => {
+        const detail = describeError(error, language)
+        return botName ? `${botName}: ${detail}` : detail
+      })
+      .join(separator)
+  }
+
+  private combinedError(language: UiLanguage): string | null {
     const parts: string[] = []
-    if (this.localError) parts.push(this.localError)
-    if (this.remoteError) parts.push(this.remoteError)
+    const local = this.formatErrors(this.localErrors, language)
+    if (local) parts.push(local)
+    const remote = this.formatErrors(this.remoteErrors, language)
+    if (remote) parts.push(remote)
     for (const [selector, name] of this.remoteServerNames) {
       const record = this.remoteBackoff.get(selector)
       if (record && record.consecutiveFailures > 0 && record.lastError) {
@@ -1161,11 +1258,12 @@ export class BotTracker {
       }
     }
     const unique = [...new Set(parts)]
-    return unique.length > 0 ? clipText(unique.join('；'), 300) : null
+    return unique.length > 0 ? clipText(unique.join(t(language, 'bot.errorSeparator')), 300) : null
   }
 
   getStatus(): BotMonitorView {
-    const error = this.combinedError()
+    const language = this.getLanguage()
+    const error = this.combinedError(language)
     return {
       enabled: this.enabled,
       ok: error === null,
@@ -1248,11 +1346,11 @@ async function runTaskPool<T>(
   return results
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof OrcaCliError) return clipText(`${error.code}: ${error.message}`, 300)
+function describeError(error: unknown, language: UiLanguage = 'zh-CN'): string {
+  if (error instanceof OrcaCliError) return clipText(formatCliError(error, language), 300)
   if (error && typeof error === 'object') {
     const value = error as { message?: unknown }
     if (typeof value.message === 'string' && value.message) return clipText(value.message, 300)
   }
-  return clipText(String(error ?? '未知错误'), 300)
+  return clipText(String(error ?? t(language, 'panel.unknownError')), 300)
 }

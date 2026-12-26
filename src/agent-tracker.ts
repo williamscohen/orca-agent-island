@@ -25,7 +25,8 @@ import {
   type IslandCounts,
   type IslandItemView,
   type JumpTarget,
-  type SortMode
+  type SortMode,
+  type UiLanguage
 } from './types'
 import {
   AGENT_BRAND_ALIASES,
@@ -33,6 +34,7 @@ import {
   resolveAgentBrandToken
 } from './agent-brand'
 import { clipText } from './protocol'
+import { t } from './i18n'
 
 export interface HostClient {
   has(method: string): boolean
@@ -242,6 +244,9 @@ interface AgentEntry {
   workspacePath?: string
   /** Bounded agent-name backfill attempts spent on this entry. */
   backfillAttempts?: number
+  /** True when `title` is the generic terminal-agent fallback; rendered in the
+   *  current UI language on read so existing rows switch instantly. */
+  titleFallback?: boolean
 }
 
 export interface AgentTrackerOptions {
@@ -265,6 +270,8 @@ export interface AgentTrackerOptions {
   sessionLookupCooldownMs?: number
   /** `limit` passed to the `agent.listSessions` fallback (default 20). */
   sessionLookupLimit?: number
+  /** Current UI language getter; defaults to zh-CN (tests/back-compat). */
+  getLanguage?: () => UiLanguage
 }
 
 const TERMINAL_STATES: ReadonlySet<AgentState> = new Set(['done', 'failed'])
@@ -464,6 +471,7 @@ export class AgentTracker {
   private readonly maxBackfillAttempts: number
   private readonly sessionLookupCooldownMs: number
   private readonly sessionLookupLimit: number
+  private readonly getLanguage: () => UiLanguage
   private readonly entries = new Map<string, AgentEntry>()
   private readonly workspaces = new Map<string, WorkspaceRow>()
   private readonly paneAliases = new Map<string, string>()
@@ -499,6 +507,7 @@ export class AgentTracker {
       1,
       Math.floor(options.sessionLookupLimit ?? DEFAULT_SESSION_LOOKUP_LIMIT)
     )
+    this.getLanguage = options.getLanguage ?? (() => 'zh-CN')
   }
 
   /** Stops pending backfill retry timers. Safe to call more than once. */
@@ -551,7 +560,7 @@ export class AgentTracker {
           queried.push(workspace.id)
           for (const agent of rows) collected.push({ workspace, agent })
         } catch (error) {
-          this.log(`agents.list(${workspace.id}) 失败：${describeError(error)}`)
+          this.log(`agents.list(${workspace.id}) 失败：${describeError(error, this.getLanguage())}`)
         }
       }
     } else if (this.host.has('agents.list')) {
@@ -562,7 +571,7 @@ export class AgentTracker {
         const workspace = focused ? (this.workspaces.get(focused) ?? null) : null
         for (const agent of rows) collected.push({ workspace, agent })
       } catch (error) {
-        this.log(`agents.list() 失败：${describeError(error)}`)
+        this.log(`agents.list() 失败：${describeError(error, this.getLanguage())}`)
       }
     }
 
@@ -591,8 +600,11 @@ export class AgentTracker {
         agent.agent?.trim() ||
         session?.agent?.trim() ||
         inferAgentKind(agent.title, agent.terminalId)
-      const fallbackTitle = session?.title?.trim() || workspaceName || agentName || '终端 Agent'
+      const explicitFallback = session?.title?.trim() || workspaceName || agentName
+      const fallbackTitle =
+        explicitFallback || t(this.getLanguage(), 'tracker.terminalAgent')
       const title = clipText(taskTitle || terminalTitle || fallbackTitle, 200)
+      const titleFallback = !(taskTitle || terminalTitle || explicitFallback)
       const subtitle = workspaceName && workspaceName !== title ? workspaceName : undefined
       const isTerminal = isTerminalState(state)
       // Terminal entries use the true completion/activity time with a
@@ -632,6 +644,7 @@ export class AgentTracker {
         state,
         unread,
         title,
+        ...(titleFallback ? { titleFallback: true } : {}),
         startedAt,
         updatedAt,
         terminalTitle: terminalTitle || undefined,
@@ -686,7 +699,7 @@ export class AgentTracker {
         return row ? [row] : []
       })
     } catch (error) {
-      this.log(`workspace.list 失败：${describeError(error)}`)
+      this.log(`workspace.list 失败：${describeError(error, this.getLanguage())}`)
       return null
     }
   }
@@ -705,7 +718,7 @@ export class AgentTracker {
         if (row) out.set(row.sessionId, row)
       }
     } catch (error) {
-      this.log(`agent.listSessions 失败：${describeError(error)}`)
+      this.log(`agent.listSessions 失败：${describeError(error, this.getLanguage())}`)
     }
     return out
   }
@@ -835,7 +848,7 @@ export class AgentTracker {
         try {
           await this.backfillWorkspaceAgents(workspaceId)
         } catch (error) {
-          this.log(`agents.list 回填失败：${describeError(error)}`)
+          this.log(`agents.list 回填失败：${describeError(error, this.getLanguage())}`)
         }
         if (!this.agentBackfillDirty.has(workspaceId)) break
       }
@@ -1054,8 +1067,9 @@ export class AgentTracker {
 
     if (!entry) {
       const workspaceName = workspace?.name
+      const explicitTitle = payload.title?.trim() || workspaceName || payload.sessionId
       const title = clipText(
-        payload.title?.trim() || workspaceName || payload.sessionId || '终端 Agent',
+        explicitTitle || t(this.getLanguage(), 'tracker.terminalAgent'),
         200
       )
       entry = {
@@ -1065,6 +1079,7 @@ export class AgentTracker {
         state: nextState,
         unread: false,
         title,
+        ...(explicitTitle ? {} : { titleFallback: true }),
         startedAt:
           payload.mainAgent?.stateStartedAt && payload.mainAgent.stateStartedAt > 0
             ? payload.mainAgent.stateStartedAt
@@ -1117,8 +1132,13 @@ export class AgentTracker {
       } else {
         delete entry.finishedAt
       }
-      if (!entry.title) {
-        entry.title = clipText(payload.title?.trim() || workspace?.name || '终端 Agent', 200)
+      const explicitTitle = payload.title?.trim() || workspace?.name
+      if (explicitTitle && (!entry.title || entry.titleFallback)) {
+        entry.title = clipText(explicitTitle, 200)
+        delete entry.titleFallback
+      } else if (!entry.title) {
+        entry.title = clipText(t(this.getLanguage(), 'tracker.terminalAgent'), 200)
+        entry.titleFallback = true
       }
     }
 
@@ -1207,7 +1227,7 @@ export class AgentTracker {
         this.handleAgentEvent(event)
       }
     } catch (error) {
-      this.log(`新工作区 agents.list 失败：${describeError(error)}`)
+      this.log(`新工作区 agents.list 失败：${describeError(error, this.getLanguage())}`)
     }
     if (filledExisting) this.emitChange('agent-backfill')
   }
@@ -1341,7 +1361,9 @@ export class AgentTracker {
       source: entry.source,
       state: entry.state,
       unread: entry.unread,
-      title: entry.title,
+      title: entry.titleFallback
+        ? t(this.getLanguage(), 'tracker.terminalAgent')
+        : entry.title,
       ...(entry.subtitle ? { subtitle: entry.subtitle } : {}),
       ...(entry.agent ? { agent: entry.agent } : {}),
       ...(entry.workspaceId ? { workspaceId: entry.workspaceId } : {}),
@@ -1395,7 +1417,7 @@ function prioritizeWorkspaces(workspaces: readonly WorkspaceRow[]): WorkspaceRow
 }
 
 function entryBackfillTitles(
-  entry: Pick<AgentEntry, 'title' | 'terminalTitle' | 'workspaceName' | 'sessionId'>
+  entry: Pick<AgentEntry, 'title' | 'terminalTitle' | 'workspaceName' | 'sessionId' | 'titleFallback'>
 ): string[] {
   const titles = new Set<string>()
   const terminalTitle = entry.terminalTitle?.trim()
@@ -1405,7 +1427,7 @@ function entryBackfillTitles(
   // as a title that could bind a session.
   if (
     title &&
-    title !== '终端 Agent' &&
+    !entry.titleFallback &&
     title !== entry.workspaceName?.trim() &&
     title !== entry.sessionId?.trim()
   ) {
@@ -1414,12 +1436,12 @@ function entryBackfillTitles(
   return [...titles]
 }
 
-function describeError(error: unknown): string {
+function describeError(error: unknown, language: UiLanguage = 'zh-CN'): string {
   if (error && typeof error === 'object') {
     const value = error as { code?: unknown; message?: unknown }
     const code = typeof value.code === 'string' ? `${value.code}: ` : ''
     const message = typeof value.message === 'string' ? value.message : ''
-    return clipText(`${code}${message}` || '未知错误', 200)
+    return clipText(`${code}${message}` || t(language, 'panel.unknownError'), 200)
   }
-  return clipText(String(error ?? '未知错误'), 200)
+  return clipText(String(error ?? t(language, 'panel.unknownError')), 200)
 }

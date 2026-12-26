@@ -41,6 +41,7 @@ import {
   isAvatarEmoji,
   isAvatarKey,
   isIslandPosition,
+  isUiLanguage,
   type AgentState,
   type DockEdge,
   type HelperPlatform,
@@ -48,6 +49,7 @@ import {
   type IslandItemView,
   type IslandPosition,
   type JumpTarget,
+  type UiLanguage,
   type VisibilityMode
 } from './types'
 
@@ -81,6 +83,9 @@ export interface ConfigMessage {
   dockEdge: DockEdge
   monitorBot: boolean
   locale: 'zh-CN'
+  /** Optional UI language for the helper webview; absent/old workers default to
+   *  zh-CN and older helpers ignore the unknown field. */
+  language?: UiLanguage
   /** Free-drag capsule anchor; null/absent means dock-edge centered. */
   position?: IslandPosition | null
   /** Floating-island display scale, 0.6..1.3 (default 0.8). */
@@ -404,6 +409,10 @@ function parseWorkerToHelper(value: Rec): WorkerToHelperMessage | null {
         monitorBot: value.monitorBot,
         locale: 'zh-CN'
       }
+      if (value.language !== undefined) {
+        // Unknown/illegal language values safely fall back to zh-CN.
+        message.language = isUiLanguage(value.language) ? value.language : 'zh-CN'
+      }
       if (value.position !== undefined) {
         message.position =
           value.position === null
@@ -639,6 +648,13 @@ function encodeChecked<T>(
 
 /** Encode a worker -> helper message as one JSON line ending in `\n`. */
 export function encodeWorkerMessage(message: WorkerToHelperMessage): string {
+  if (
+    message.type === 'config' &&
+    message.language !== undefined &&
+    !isUiLanguage(message.language)
+  ) {
+    throw new ProtocolError('invalid_message', 'refusing to encode an invalid config message')
+  }
   return encodeChecked(message, parseWorkerToHelper, message.type)
 }
 

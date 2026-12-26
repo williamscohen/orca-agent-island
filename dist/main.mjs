@@ -3,6 +3,11 @@
  * Source: https://github.com/williamscohen/orca-agent-island — MIT License. */
 
 // src/types.ts
+var UI_LANGUAGES = ["en", "zh-CN", "ko", "ja"];
+var DEFAULT_UI_LANGUAGE = "zh-CN";
+function isUiLanguage(value) {
+  return typeof value === "string" && UI_LANGUAGES.includes(value);
+}
 var MAX_HELPER_PATH_LENGTH = 1024;
 var MAX_AVATAR_KEY_CHARS = 128;
 var MAX_AVATAR_EMOJI_CHARS = 16;
@@ -581,6 +586,9 @@ function parseWorkerToHelper(value) {
         monitorBot: value.monitorBot,
         locale: "zh-CN"
       };
+      if (value.language !== void 0) {
+        message.language = isUiLanguage(value.language) ? value.language : "zh-CN";
+      }
       if (value.position !== void 0) {
         message.position = value.position === null ? null : { x: value.position.x, y: value.position.y };
       }
@@ -759,6 +767,9 @@ function encodeChecked(message, validate, type) {
 `;
 }
 function encodeWorkerMessage(message) {
+  if (message.type === "config" && message.language !== void 0 && !isUiLanguage(message.language)) {
+    throw new ProtocolError("invalid_message", "refusing to encode an invalid config message");
+  }
   return encodeChecked(message, parseWorkerToHelper, message.type);
 }
 var NdjsonDecoder = class {
@@ -1093,6 +1104,1894 @@ function validateBoundedSnapshot(snapshot, jsonBudget) {
   return snapshot;
 }
 
+// src/i18n.ts
+var ZH_CN = {
+  "lang.label": "界面语言",
+  "lang.hint": "控制台、状态栏、桌面通知与悬浮岛 Helper 的显示语言；默认简体中文。",
+  "topbar.running": "悬浮岛运行中",
+  "topbar.degraded": "降级模式",
+  "topbar.subtitle": "v0.1.1 · 协议 v{version} · {platform}",
+  "topbar.refresh": "刷新状态",
+  "topbar.refreshing": "刷新中…",
+  "notice.dismiss": "关闭提示",
+  "banner.text": "桌面悬浮岛 Helper 未运行；状态栏计数、本控制台与系统通知仍然可用。",
+  "banner.viewHelper": "查看 Helper",
+  "kpi.working": "运行中",
+  "kpi.workingSub": "正在执行任务",
+  "kpi.workingSubIdle": "暂无运行中的 Agent",
+  "kpi.needsYou": "待确认",
+  "kpi.needsYouSub": "待确认 {blocked} · 等待 {waiting}",
+  "kpi.done": "完工",
+  "kpi.unreadSub": "其中 {count} 条未读",
+  "kpi.allSeen": "均已查看",
+  "kpi.failed": "失败",
+  "kpi.failedHint": "请查看失败原因",
+  "kpi.failedNone": "暂无失败",
+  "item.untitled": "未命名任务",
+  "item.unread": "未读",
+  "item.jump": "跳转",
+  "item.markRead": "标为已读",
+  "group.attention": "需要你处理",
+  "group.working": "运行中",
+  "group.finished": "完工与失败",
+  "items.empty": "岛上很安静：暂无正在运行、待确认或已完工的 Agent / Bot 条目。",
+  "items.title": "实时概览",
+  "items.subtitleBot": " · 含 Orca Bot",
+  "items.dismissAll": "全部标为已读（{count}）",
+  "settings.title": "悬浮岛控制",
+  "sortMode.status-recent": "按状态与最近活跃",
+  "sortMode.unread-first": "未读优先",
+  "sortMode.recent": "仅按最近活跃",
+  "history.24h": "最近 24 小时",
+  "history.7d": "最近 7 天",
+  "history.all": "全部历史",
+  "settings.on": "已开启",
+  "settings.off": "已关闭",
+  "settings.enableIsland": "启用悬浮岛",
+  "settings.enableIslandHintOn": "总开关已开启；Helper 运行时按显示时机自动显隐。",
+  "settings.enableIslandHintOff": "已关闭：不显示桌面悬浮窗，状态栏、控制台与系统通知仍可用。",
+  "settings.visibility": "显示时机",
+  "settings.visibilityHint.when-minimized": "仅当 Orca 窗口最小化或被遮挡时显示悬浮岛。",
+  "settings.visibilityHint.when-unfocused": "Orca 仍在屏幕上但失去焦点时显示悬浮岛。",
+  "settings.visibilityHint.always": "无论 Orca 是否在前台都显示悬浮岛。",
+  "settings.dock": "停靠位置",
+  "settings.dockHint.left": "悬浮岛吸附在屏幕左边缘。",
+  "settings.dockHint.right": "悬浮岛吸附在屏幕右边缘。",
+  "settings.dockHint.top": "悬浮岛吸附在屏幕顶部居中位置。",
+  "settings.dockHint.bottom": "悬浮岛吸附在屏幕底部居中位置。",
+  "settings.dockHint.custom": "当前为自定义拖拽位置（{x}, {y}）；选择停靠边缘或将位置重置为居中会恢复吸附。",
+  "settings.resetPosition": "重置居中",
+  "settings.scale": "悬浮岛大小",
+  "settings.scaleHint": "调整桌面悬浮岛的显示大小（60%–130%，默认 80%）；拖动即时生效。",
+  "settings.reset": "重置",
+  "settings.botMonitor": "Orca Bot 监控",
+  "settings.notifications": "系统通知",
+  "settings.notificationsHintOn": "Agent 完工、失败、需要确认以及 Bot 需要你确认时发送系统通知。",
+  "settings.notificationsHintOff": "已关闭：不会发送任何系统通知。",
+  "visibility.when-minimized": "仅 Orca 最小化时",
+  "visibility.when-unfocused": "Orca 失去焦点时",
+  "visibility.always": "始终显示",
+  "dock.left": "左侧",
+  "dock.right": "右侧",
+  "dock.top": "顶部",
+  "dock.bottom": "底部",
+  "state.working": "运行中",
+  "state.blocked": "待确认",
+  "state.waiting": "等待中",
+  "state.done": "完工",
+  "state.failed": "失败",
+  "phase.idle": "未下载",
+  "phase.downloading": "下载中",
+  "phase.verifying": "校验中",
+  "phase.ready": "已就绪",
+  "phase.starting": "启动中",
+  "phase.running": "运行中",
+  "phase.stopped": "已停止",
+  "phase.error": "错误",
+  "helper.title": "桌面悬浮岛 Helper",
+  "helper.running": "运行中",
+  "helper.notRunning": "未运行",
+  "helper.platform": "平台",
+  "helper.version": "版本",
+  "helper.source": "来源",
+  "helper.processState": "进程状态",
+  "helper.executable": "可执行文件",
+  "helper.manifest": "内置 SHA-256 清单",
+  "helper.unsupportedSuffix": "（不支持）",
+  "helper.manifestUnavailable": "不可用 — 内置 SHA-256 清单为空或不合法",
+  "helper.manifestWarningStrong": "内置 SHA-256 校验清单不可用：",
+  "helper.manifestWarningText": "当前版本内置的 SHA-256 校验清单为空或不合法。点击“下载并启用悬浮岛”会明确提示并拒绝下载，绝不会下载或执行未经校验的文件。请检查发布清单，或在下方填写本地自编译的 Helper 路径进行调试。",
+  "helper.downloadWithCustom": "启用桌面悬浮岛",
+  "helper.download": "下载并启用桌面悬浮岛",
+  "helper.downloading": "正在下载…",
+  "helper.verifying": "正在校验 SHA-256…",
+  "helper.starting": "正在启动…",
+  "helper.processing": "处理中…",
+  "helper.restart": "重启 Helper",
+  "helper.redetect": "重新检测 / 启动 Helper",
+  "helper.pathLabel": "自定义 Helper 路径（高级）",
+  "helper.pathPlaceholder": "例如 C:\\Tools\\orca-agent-island-helper.exe 或 /usr/local/bin/orca-agent-island-helper",
+  "helper.savePath": "保存路径",
+  "helper.clear": "清除",
+  "helper.pathHint": "非空时直接使用该可执行文件，跳过下载与 SHA-256 校验（仅用于本地自编译调试）；留空则恢复使用已校验的缓存版本。",
+  "helper.pathDirty": " 有未保存的修改。",
+  "helper.degradedStrong": "降级模式说明：",
+  "helper.degradedText": "Helper 负责绘制桌面悬浮窗；它未运行时 Agent Island 仍通过状态栏计数、本控制台与系统通知工作。点击列表条目可跳转到对应的终端、工作区或 Bot 会话。",
+  "helper.unsignedStepsTitle": "未签名二进制的放行步骤",
+  "platform.unsupported": "不支持的平台",
+  "source.custom": "自定义路径",
+  "source.cache": "缓存版本（已校验）",
+  "source.none": "尚未就绪",
+  "target.terminal": "跳转到终端",
+  "target.workspace": "打开工作区",
+  "target.botChat": "打开 Bot 会话",
+  "bot.disabled": "已关闭：不会轮询 orca bot 列表。",
+  "bot.pollError": "轮询异常：{error}",
+  "bot.lastSuccess": "（上次成功 {time}）",
+  "bot.throttled": "悬浮岛隐藏且 Orca 在前台：已自适应降频至 {seconds} 秒",
+  "bot.lastPolled": "上次轮询 {time}",
+  "bot.neverPolled": "尚未轮询",
+  "elapsed.sec": "{n} 秒",
+  "elapsed.minSec": "{m} 分 {s} 秒",
+  "elapsed.min": "{m} 分钟",
+  "elapsed.hourMin": "{h} 小时 {m} 分",
+  "elapsed.hour": "{h} 小时",
+  "elapsed.dayHour": "{d} 天 {h} 小时",
+  "elapsed.day": "{d} 天",
+  "rel.soon": "即将",
+  "rel.inMin": "{n} 分钟后",
+  "rel.inHour": "{n} 小时后",
+  "rel.inDay": "{n} 天后",
+  "rel.justNow": "刚刚",
+  "rel.secAgo": "{n} 秒前",
+  "rel.minAgo": "{n} 分钟前",
+  "rel.hourAgo": "{n} 小时前",
+  "rel.dayAgo": "{n} 天前",
+  "footer.privacy": "Agent Island 不收集任何数据：零遥测、面板零外链、无网络监听端口；Worker 仅在本机通过 stdin/stdout NDJSON 与 Helper 通信。",
+  "loading.connectTitle": "无法连接到 Agent Island worker",
+  "loading.retry": "重试连接",
+  "loading.emptyTitle": "暂无状态",
+  "loading.emptyText": "worker 尚未返回状态，请点击重试。",
+  "loading.title": "正在加载 Agent Island…",
+  "loading.text": "正在向插件 worker 获取当前状态。",
+  "fatal.noOrcaTitle": "请在 Orca 中打开此控制台",
+  "fatal.noOrcaText": "Agent Island 控制台是一个受沙箱保护的 Orca 面板，需要通过 Orca 的插件系统加载后才能读取状态。",
+  "panel.unknownError": "未知错误",
+  "panel.invalidState": "worker 返回的状态格式无效。",
+  "panel.requestFailed": "请求失败：{detail}",
+  "panel.saveSettingsFailed": "保存设置失败。",
+  "panel.islandOn": "悬浮岛已开启。",
+  "panel.islandOff": "悬浮岛已关闭（状态栏与控制台仍可用）。",
+  "panel.toggleIslandFailed": "切换悬浮岛失败。",
+  "panel.scaleFailed": "调整悬浮岛大小失败。",
+  "panel.scaleReset": "悬浮岛大小已重置为 {percent}%。",
+  "panel.scaleSaveFailed": "保存悬浮岛大小失败。",
+  "panel.positionReset": "已重置为停靠边缘居中。",
+  "panel.positionResetFailed": "重置悬浮岛位置失败。",
+  "panel.pathSaved": "已保存自定义 Helper 路径。",
+  "panel.pathCleared": "已清除自定义 Helper 路径。",
+  "panel.pathSaveFailed": "保存 Helper 路径失败。",
+  "panel.pathClearedCache": "已清除自定义 Helper 路径，恢复使用缓存版本。",
+  "panel.pathClearFailed": "清除 Helper 路径失败。",
+  "panel.helperStarted": "桌面悬浮岛已启动。",
+  "panel.helperStartFailed": "Helper 未能启动，请查看 Helper 状态与错误指引。",
+  "panel.helperRestarted": "Helper 已启动。",
+  "panel.helperRestartFailed": "Helper 未启动，请查看 Helper 状态与错误指引。",
+  "panel.refreshed": "已刷新 Agent 与 Bot 状态。",
+  "panel.dismissFailed": "清除未读失败。",
+  "panel.jumpPartial": "已跳转，但有步骤未完成：{detail}",
+  "panel.jumped": "已跳转到目标位置。",
+  "panel.jumpFailed": "跳转失败。",
+  "panel.visibilitySet": "显示时机已设为“{label}”。",
+  "panel.dockSet": "停靠位置已设为“{label}”。",
+  "panel.languageSet": "界面语言已切换为“{label}”。",
+  "panel.sortModeSet": "排序规则已设为“{label}”。",
+  "panel.remoteMonitorOn": "已开启远程服务器监控。",
+  "panel.remoteMonitorOff": "已关闭远程服务器监控。",
+  "panel.capsuleHistorySet": "悬浮岛胶囊历史范围已设为“{label}”。",
+  "panel.botMonitorOn": "已开启 Orca Bot 监控。",
+  "panel.botMonitorOff": "已关闭 Orca Bot 监控。",
+  "panel.notificationsOn": "已开启系统通知。",
+  "panel.notificationsOff": "已关闭系统通知。",
+  "statusBar.needsYou": "{count} 待确认",
+  "statusBar.done": "{count} 完工",
+  "statusBar.working": "{count} 运行中",
+  "statusBar.text": "Island · {parts}",
+  "statusBar.running": "悬浮岛运行中",
+  "statusBar.offSuffix": " · 悬浮岛已关闭",
+  "statusBar.tooltip": "Agent Island · {helper}{off} · 点击切换悬浮岛显示",
+  "summary.downloading": "正在下载 Helper…",
+  "summary.verifying": "正在校验 SHA-256…",
+  "summary.starting": "正在启动 Helper…",
+  "summary.running": "运行中",
+  "summary.ready": "已就绪（未运行）",
+  "summary.stopped": "已停止",
+  "summary.error": "错误",
+  "summary.unsupported": "当前平台不支持",
+  "summary.manifestUnavailable": "校验清单不可用",
+  "summary.idleManifest": "未下载 · 校验清单不可用",
+  "summary.idleNone": "未下载",
+  "summary.idleNotRunning": "未运行",
+  "notify.agentFailedTitle": "Agent 失败：{title}",
+  "notify.agentFailedBody": "任务未完成，点击 Agent Island 查看详情。",
+  "notify.agentDoneTitle": "Agent 完工：{title}",
+  "notify.agentDoneBody": "任务已完成，点击 Agent Island 查看详情。",
+  "notify.agentBlockedTitle": "Agent 需要你确认：{title}",
+  "notify.agentWaitingTitle": "Agent 等待你输入：{title}",
+  "notify.agentAttentionBody": "点击 Agent Island 跳转到对应终端。",
+  "notify.botName": "Orca Bot「{name}」",
+  "notify.botFallback": "Orca Bot",
+  "notify.botNeedsYouTitle": "{bot}需要你确认{number}",
+  "notify.botNeedsYouBody": "有待确认事项，点击 Agent Island 查看。",
+  "command.toggleOff": "Agent Island 悬浮岛已关闭（状态栏与控制台仍可用）。",
+  "command.toggleOn": "Agent Island 悬浮岛已开启。",
+  "command.toggleOnDegraded": "Agent Island 已开启，但桌面悬浮岛未运行：{summary}",
+  "command.helperRestarted": "桌面悬浮岛 Helper 已重启。",
+  "command.helperNotStarted": "Helper 未启动：{detail}",
+  "command.refreshed": "Agent Island 已刷新：{needsYou} 待确认，{working} 运行中，{unreadDone} 完工未读，{total} 条目。",
+  "command.consoleNotFound": "未找到已加载的 Agent Island 插件 key，请点击右侧边栏的 Agent Island 图标打开控制台。",
+  "command.consoleOpened": "已在右侧边栏打开 Agent Island 控制台。",
+  "command.consoleOpenFailed": "无法自动打开控制台（{detail}）；请点击右侧边栏的 Agent Island 图标。",
+  "error.actionFailed": "操作失败：{detail}",
+  "error.jumpFailed": "跳转失败：{detail}",
+  "error.itemNotFound": "条目不存在或已结束。",
+  "error.noTarget": "该条目没有可跳转的目标。",
+  "error.missingVisible": "缺少 visible 参数。",
+  "error.invalidParams": "参数格式无效。",
+  "error.idRequired": "id 必须是非空字符串。",
+  "error.allBoolean": "all 必须是布尔值。",
+  "error.missingItemId": "缺少条目 id。",
+  "error.invalidThemeInput": "invalid_input: 参数格式无效。",
+  "error.invalidThemeMode": "invalid_input: mode 必须是 light 或 dark。",
+  "error.helperStartFailed": "Helper 未能启动，请查看下方状态与错误指引。",
+  "error.helperNotStarted": "Helper 未启动，请查看下方状态与错误指引。",
+  "error.degradedReason": "桌面悬浮岛 Helper 未运行（{summary}）；状态栏、控制台与系统通知仍可用。",
+  "error.degradedWithError": "{title}：{message}",
+  "settingsError.invalid": "设置参数格式无效。",
+  "settingsError.unknown": "未知的设置项：{key}",
+  "settingsError.visibility": "显示时机只能是 when-minimized、when-unfocused 或 always。",
+  "settingsError.dockEdge": "停靠边缘只能是 left、right、top 或 bottom。",
+  "settingsError.boolean": "{key} 必须是布尔值。",
+  "settingsError.pathString": "helperBinaryPath 必须是字符串。",
+  "settingsError.pathTooLong": "Helper 路径过长。",
+  "settingsError.scale": "悬浮岛大小必须在 0.6 到 1.3 之间。",
+  "settingsError.sortMode": "排序规则只能是 status-recent、unread-first 或 recent。",
+  "settingsError.capsuleHistoryWindow": "悬浮岛胶囊历史范围只能是 24h、7d 或 all。",
+  "settingsError.language": "界面语言只能是 en、zh-CN、ko 或 ja。",
+  "settingsError.empty": "没有需要更新的设置项。",
+  "jump.invalidTarget": "跳转目标无效，缺少终端、工作区或 Bot 会话信息。",
+  "jump.windowFocusFailed": "无法还原 Orca 窗口。",
+  "jump.openBotChatFailed": "打开 Bot 对话失败。",
+  "jump.openBotChatError": "无法打开 Bot 对话：{message}",
+  "jump.windowListFailed": "无法列出 Orca 窗口。",
+  "jump.botWindowFocusFailed": "无法聚焦 Bot 窗口。",
+  "jump.remoteBotChatError": "无法打开远程 Bot 对话：{message}",
+  "jump.remoteMainWorkspaceDetail": "主窗口已显示该远程 Bot 工作区",
+  "jump.mainWindowFocusFailed": "无法聚焦主窗口。",
+  "jump.openBotWindowFailed": "打开 Bot 窗口失败。",
+  "jump.remoteBotWindowError": "无法打开远程 Bot 窗口：{message}",
+  "jump.remoteBotWindowNotFoundDetail": "未找到该远程 Bot 的桌面窗口",
+  "jump.remoteBotWindowNotFound": "无法打开远程 Bot 窗口：未找到该远程 Bot 的桌面窗口。",
+  "jump.remoteFocusDetail": "远程服务器「{server}」的终端不支持从本机直接聚焦",
+  "jump.remoteFocusUnavailable": "无法直接聚焦远程终端：请在 Orca 中切换到远程服务器「{server}」，再手动打开对应工作区或会话。",
+  "jump.missingTerminalId": "终端目标缺少 terminalId。",
+  "jump.noTerminalFocus": "当前 Orca 不提供 terminal.focus",
+  "jump.terminalFocusUnsupported": "当前 Orca 版本不支持 terminal.focus，且目标没有可打开的工作区。",
+  "jump.terminalFocusNotAppliedDetail": "terminal.focus 未生效（可能被更新的聚焦请求覆盖）",
+  "jump.focusNotApplied": "Orca 没有聚焦目标终端，请重试或直接在 Orca 中打开。",
+  "jump.focusTerminalError": "无法聚焦终端：{message}",
+  "jump.noWorkspaceOpen": "当前 Orca 版本不提供 workspace.open，无法跳转到工作区。",
+  "jump.fallbackWorkspaceDetail": "已回退到打开工作区",
+  "jump.openWorkspaceError": "无法打开工作区：{message}",
+  "jump.host.not_permitted": "Orca 不允许当前插件执行该跳转。",
+  "jump.host.unknown_method": "当前 Orca 版本不支持该跳转方法。",
+  "jump.host.capability_denied": "缺少 workspace:write 权限，无法跳转。",
+  "jump.host.unavailable": "Orca 暂时不可用，请稍后重试。",
+  "jump.host.timeout": "Orca 响应超时，请重试。",
+  "jump.host.default": "Orca 跳转调用失败。",
+  "cli.error.notFound": "找不到 orca 命令行。请把 orca 加入 PATH，或设置 ORCA_CLI_COMMAND。",
+  "cli.error.notFoundLaunch": "无法启动 orca 命令行。",
+  "cli.error.timeout": "orca 命令行执行超时。",
+  "cli.error.outputTooLarge": "orca 命令行输出超过上限。",
+  "cli.error.failed": "orca 命令行执行失败。",
+  "cli.error.exitCode": "orca 退出码 {code}",
+  "cli.error.badOutput.bots": "orca bot list 返回的机器人列表格式异常。",
+  "cli.error.badOutput.items": "orca bot item list 返回的事项列表格式异常。",
+  "cli.error.badOutput.chats": "orca bot chats 返回的会话列表格式异常。",
+  "cli.error.badOutput.plugins": "orca plugin list 返回的插件列表格式异常。",
+  "cli.error.badOutput.generic": "orca 返回了无法解析的输出。",
+  "cli.error.invalidBot": "未指定 Orca Bot 名称。",
+  "cli.error.invalidChat": "会话 id 为空。",
+  "cli.error.invalidPlugin": "未指定插件 key。",
+  "cli.error.invalidEnvironment": "未指定远程服务器选择器。",
+  "cli.error.invalidEnvironmentSelector": "远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。",
+  "cli.error.invalidWindowKey": "窗口 key 无效：只能包含字母、数字和 . _ : -，且不能以 - 开头。",
+  "cli.error.invalidBotName": "Bot 名称无效：不能为空、不能以 - 开头、不能包含控制字符，且长度不能超过 256。",
+  "cli.error.invalidChatLeadingDash": "会话 id 无效：不能以 - 开头。",
+  "cli.error.badOutput.windows": "orca window list 返回的窗口列表格式异常。",
+  "cli.error.badOutput.environments": "orca environment list 返回的服务器列表格式异常。",
+  "cli.error.badOutput.worktrees": "orca worktree ps 返回的工作区列表格式异常。",
+  "bot.errorSeparator": "；",
+  "bot.error.invalidRemoteSelector": "无效的远程服务器选择器",
+  "error.codeSuffix": "（{code}）",
+  "tracker.terminalAgent": "终端 Agent",
+  "tracker.remotePrefix": "远程 {server} · ",
+  "tracker.unnamedBotChat": "未命名 Bot 会话",
+  "tracker.botChatSubtitle": "Bot 会话 · {name}",
+  "tracker.botItemFallbackTitle": "{name} 事项 #{number}",
+  "helper.steps.targetFallback": "Helper 可执行文件",
+  "helper.steps.mac.0": "打开「系统设置」→「隐私与安全性」，在「安全性」底部找到被阻止的 orca-agent-island-helper，点击「仍要打开」。",
+  "helper.steps.mac.1": "若仍被拦截，打开「终端」执行：xattr -dr com.apple.quarantine {quoted}（清除下载隔离标记）。",
+  "helper.steps.mac.2": "回到 Agent Island 控制台点击「重新检测 / 启动 Helper」，确认 {target} 可以启动。",
+  "helper.steps.win.0": "打开「Windows 安全中心」→「病毒和威胁防护」→「保护历史记录」，找到被拦截的 orca-agent-island-helper，选择「允许在设备上」。",
+  "helper.steps.win.1": '若出现「Windows 已保护你的电脑」(SmartScreen)，点击「更多信息」→「仍要运行」；信任本插件时也可在管理员 PowerShell 执行：Add-MpPreference -ExclusionPath "{dir}"。',
+  "helper.steps.win.2": "回到 Agent Island 控制台点击「重新检测 / 启动 Helper」，确认 {target} 可以启动。",
+  "helper.steps.macChmod.0": '打开「终端」执行：chmod +x "{path}"。',
+  "helper.steps.macChmod.1": "回到 Agent Island 控制台点击「重新检测 / 启动 Helper」。",
+  "helper.error.binaryMissing.title": "找不到 Helper 可执行文件",
+  "helper.error.binaryMissing.message": "Helper 文件不存在，可能尚未下载或已被清理。请重新下载并启用悬浮岛。",
+  "helper.error.pathPrefix": "路径：{path}",
+  "helper.error.macNotExecutable.title": "Helper 没有执行权限",
+  "helper.error.macNotExecutable.message": "当前用户无法执行该 Helper 文件，请检查文件权限后重试。",
+  "helper.error.spawnFailed.title": "无法启动 Helper 进程",
+  "helper.error.spawnFailed.message": "启动 Helper 时出错：{detail}",
+  "helper.error.readyTimeout.title": "Helper 启动超时",
+  "helper.error.readyTimeout.message": "Helper 已启动，但在限定时间内没有发送 ready 握手。请点击「重新检测 / 启动 Helper」。",
+  "helper.error.gatekeeper.title": "macOS Gatekeeper 阻止了未签名的 Helper",
+  "helper.error.gatekeeper.message": "Helper 未经过 Apple 公证，首次运行时会被 Gatekeeper 拦截并结束进程。请按下方三步放行后再重试。",
+  "helper.error.smartScreen.title": "Windows SmartScreen 阻止了未签名的 Helper",
+  "helper.error.defender.title": "Windows Defender / 杀毒软件拦截了未签名的 Helper",
+  "helper.error.accessDenied.title": "Windows 拒绝访问未签名的 Helper",
+  "helper.error.windowsBlocked.message": "Helper 没有商业代码签名，首次运行时可能被 SmartScreen、Defender 或权限策略拦截。请按下方三步放行后再重试。",
+  "helper.error.helperExited.title": "Helper 异常退出",
+  "helper.error.helperExited.message": "Helper 启动后未能就绪（{exit}）。",
+  "helper.error.helperExited.detailSuffix": "详情：{detail}",
+  "helper.error.exitCode": "退出码 {code}",
+  "helper.error.signal": "信号 {signal}",
+  "helper.error.exitedEarly": "进程提前退出",
+  "helper.error.customPathMissing.title": "自定义 Helper 路径不存在",
+  "helper.error.customPathMissing.messageWithPath": "自定义 Helper 路径不存在：{path}。请检查路径，或清空该设置改用下载版。",
+  "helper.error.customPathMissing.message": "自定义 Helper 路径不存在，或清空该设置改用下载版。",
+  "helper.error.customPathNotExecutable.title": "自定义 Helper 路径不可执行",
+  "helper.error.customPathNotExecutable.messageWithPath": "该路径不是可执行文件，或当前用户没有执行权限：{path}。",
+  "helper.error.customPathNotExecutable.message": "自定义 Helper 路径不可执行。",
+  "helper.error.unsupported.title": "当前平台暂不支持桌面悬浮岛 Helper",
+  "helper.error.unsupported.message": "v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。",
+  "helper.error.cacheDirUnknown.title": "无法确定 Helper 缓存目录",
+  "helper.error.cacheDirUnknown.message": "缺少 LOCALAPPDATA 或 HOME 环境变量，无法定位用户缓存目录。",
+  "helper.error.cacheDirUnknown.messageShort": "缺少 LOCALAPPDATA 或 HOME 环境变量。",
+  "helper.error.manifestCache.title": "内置 SHA-256 校验清单不可用",
+  "helper.error.manifestCache.message": "缓存的 Helper 无法通过内置 SHA-256 清单校验（摘要为空或不合法），不会执行。请检查版本发布清单，或设置自定义 helperBinaryPath。",
+  "helper.error.cacheChecksum.title": "缓存 Helper 校验失败",
+  "helper.error.cacheChecksum.message": "缓存的 Helper 与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。",
+  "helper.error.manifestDownload.message": "当前版本内置的 SHA-256 校验清单为空或不合法（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或检查版本发布清单。",
+  "helper.error.cacheMkdir.title": "无法创建 Helper 缓存目录",
+  "helper.error.cacheMkdir.message": "创建缓存目录失败：{detail}",
+  "helper.error.cacheTempWrite.title": "无法写入临时文件",
+  "helper.error.cacheTempWrite.message": "保存下载文件失败：{detail}",
+  "helper.error.downloadChecksum.title": "Helper SHA-256 校验失败",
+  "helper.error.downloadChecksum.message": "下载文件的 SHA-256 与内置清单不一致，已立即删除临时文件并拒绝执行。可能下载被篡改或 Release 资产与插件版本不匹配。",
+  "helper.error.cacheSave.title": "无法保存 Helper",
+  "helper.error.cacheSave.message": "移动校验后的文件失败：{detail}",
+  "helper.error.downloadTimeout.title": "下载 Helper 超时",
+  "helper.error.downloadTimeout.message": "下载超过 {seconds} 秒仍未完成，请检查网络后重试。",
+  "helper.error.downloadFailed.title": "下载 Helper 失败",
+  "helper.error.downloadFailed.message": "下载 Helper 时出错：{detail}",
+  "helper.error.preSpawnChecksum.message": "缓存 Helper 在启动前复核时与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。",
+  "helper.error.downloadUntrusted.message": "下载地址不受信任，已拒绝请求。",
+  "helper.error.redirectMissing.message": "GitHub Releases 返回 HTTP {status}，但缺少重定向地址。",
+  "helper.error.redirectTooMany.message": "下载重定向次数过多（超过 {max} 次），已拒绝继续。",
+  "helper.error.redirectInvalid.message": "下载重定向地址无效，已拒绝继续。",
+  "helper.error.redirectUntrusted.message": "下载被重定向到不受信任的地址，已拒绝继续：{origin}",
+  "helper.error.downloadHttp.message": "GitHub Releases 返回 HTTP {status}{statusText}。请检查网络连接，或稍后重试。",
+  "helper.error.downloadTooLarge.title": "下载的 Helper 过大",
+  "helper.error.downloadTooLarge.message": "下载内容超过大小上限，已拒绝保存与执行。",
+  "helper.error.downloadEmpty.title": "下载的 Helper 为空",
+  "helper.error.downloadEmpty.message": "下载得到 0 字节文件，已拒绝保存与执行。",
+  "helper.error.report.title": "Helper 报告错误",
+  "helper.error.exitedAfterReady.title": "Helper 已退出",
+  "helper.error.exitedAfterReady.message": "Helper 进程意外退出（{exit}）。插件已降级为状态栏 + 控制台 + 系统通知；点击「重新检测 / 启动 Helper」可重试。",
+  "item.tokens.one": "{count} tokens",
+  "item.tokens.other": "{count} tokens",
+  "item.messages.one": "{count} 条消息",
+  "item.messages.other": "{count} 条消息",
+  "items.subtitle.one": "{total} 个条目",
+  "items.subtitle.other": "{total} 个条目",
+  "bot.monitored.bots.one": "已监控 {bots} 个 Bot",
+  "bot.monitored.bots.other": "已监控 {bots} 个 Bot",
+  "bot.monitored.items.one": "{items} 条可见事项",
+  "bot.monitored.items.other": "{items} 条可见事项",
+  "helper.steps.pathFallback": "Helper 路径",
+  "helper.error.exitNone": "无退出信息",
+  "settings.sortMode": "默认排序规则",
+  "settings.sortModeHint.status-recent": "需要你（待确认/等待）> 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。",
+  "settings.sortModeHint.unread-first": "需要你 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。",
+  "settings.sortModeHint.recent": "需要你优先，其余条目统一按最近活跃倒序。",
+  "settings.capsuleHistoryWindow": "悬浮岛胶囊历史范围",
+  "settings.capsuleHistoryHint.24h": "悬浮岛胶囊隐藏超过 24 小时的已读完工/失败记录；活跃与未读条目始终保留。",
+  "settings.capsuleHistoryHint.7d": "悬浮岛胶囊隐藏超过 7 天的已读完工/失败记录；活跃与未读条目始终保留。",
+  "settings.capsuleHistoryHint.all": "悬浮岛胶囊显示全部已读历史；活跃与未读条目始终保留。",
+  "item.remoteBadge": "远程 · {host}",
+  "settings.remoteMonitor": "远程服务器监控",
+  "settings.remoteMonitorHintOn": "通过本机 orca CLI 只读轮询已配对 Remote Orca Server 的远程工作区与远程 Bot；离线服务器按 30/60/120 秒独立退避。",
+  "settings.remoteMonitorHintOff": "已关闭：不会轮询远程服务器的工作区与远程 Bot。",
+  "remote.title": "远程服务器",
+  "remote.serverFallback": "远程服务器",
+  "remote.pillOff": "已关闭",
+  "remote.pillNone": "未发现",
+  "remote.pillOnline": "{online}/{total} 在线",
+  "remote.agentsCount": "{count} 个 Agent",
+  "remote.consecutiveFailures": "连续失败 {count} 次",
+  "remote.nextRetryLabel": "下次重试",
+  "remote.noAgents": "暂无远程 Agent",
+  "remote.hint.noServer": "尚未发现已配对的 Remote Orca Server。",
+  "remote.hint.disabled": "已关闭：不会轮询远程 Orca Server 的工作区与远程 Bot。",
+  "remote.hint.noServerError": "尚未发现已配对的 Remote Orca Server；发现异常：{error}",
+  "remote.hint.onlineSummary": "在线 {online}/{total} 台服务器",
+  "remote.hint.counts": "远程 Agent {agents} · 远程 Bot {bots}",
+  "remote.hint.throttled": "悬浮岛隐藏且 Orca 在前台：已自适应降频至 {seconds} 秒",
+  "remote.hint.lastPolled": '上次轮询 <span data-remote-relative-ts="{ts}">{relative}</span>',
+  "remote.hint.neverPolled": "尚未轮询",
+  "remote.hint.error": "异常：{error}",
+  "remote.state.online": "在线",
+  "remote.state.backoff": "退避中",
+  "remote.state.offline": "离线",
+  "remoteBots.title": "远程 Bot 头像",
+  "remoteBots.hint": "为远程 Bot 选择本地 Orca 吉祥物与背景色；未设置时自动使用 Bot 同步的头像，否则显示专属 Bot 图标。",
+  "remoteBots.changeAvatar": "更换头像",
+  "remoteBots.resetAuto": "恢复自动",
+  "remoteBots.pickerNoMascots": "未发现可用的本地 Orca 吉祥物；安装后即可更换头像与背景色。",
+  "remoteBots.mascotGroup": "本地 Orca 吉祥物",
+  "remoteBots.swatchGroup": "吉祥物背景色",
+  "remoteBots.selectMascot": "选择吉祥物 {id}",
+  "remoteBots.currentSuffix": "（当前）",
+  "remoteBots.swatchLabel": "背景色 {color}",
+  "remoteBots.errorFallback": "更换远程 Bot 头像失败。",
+  "remoteBots.requestFailed": "请求失败：{detail}",
+  "remoteBots.failedWith": "更换远程 Bot 头像失败：{message}",
+  "remoteBots.invalidMascot": "无效的本地吉祥物。",
+  "remoteBots.noMascotForColor": "未发现可用的本地 Orca 吉祥物；无法设置背景色。",
+  "remoteBots.errorInvalidInput": "invalid_input: 参数格式无效。",
+  "remoteBots.errorInvalidKey": "invalid_key: 远程 Bot 标识无效。",
+  "remoteBots.errorMissingAvatar": "invalid_avatar: 缺少 avatar 参数。",
+  "remoteBots.errorInvalidColor": "invalid_avatar_color: 背景色必须为 #rrggbb 格式或 null。",
+  "remoteBots.errorInvalidMascot": "invalid_avatar: 头像必须为合法的本地吉祥物（mascot:<ID>）。",
+  "remoteBots.errorTooManyOverrides": "too_many_overrides: 远程 Bot 头像覆盖数量已达上限（{max}）。",
+  "notify.remoteFailedTitle": "远程 Agent 失败{server}：{title}",
+  "notify.remoteDoneTitle": "远程 Agent 完工{server}：{title}",
+  "notify.remoteFailedBody": "远程任务未完成，点击 Agent Island 查看详情。",
+  "notify.remoteDoneBody": "远程任务已完成，点击 Agent Island 查看详情。",
+  "notify.remoteServerSuffix": "（{host}）",
+  "notify.remoteAgentFallback": "远程 Agent"
+};
+var EN = {
+  "lang.label": "Interface language",
+  "lang.hint": "Display language for the console, status bar, desktop notifications and floating-island helper. Defaults to Simplified Chinese.",
+  "topbar.running": "Island running",
+  "topbar.degraded": "Degraded mode",
+  "topbar.subtitle": "v0.1.1 · Protocol v{version} · {platform}",
+  "topbar.refresh": "Refresh",
+  "topbar.refreshing": "Refreshing…",
+  "notice.dismiss": "Dismiss notice",
+  "banner.text": "The floating-island helper is not running; the status bar counts, this console and system notifications are still available.",
+  "banner.viewHelper": "View helper",
+  "kpi.working": "Working",
+  "kpi.workingSub": "Running tasks",
+  "kpi.workingSubIdle": "No working agents",
+  "kpi.needsYou": "Needs you",
+  "kpi.needsYouSub": "Blocked {blocked} · Waiting {waiting}",
+  "kpi.done": "Done",
+  "kpi.unreadSub": "{count} unread",
+  "kpi.allSeen": "All seen",
+  "kpi.failed": "Failed",
+  "kpi.failedHint": "Check the failure reason",
+  "kpi.failedNone": "No failures",
+  "item.untitled": "Untitled task",
+  "item.unread": "Unread",
+  "item.jump": "Jump",
+  "item.markRead": "Mark read",
+  "group.attention": "Needs your attention",
+  "group.working": "Working",
+  "group.finished": "Done & failed",
+  "items.empty": "All quiet on the island: no working, blocked or finished Agent / Bot items yet.",
+  "items.title": "Live overview",
+  "items.subtitleBot": " · incl. Orca Bot",
+  "items.dismissAll": "Mark all read ({count})",
+  "settings.title": "Island controls",
+  "sortMode.status-recent": "Status & recent activity",
+  "sortMode.unread-first": "Unread first",
+  "sortMode.recent": "Recent activity only",
+  "history.24h": "Last 24 hours",
+  "history.7d": "Last 7 days",
+  "history.all": "All history",
+  "settings.on": "On",
+  "settings.off": "Off",
+  "settings.enableIsland": "Enable floating island",
+  "settings.enableIslandHintOn": "Master switch is on; while the helper runs the island follows the visibility mode.",
+  "settings.enableIslandHintOff": "Off: no floating window is shown; the status bar, console and system notifications still work.",
+  "settings.visibility": "Visibility mode",
+  "settings.visibilityHint.when-minimized": "Show the floating island only while the Orca window is minimized or occluded.",
+  "settings.visibilityHint.when-unfocused": "Show the floating island while Orca is still on screen but unfocused.",
+  "settings.visibilityHint.always": "Always show the floating island, whether or not Orca is in the foreground.",
+  "settings.dock": "Dock position",
+  "settings.dockHint.left": "The floating island snaps to the left edge of the screen.",
+  "settings.dockHint.right": "The floating island snaps to the right edge of the screen.",
+  "settings.dockHint.top": "The floating island snaps to the top center of the screen.",
+  "settings.dockHint.bottom": "The floating island snaps to the bottom center of the screen.",
+  "settings.dockHint.custom": "Currently at a custom dragged position ({x}, {y}); pick a dock edge or reset to centered to snap again.",
+  "settings.resetPosition": "Reset center",
+  "settings.scale": "Island size",
+  "settings.scaleHint": "Adjust the floating island display size (60%–130%, default 80%); dragging applies immediately.",
+  "settings.reset": "Reset",
+  "settings.botMonitor": "Orca Bot monitor",
+  "settings.notifications": "System notifications",
+  "settings.notificationsHintOn": "Send a system notification when an Agent finishes, fails or needs confirmation, or a Bot needs your decision.",
+  "settings.notificationsHintOff": "Off: no system notifications will be sent.",
+  "visibility.when-minimized": "Only when Orca is minimized",
+  "visibility.when-unfocused": "When Orca loses focus",
+  "visibility.always": "Always visible",
+  "dock.left": "Left",
+  "dock.right": "Right",
+  "dock.top": "Top",
+  "dock.bottom": "Bottom",
+  "state.working": "Working",
+  "state.blocked": "Blocked",
+  "state.waiting": "Waiting",
+  "state.done": "Done",
+  "state.failed": "Failed",
+  "phase.idle": "Not downloaded",
+  "phase.downloading": "Downloading",
+  "phase.verifying": "Verifying",
+  "phase.ready": "Ready",
+  "phase.starting": "Starting",
+  "phase.running": "Running",
+  "phase.stopped": "Stopped",
+  "phase.error": "Error",
+  "helper.title": "Desktop floating-island helper",
+  "helper.running": "Running",
+  "helper.notRunning": "Not running",
+  "helper.platform": "Platform",
+  "helper.version": "Version",
+  "helper.source": "Source",
+  "helper.processState": "Process state",
+  "helper.executable": "Executable",
+  "helper.manifest": "Built-in SHA-256 manifest",
+  "helper.unsupportedSuffix": " (unsupported)",
+  "helper.manifestUnavailable": "Unavailable — built-in SHA-256 manifest is empty or invalid",
+  "helper.manifestWarningStrong": "Built-in SHA-256 manifest unavailable: ",
+  "helper.manifestWarningText": "The built-in SHA-256 manifest for this version is empty or invalid. Clicking “Download and enable island” will clearly warn and refuse to download; unverified files are never downloaded or executed. Check the release manifest, or enter a locally built helper path below for debugging.",
+  "helper.downloadWithCustom": "Enable floating island",
+  "helper.download": "Download and enable floating island",
+  "helper.downloading": "Downloading…",
+  "helper.verifying": "Verifying SHA-256…",
+  "helper.starting": "Starting…",
+  "helper.processing": "Working…",
+  "helper.restart": "Restart helper",
+  "helper.redetect": "Re-detect / start helper",
+  "helper.pathLabel": "Custom helper path (advanced)",
+  "helper.pathPlaceholder": "e.g. C:\\Tools\\orca-agent-island-helper.exe or /usr/local/bin/orca-agent-island-helper",
+  "helper.savePath": "Save path",
+  "helper.clear": "Clear",
+  "helper.pathHint": "When set, this executable is used directly and download plus SHA-256 verification are skipped (for local self-built debugging only); leave empty to use the verified cached build.",
+  "helper.pathDirty": " Unsaved changes.",
+  "helper.degradedStrong": "Degraded mode: ",
+  "helper.degradedText": "The helper draws the floating window; while it is not running, Agent Island still works through the status bar counts, this console and system notifications. Click a list item to jump to its terminal, workspace or Bot chat.",
+  "helper.unsignedStepsTitle": "Allow steps for unsigned binaries",
+  "platform.unsupported": "Unsupported platform",
+  "source.custom": "Custom path",
+  "source.cache": "Cached build (verified)",
+  "source.none": "Not ready yet",
+  "target.terminal": "Open terminal",
+  "target.workspace": "Open workspace",
+  "target.botChat": "Open Bot chat",
+  "bot.disabled": "Disabled: the orca bot list is not polled.",
+  "bot.pollError": "Polling error: {error}",
+  "bot.lastSuccess": " (last success {time})",
+  "bot.throttled": "Island hidden and Orca in foreground: adaptively throttled to {seconds}s",
+  "bot.lastPolled": "Last polled {time}",
+  "bot.neverPolled": "Not polled yet",
+  "elapsed.sec": "{n}s",
+  "elapsed.minSec": "{m}m {s}s",
+  "elapsed.min": "{m}m",
+  "elapsed.hourMin": "{h}h {m}m",
+  "elapsed.hour": "{h}h",
+  "elapsed.dayHour": "{d}d {h}h",
+  "elapsed.day": "{d}d",
+  "rel.soon": "soon",
+  "rel.inMin": "in {n}m",
+  "rel.inHour": "in {n}h",
+  "rel.inDay": "in {n}d",
+  "rel.justNow": "just now",
+  "rel.secAgo": "{n}s ago",
+  "rel.minAgo": "{n}m ago",
+  "rel.hourAgo": "{n}h ago",
+  "rel.dayAgo": "{n}d ago",
+  "footer.privacy": "Agent Island collects no data: zero telemetry, no external links in the panel, no network listening ports; the worker only talks to the helper locally via stdin/stdout NDJSON.",
+  "loading.connectTitle": "Cannot connect to the Agent Island worker",
+  "loading.retry": "Retry connection",
+  "loading.emptyTitle": "No status yet",
+  "loading.emptyText": "The worker has not returned a state yet; click retry.",
+  "loading.title": "Loading Agent Island…",
+  "loading.text": "Fetching the current state from the plugin worker.",
+  "fatal.noOrcaTitle": "Open this console inside Orca",
+  "fatal.noOrcaText": "The Agent Island console is a sandboxed Orca panel; it must be loaded through Orca’s plugin system before it can read state.",
+  "panel.unknownError": "Unknown error",
+  "panel.invalidState": "The worker returned an invalid state shape.",
+  "panel.requestFailed": "Request failed: {detail}",
+  "panel.saveSettingsFailed": "Failed to save settings.",
+  "panel.islandOn": "Floating island enabled.",
+  "panel.islandOff": "Floating island disabled (status bar and console remain available).",
+  "panel.toggleIslandFailed": "Failed to toggle the floating island.",
+  "panel.scaleFailed": "Failed to adjust the island size.",
+  "panel.scaleReset": "Island size reset to {percent}%.",
+  "panel.scaleSaveFailed": "Failed to save the island size.",
+  "panel.positionReset": "Reset to the centered dock edge.",
+  "panel.positionResetFailed": "Failed to reset the island position.",
+  "panel.pathSaved": "Custom helper path saved.",
+  "panel.pathCleared": "Custom helper path cleared.",
+  "panel.pathSaveFailed": "Failed to save the helper path.",
+  "panel.pathClearedCache": "Custom helper path cleared; using the cached build again.",
+  "panel.pathClearFailed": "Failed to clear the helper path.",
+  "panel.helperStarted": "Desktop floating island started.",
+  "panel.helperStartFailed": "The helper could not start; check the helper status and error guidance.",
+  "panel.helperRestarted": "Helper started.",
+  "panel.helperRestartFailed": "The helper did not start; check the helper status and error guidance.",
+  "panel.refreshed": "Agent and Bot status refreshed.",
+  "panel.dismissFailed": "Failed to clear unread items.",
+  "panel.jumpPartial": "Jumped, but some steps did not complete: {detail}",
+  "panel.jumped": "Jumped to the target.",
+  "panel.jumpFailed": "Jump failed.",
+  "panel.visibilitySet": "Visibility mode set to “{label}”.",
+  "panel.dockSet": "Dock position set to “{label}”.",
+  "panel.languageSet": "Interface language switched to “{label}”.",
+  "panel.sortModeSet": "Sort mode set to “{label}”.",
+  "panel.remoteMonitorOn": "Remote server monitoring enabled.",
+  "panel.remoteMonitorOff": "Remote server monitoring disabled.",
+  "panel.capsuleHistorySet": "Capsule history window set to “{label}”.",
+  "panel.botMonitorOn": "Orca Bot monitoring enabled.",
+  "panel.botMonitorOff": "Orca Bot monitoring disabled.",
+  "panel.notificationsOn": "System notifications enabled.",
+  "panel.notificationsOff": "System notifications disabled.",
+  "statusBar.needsYou": "{count} needs you",
+  "statusBar.done": "{count} done",
+  "statusBar.working": "{count} working",
+  "statusBar.text": "Island · {parts}",
+  "statusBar.running": "Island running",
+  "statusBar.offSuffix": " · island off",
+  "statusBar.tooltip": "Agent Island · {helper}{off} · Click to toggle the floating island",
+  "summary.downloading": "Downloading helper…",
+  "summary.verifying": "Verifying SHA-256…",
+  "summary.starting": "Starting helper…",
+  "summary.running": "Running",
+  "summary.ready": "Ready (not running)",
+  "summary.stopped": "Stopped",
+  "summary.error": "Error",
+  "summary.unsupported": "Unsupported platform",
+  "summary.manifestUnavailable": "Manifest unavailable",
+  "summary.idleManifest": "Not downloaded · manifest unavailable",
+  "summary.idleNone": "Not downloaded",
+  "summary.idleNotRunning": "Not running",
+  "notify.agentFailedTitle": "Agent failed: {title}",
+  "notify.agentFailedBody": "The task did not finish; click Agent Island to see details.",
+  "notify.agentDoneTitle": "Agent finished: {title}",
+  "notify.agentDoneBody": "The task is complete; click Agent Island to see details.",
+  "notify.agentBlockedTitle": "Agent needs confirmation: {title}",
+  "notify.agentWaitingTitle": "Agent is waiting for input: {title}",
+  "notify.agentAttentionBody": "Click Agent Island to jump to the terminal.",
+  "notify.botName": 'Orca Bot "{name}"',
+  "notify.botFallback": "Orca Bot",
+  "notify.botNeedsYouTitle": "{bot} needs your confirmation{number}",
+  "notify.botNeedsYouBody": "There is an item awaiting your decision; click Agent Island to review.",
+  "command.toggleOff": "Agent Island floating island disabled (status bar and console remain available).",
+  "command.toggleOn": "Agent Island floating island enabled.",
+  "command.toggleOnDegraded": "Agent Island is on, but the desktop floating island is not running: {summary}",
+  "command.helperRestarted": "Desktop floating-island helper restarted.",
+  "command.helperNotStarted": "Helper did not start: {detail}",
+  "command.refreshed": "Agent Island refreshed: {needsYou} needs you, {working} working, {unreadDone} unread done, {total} items.",
+  "command.consoleNotFound": "No loaded Agent Island plugin key was found; click the Agent Island icon in the right sidebar to open the console.",
+  "command.consoleOpened": "Agent Island console opened in the right sidebar.",
+  "command.consoleOpenFailed": "Could not open the console automatically ({detail}); click the Agent Island icon in the right sidebar.",
+  "error.actionFailed": "Action failed: {detail}",
+  "error.jumpFailed": "Jump failed: {detail}",
+  "error.itemNotFound": "The item does not exist or has ended.",
+  "error.noTarget": "This item has no jump target.",
+  "error.missingVisible": "Missing visible parameter.",
+  "error.invalidParams": "Invalid parameter format.",
+  "error.idRequired": "id must be a non-empty string.",
+  "error.allBoolean": "all must be a boolean.",
+  "error.missingItemId": "Missing item id.",
+  "error.invalidThemeInput": "invalid_input: invalid parameter format.",
+  "error.invalidThemeMode": "invalid_input: mode must be light or dark.",
+  "error.helperStartFailed": "The helper could not start; check the status and error guidance below.",
+  "error.helperNotStarted": "The helper did not start; check the status and error guidance below.",
+  "error.degradedReason": "Desktop floating-island helper is not running ({summary}); the status bar, console and system notifications still work.",
+  "error.degradedWithError": "{title}: {message}",
+  "settingsError.invalid": "Invalid settings payload.",
+  "settingsError.unknown": "Unknown setting: {key}",
+  "settingsError.visibility": "Visibility must be when-minimized, when-unfocused or always.",
+  "settingsError.dockEdge": "Dock edge must be left, right, top or bottom.",
+  "settingsError.boolean": "{key} must be a boolean.",
+  "settingsError.pathString": "helperBinaryPath must be a string.",
+  "settingsError.pathTooLong": "Helper path is too long.",
+  "settingsError.scale": "Island size must be between 0.6 and 1.3.",
+  "settingsError.sortMode": "Sort mode must be status-recent, unread-first or recent.",
+  "settingsError.capsuleHistoryWindow": "Capsule history window must be 24h, 7d or all.",
+  "settingsError.language": "Language must be en, zh-CN, ko or ja.",
+  "settingsError.empty": "No settings to update.",
+  "jump.invalidTarget": "Jump target is invalid: missing terminal, workspace or Bot chat information.",
+  "jump.windowFocusFailed": "Could not restore the Orca window.",
+  "jump.openBotChatFailed": "Failed to open the Bot chat.",
+  "jump.openBotChatError": "Could not open the Bot chat: {message}",
+  "jump.windowListFailed": "Could not list Orca windows.",
+  "jump.botWindowFocusFailed": "Could not focus the Bot window.",
+  "jump.remoteBotChatError": "Could not open the remote Bot chat: {message}",
+  "jump.remoteMainWorkspaceDetail": "The main window already shows this remote Bot workspace",
+  "jump.mainWindowFocusFailed": "Could not focus the main window.",
+  "jump.openBotWindowFailed": "Failed to open the Bot window.",
+  "jump.remoteBotWindowError": "Could not open the remote Bot window: {message}",
+  "jump.remoteBotWindowNotFoundDetail": "No desktop window found for this remote Bot",
+  "jump.remoteBotWindowNotFound": "Could not open the remote Bot window: no desktop window found for this remote Bot.",
+  "jump.remoteFocusDetail": 'The terminal on remote server "{server}" cannot be focused directly from this machine',
+  "jump.remoteFocusUnavailable": 'Cannot focus the remote terminal directly: switch to remote server "{server}" in Orca, then open the workspace or session manually.',
+  "jump.missingTerminalId": "The terminal target is missing terminalId.",
+  "jump.noTerminalFocus": "This version of Orca does not provide terminal.focus",
+  "jump.terminalFocusUnsupported": "This version of Orca does not support terminal.focus, and the target has no workspace to open.",
+  "jump.terminalFocusNotAppliedDetail": "terminal.focus did not take effect (a newer focus request may have superseded it)",
+  "jump.focusNotApplied": "Orca did not focus the target terminal; retry or open it directly in Orca.",
+  "jump.focusTerminalError": "Could not focus the terminal: {message}",
+  "jump.noWorkspaceOpen": "This version of Orca does not provide workspace.open, so the workspace cannot be opened.",
+  "jump.fallbackWorkspaceDetail": "Fell back to opening the workspace",
+  "jump.openWorkspaceError": "Could not open the workspace: {message}",
+  "jump.host.not_permitted": "Orca does not allow this plugin to perform this jump.",
+  "jump.host.unknown_method": "This version of Orca does not support this jump method.",
+  "jump.host.capability_denied": "Missing workspace:write permission; cannot jump.",
+  "jump.host.unavailable": "Orca is temporarily unavailable; please retry later.",
+  "jump.host.timeout": "Orca timed out responding; please retry.",
+  "jump.host.default": "Orca jump call failed.",
+  "cli.error.notFound": "Could not find the orca CLI. Add orca to PATH or set ORCA_CLI_COMMAND.",
+  "cli.error.notFoundLaunch": "Could not start the orca CLI.",
+  "cli.error.timeout": "The orca CLI timed out.",
+  "cli.error.outputTooLarge": "The orca CLI output exceeded the limit.",
+  "cli.error.failed": "The orca CLI failed.",
+  "cli.error.exitCode": "orca exited with code {code}",
+  "cli.error.badOutput.bots": "orca bot list returned a malformed bot list.",
+  "cli.error.badOutput.items": "orca bot item list returned a malformed item list.",
+  "cli.error.badOutput.chats": "orca bot chats returned a malformed chat list.",
+  "cli.error.badOutput.plugins": "orca plugin list returned a malformed plugin list.",
+  "cli.error.badOutput.generic": "orca returned output that could not be parsed.",
+  "cli.error.invalidBot": "No Orca Bot name was specified.",
+  "cli.error.invalidChat": "The chat id is empty.",
+  "cli.error.invalidPlugin": "No plugin key was specified.",
+  "cli.error.invalidEnvironment": "No remote server selector was specified.",
+  "cli.error.invalidEnvironmentSelector": "Invalid remote server selector: it must not be empty or start with -, and must not contain whitespace, control characters or path separators.",
+  "cli.error.invalidWindowKey": "Invalid window key: only letters, digits and . _ : - are allowed, and it must not start with -.",
+  "cli.error.invalidBotName": "Invalid Bot name: it must not be empty, start with - or contain control characters, and must be at most 256 characters.",
+  "cli.error.invalidChatLeadingDash": "Invalid chat id: it must not start with -.",
+  "cli.error.badOutput.windows": "orca window list returned a malformed window list.",
+  "cli.error.badOutput.environments": "orca environment list returned a malformed server list.",
+  "cli.error.badOutput.worktrees": "orca worktree ps returned a malformed worktree list.",
+  "bot.errorSeparator": "; ",
+  "bot.error.invalidRemoteSelector": "Invalid remote server selector",
+  "error.codeSuffix": " ({code})",
+  "tracker.terminalAgent": "Terminal Agent",
+  "tracker.remotePrefix": "Remote {server} · ",
+  "tracker.unnamedBotChat": "Untitled Bot chat",
+  "tracker.botChatSubtitle": "Bot chat · {name}",
+  "tracker.botItemFallbackTitle": "{name} item #{number}",
+  "helper.steps.targetFallback": "the Helper executable",
+  "helper.steps.mac.0": "Open System Settings → Privacy & Security, find the blocked orca-agent-island-helper at the bottom of Security, and click “Open Anyway”.",
+  "helper.steps.mac.1": "If it is still blocked, open Terminal and run: xattr -dr com.apple.quarantine {quoted} (removes the download quarantine flag).",
+  "helper.steps.mac.2": "Return to the Agent Island console and click “Re-detect / start helper” to confirm {target} can start.",
+  "helper.steps.win.0": "Open Windows Security → Virus & threat protection → Protection history, find the blocked orca-agent-island-helper, and choose “Allow on device”.",
+  "helper.steps.win.1": 'If “Windows protected your PC” (SmartScreen) appears, click “More info” → “Run anyway”; if you trust this plugin you can also run in an elevated PowerShell: Add-MpPreference -ExclusionPath "{dir}".',
+  "helper.steps.win.2": "Return to the Agent Island console and click “Re-detect / start helper” to confirm {target} can start.",
+  "helper.steps.macChmod.0": 'Open Terminal and run: chmod +x "{path}".',
+  "helper.steps.macChmod.1": "Return to the Agent Island console and click “Re-detect / start helper”.",
+  "helper.error.binaryMissing.title": "Helper executable not found",
+  "helper.error.binaryMissing.message": "The Helper file does not exist; it may not be downloaded yet or was cleaned up. Download and enable the floating island again.",
+  "helper.error.pathPrefix": "Path: {path}",
+  "helper.error.macNotExecutable.title": "Helper is not executable",
+  "helper.error.macNotExecutable.message": "The current user cannot execute this Helper file; check the file permissions and try again.",
+  "helper.error.spawnFailed.title": "Could not start the Helper process",
+  "helper.error.spawnFailed.message": "Error starting the Helper: {detail}",
+  "helper.error.readyTimeout.title": "Helper startup timed out",
+  "helper.error.readyTimeout.message": "The Helper started but did not send a ready handshake within the time limit. Click “Re-detect / start helper”.",
+  "helper.error.gatekeeper.title": "macOS Gatekeeper blocked the unsigned Helper",
+  "helper.error.gatekeeper.message": "The Helper is not notarized by Apple, so Gatekeeper blocks it and ends the process on first launch. Allow it using the three steps below, then retry.",
+  "helper.error.smartScreen.title": "Windows SmartScreen blocked the unsigned Helper",
+  "helper.error.defender.title": "Windows Defender / antivirus blocked the unsigned Helper",
+  "helper.error.accessDenied.title": "Windows denied access to the unsigned Helper",
+  "helper.error.windowsBlocked.message": "The Helper has no commercial code signature, so SmartScreen, Defender or a permission policy may block it on first launch. Allow it using the three steps below, then retry.",
+  "helper.error.helperExited.title": "Helper exited unexpectedly",
+  "helper.error.helperExited.message": "The Helper did not become ready after starting ({exit}).",
+  "helper.error.helperExited.detailSuffix": " Details: {detail}",
+  "helper.error.exitCode": "exit code {code}",
+  "helper.error.signal": "signal {signal}",
+  "helper.error.exitedEarly": "process exited early",
+  "helper.error.customPathMissing.title": "Custom Helper path does not exist",
+  "helper.error.customPathMissing.messageWithPath": "The custom Helper path does not exist: {path}. Check the path, or clear this setting to use the downloaded build.",
+  "helper.error.customPathMissing.message": "The custom Helper path does not exist; check it or clear this setting to use the downloaded build.",
+  "helper.error.customPathNotExecutable.title": "Custom Helper path is not executable",
+  "helper.error.customPathNotExecutable.messageWithPath": "This path is not an executable file, or the current user has no permission to run it: {path}.",
+  "helper.error.customPathNotExecutable.message": "The custom Helper path is not executable.",
+  "helper.error.unsupported.title": "Desktop floating-island Helper is not supported on this platform yet",
+  "helper.error.unsupported.message": "v0.1 only provides Helpers for Windows x64, macOS Apple Silicon (arm64) and macOS Intel (x64). The plugin still works through the status bar, console and system notifications.",
+  "helper.error.cacheDirUnknown.title": "Could not determine the Helper cache directory",
+  "helper.error.cacheDirUnknown.message": "LOCALAPPDATA or HOME is missing, so the user cache directory cannot be located.",
+  "helper.error.cacheDirUnknown.messageShort": "LOCALAPPDATA or HOME is missing.",
+  "helper.error.manifestCache.title": "Built-in SHA-256 manifest unavailable",
+  "helper.error.manifestCache.message": "The cached Helper cannot be verified against the built-in SHA-256 manifest (digest is empty or invalid) and will not run. Check the release manifest or set a custom helperBinaryPath.",
+  "helper.error.cacheChecksum.title": "Cached Helper verification failed",
+  "helper.error.cacheChecksum.message": "The cached Helper does not match the built-in SHA-256 manifest; the file was deleted and will not run. Download it again.",
+  "helper.error.manifestDownload.message": "The built-in SHA-256 manifest for this version is empty or invalid (placeholder); unverified files will not be downloaded or executed. Set a custom helperBinaryPath to a local build, or check the release manifest.",
+  "helper.error.cacheMkdir.title": "Could not create the Helper cache directory",
+  "helper.error.cacheMkdir.message": "Failed to create the cache directory: {detail}",
+  "helper.error.cacheTempWrite.title": "Could not write the temporary file",
+  "helper.error.cacheTempWrite.message": "Failed to save the downloaded file: {detail}",
+  "helper.error.downloadChecksum.title": "Helper SHA-256 verification failed",
+  "helper.error.downloadChecksum.message": "The downloaded file SHA-256 does not match the built-in manifest; the temporary file was deleted immediately and will not run. The download may have been tampered with, or the Release asset may not match the plugin version.",
+  "helper.error.cacheSave.title": "Could not save the Helper",
+  "helper.error.cacheSave.message": "Failed to move the verified file: {detail}",
+  "helper.error.downloadTimeout.title": "Helper download timed out",
+  "helper.error.downloadTimeout.message": "The download did not finish within {seconds} seconds; check the network and retry.",
+  "helper.error.downloadFailed.title": "Failed to download the Helper",
+  "helper.error.downloadFailed.message": "Error downloading the Helper: {detail}",
+  "helper.error.preSpawnChecksum.message": "When re-checked before launch, the cached Helper did not match the built-in SHA-256 manifest; the file was deleted and will not run. Download it again.",
+  "helper.error.downloadUntrusted.message": "The download URL is not trusted; the request was refused.",
+  "helper.error.redirectMissing.message": "GitHub Releases returned HTTP {status} without a redirect location.",
+  "helper.error.redirectTooMany.message": "Too many download redirects (more than {max}); refusing to continue.",
+  "helper.error.redirectInvalid.message": "The download redirect location is invalid; refusing to continue.",
+  "helper.error.redirectUntrusted.message": "The download was redirected to an untrusted address; refusing to continue: {origin}",
+  "helper.error.downloadHttp.message": "GitHub Releases returned HTTP {status}{statusText}. Check the network connection or retry later.",
+  "helper.error.downloadTooLarge.title": "Downloaded Helper is too large",
+  "helper.error.downloadTooLarge.message": "The download exceeds the size limit; saving and execution were refused.",
+  "helper.error.downloadEmpty.title": "Downloaded Helper is empty",
+  "helper.error.downloadEmpty.message": "The download was a 0-byte file; saving and execution were refused.",
+  "helper.error.report.title": "Helper reported an error",
+  "helper.error.exitedAfterReady.title": "Helper exited",
+  "helper.error.exitedAfterReady.message": "The Helper process exited unexpectedly ({exit}). The plugin fell back to the status bar + console + system notifications; click “Re-detect / start helper” to retry.",
+  "item.tokens.one": "{count} token",
+  "item.tokens.other": "{count} tokens",
+  "item.messages.one": "{count} message",
+  "item.messages.other": "{count} messages",
+  "items.subtitle.one": "{total} item",
+  "items.subtitle.other": "{total} items",
+  "bot.monitored.bots.one": "Monitoring {bots} bot",
+  "bot.monitored.bots.other": "Monitoring {bots} bots",
+  "bot.monitored.items.one": "{items} visible item",
+  "bot.monitored.items.other": "{items} visible items",
+  "helper.steps.pathFallback": "Helper path",
+  "helper.error.exitNone": "no exit information",
+  "settings.sortMode": "Default sort order",
+  "settings.sortModeHint.status-recent": "Needs you (blocked/waiting) > Working > Unread done/failed > Read history; ties sorted by most recent activity.",
+  "settings.sortModeHint.unread-first": "Needs you > Unread done/failed > Working > Read history; ties sorted by most recent activity.",
+  "settings.sortModeHint.recent": "Needs you first; everything else sorted by most recent activity.",
+  "settings.capsuleHistoryWindow": "Island capsule history window",
+  "settings.capsuleHistoryHint.24h": "The island capsule hides read done/failed records older than 24 hours; active and unread items are always kept.",
+  "settings.capsuleHistoryHint.7d": "The island capsule hides read done/failed records older than 7 days; active and unread items are always kept.",
+  "settings.capsuleHistoryHint.all": "The island capsule shows all read history; active and unread items are always kept.",
+  "item.remoteBadge": "Remote · {host}",
+  "settings.remoteMonitor": "Remote server monitoring",
+  "settings.remoteMonitorHintOn": "Polls paired Remote Orca Servers read-only through the local orca CLI for remote workspaces and bots; offline servers back off independently at 30/60/120 seconds.",
+  "settings.remoteMonitorHintOff": "Disabled: remote server workspaces and remote bots are not polled.",
+  "remote.title": "Remote servers",
+  "remote.serverFallback": "Remote server",
+  "remote.pillOff": "Off",
+  "remote.pillNone": "None",
+  "remote.pillOnline": "{online}/{total} online",
+  "remote.agentsCount": "{count} agents",
+  "remote.consecutiveFailures": "{count} consecutive failures",
+  "remote.nextRetryLabel": "Next retry",
+  "remote.noAgents": "No remote agents yet",
+  "remote.hint.noServer": "No paired Remote Orca Server found yet.",
+  "remote.hint.disabled": "Disabled: remote Orca Server workspaces and remote bots are not polled.",
+  "remote.hint.noServerError": "No paired Remote Orca Server found yet; error: {error}",
+  "remote.hint.onlineSummary": "{online}/{total} servers online",
+  "remote.hint.counts": "Remote agents {agents} · Remote bots {bots}",
+  "remote.hint.throttled": "Island hidden and Orca in foreground: throttled to {seconds}s",
+  "remote.hint.lastPolled": 'Last polled <span data-remote-relative-ts="{ts}">{relative}</span>',
+  "remote.hint.neverPolled": "Not polled yet",
+  "remote.hint.error": "Error: {error}",
+  "remote.state.online": "Online",
+  "remote.state.backoff": "Backing off",
+  "remote.state.offline": "Offline",
+  "remoteBots.title": "Remote Bot avatars",
+  "remoteBots.hint": "Choose a local Orca mascot and background colour for remote Bots; when unset, the Bot-synced avatar is used automatically, otherwise the dedicated Bot glyph is shown.",
+  "remoteBots.changeAvatar": "Change avatar",
+  "remoteBots.resetAuto": "Reset to auto",
+  "remoteBots.pickerNoMascots": "No local Orca mascots available; install some to change avatars and background colours.",
+  "remoteBots.mascotGroup": "Local Orca mascots",
+  "remoteBots.swatchGroup": "Mascot background colours",
+  "remoteBots.selectMascot": "Select mascot {id}",
+  "remoteBots.currentSuffix": " (current)",
+  "remoteBots.swatchLabel": "Background colour {color}",
+  "remoteBots.errorFallback": "Failed to change the remote Bot avatar.",
+  "remoteBots.requestFailed": "Request failed: {detail}",
+  "remoteBots.failedWith": "Failed to change the remote Bot avatar: {message}",
+  "remoteBots.invalidMascot": "Invalid local mascot.",
+  "remoteBots.noMascotForColor": "No local Orca mascots available; cannot set a background colour.",
+  "remoteBots.errorInvalidInput": "invalid_input: Invalid parameter format.",
+  "remoteBots.errorInvalidKey": "invalid_key: Invalid remote Bot identifier.",
+  "remoteBots.errorMissingAvatar": "invalid_avatar: Missing avatar parameter.",
+  "remoteBots.errorInvalidColor": "invalid_avatar_color: Background colour must be #rrggbb or null.",
+  "remoteBots.errorInvalidMascot": "invalid_avatar: Avatar must be a valid local mascot (mascot:<ID>).",
+  "remoteBots.errorTooManyOverrides": "too_many_overrides: Remote Bot avatar overrides reached the limit ({max}).",
+  "notify.remoteFailedTitle": "Remote Agent failed{server}: {title}",
+  "notify.remoteDoneTitle": "Remote Agent finished{server}: {title}",
+  "notify.remoteFailedBody": "The remote task did not finish; click Agent Island for details.",
+  "notify.remoteDoneBody": "The remote task finished; click Agent Island for details.",
+  "notify.remoteServerSuffix": " ({host})",
+  "notify.remoteAgentFallback": "Remote Agent"
+};
+var KO = {
+  "lang.label": "인터페이스 언어",
+  "lang.hint": "콘솔, 상태 표시줄, 데스크톱 알림 및 플로팅 아일랜드 Helper의 표시 언어입니다. 기본값은 중국어 간체입니다.",
+  "topbar.running": "플로팅 아일랜드 실행 중",
+  "topbar.degraded": "저하 모드",
+  "topbar.subtitle": "v0.1.1 · 프로토콜 v{version} · {platform}",
+  "topbar.refresh": "상태 새로고침",
+  "topbar.refreshing": "새로고침 중…",
+  "notice.dismiss": "알림 닫기",
+  "banner.text": "데스크톱 플로팅 아일랜드 Helper가 실행 중이 아닙니다. 상태 표시줄 카운트, 이 콘솔 및 시스템 알림은 계속 사용할 수 있습니다.",
+  "banner.viewHelper": "Helper 보기",
+  "kpi.working": "실행 중",
+  "kpi.workingSub": "작업 실행 중",
+  "kpi.workingSubIdle": "실행 중인 Agent 없음",
+  "kpi.needsYou": "확인 필요",
+  "kpi.needsYouSub": "확인 필요 {blocked} · 대기 {waiting}",
+  "kpi.done": "완료",
+  "kpi.unreadSub": "읽지 않음 {count}개",
+  "kpi.allSeen": "모두 확인함",
+  "kpi.failed": "실패",
+  "kpi.failedHint": "실패 원인을 확인하세요",
+  "kpi.failedNone": "실패 없음",
+  "item.untitled": "제목 없는 작업",
+  "item.unread": "읽지 않음",
+  "item.jump": "이동",
+  "item.markRead": "읽음으로 표시",
+  "group.attention": "처리 필요",
+  "group.working": "실행 중",
+  "group.finished": "완료 및 실패",
+  "items.empty": "플로팅 아일랜드가 조용합니다. 현재 실행 중이거나 확인이 필요하거나 완료된 Agent / Bot 항목이 없습니다.",
+  "items.title": "실시간 개요",
+  "items.subtitleBot": " · Orca Bot 포함",
+  "items.dismissAll": "모두 읽음으로 표시({count})",
+  "settings.title": "플로팅 아일랜드 제어",
+  "sortMode.status-recent": "상태 및 최근 활동순",
+  "sortMode.unread-first": "읽지 않은 항목 우선",
+  "sortMode.recent": "최근 활동순만",
+  "history.24h": "최근 24시간",
+  "history.7d": "최근 7일",
+  "history.all": "전체 기록",
+  "settings.on": "켜짐",
+  "settings.off": "꺼짐",
+  "settings.enableIsland": "플로팅 아일랜드 사용",
+  "settings.enableIslandHintOn": "마스터 스위치가 켜져 있습니다. Helper 실행 중에는 표시 시점에 따라 자동으로 표시/숨김됩니다.",
+  "settings.enableIslandHintOff": "꺼짐: 데스크톱 플로팅 창을 표시하지 않습니다. 상태 표시줄, 콘솔 및 시스템 알림은 계속 사용할 수 있습니다.",
+  "settings.visibility": "표시 시점",
+  "settings.visibilityHint.when-minimized": "Orca 창이 최소화되거나 가려진 경우에만 플로팅 아일랜드를 표시합니다.",
+  "settings.visibilityHint.when-unfocused": "Orca가 화면에 있지만 포커스를 잃었을 때 플로팅 아일랜드를 표시합니다.",
+  "settings.visibilityHint.always": "Orca가 포그라운드에 있든 없든 항상 플로팅 아일랜드를 표시합니다.",
+  "settings.dock": "도킹 위치",
+  "settings.dockHint.left": "플로팅 아일랜드가 화면 왼쪽 가장자리에 붙습니다.",
+  "settings.dockHint.right": "플로팅 아일랜드가 화면 오른쪽 가장자리에 붙습니다.",
+  "settings.dockHint.top": "플로팅 아일랜드가 화면 상단 중앙에 붙습니다.",
+  "settings.dockHint.bottom": "플로팅 아일랜드가 화면 하단 중앙에 붙습니다.",
+  "settings.dockHint.custom": "현재 사용자 지정 드래그 위치({x}, {y})입니다. 도킹 가장자리를 선택하거나 중앙으로 재설정하면 다시 붙습니다.",
+  "settings.resetPosition": "중앙으로 재설정",
+  "settings.scale": "플로팅 아일랜드 크기",
+  "settings.scaleHint": "데스크톱 플로팅 아일랜드의 표시 크기를 조정합니다(60%–130%, 기본 80%). 드래그하면 즉시 적용됩니다.",
+  "settings.reset": "재설정",
+  "settings.botMonitor": "Orca Bot 모니터링",
+  "settings.notifications": "시스템 알림",
+  "settings.notificationsHintOn": "Agent가 완료, 실패 또는 확인이 필요하거나 Bot이 결정을 요청할 때 시스템 알림을 보냅니다.",
+  "settings.notificationsHintOff": "꺼짐: 시스템 알림을 보내지 않습니다.",
+  "visibility.when-minimized": "Orca 최소화 시에만",
+  "visibility.when-unfocused": "Orca 포커스 상실 시",
+  "visibility.always": "항상 표시",
+  "dock.left": "왼쪽",
+  "dock.right": "오른쪽",
+  "dock.top": "상단",
+  "dock.bottom": "하단",
+  "state.working": "실행 중",
+  "state.blocked": "확인 필요",
+  "state.waiting": "대기 중",
+  "state.done": "완료",
+  "state.failed": "실패",
+  "phase.idle": "다운로드 안 됨",
+  "phase.downloading": "다운로드 중",
+  "phase.verifying": "검증 중",
+  "phase.ready": "준비됨",
+  "phase.starting": "시작 중",
+  "phase.running": "실행 중",
+  "phase.stopped": "중지됨",
+  "phase.error": "오류",
+  "helper.title": "데스크톱 플로팅 아일랜드 Helper",
+  "helper.running": "실행 중",
+  "helper.notRunning": "실행 안 됨",
+  "helper.platform": "플랫폼",
+  "helper.version": "버전",
+  "helper.source": "출처",
+  "helper.processState": "프로세스 상태",
+  "helper.executable": "실행 파일",
+  "helper.manifest": "내장 SHA-256 목록",
+  "helper.unsupportedSuffix": " (지원되지 않음)",
+  "helper.manifestUnavailable": "사용 불가 — 내장 SHA-256 목록이 비어 있거나 유효하지 않음",
+  "helper.manifestWarningStrong": "내장 SHA-256 검증 목록을 사용할 수 없음: ",
+  "helper.manifestWarningText": "현재 버전의 내장 SHA-256 검증 목록이 비어 있거나 유효하지 않습니다. “플로팅 아일랜드 다운로드 및 사용”을 클릭하면 명확히 안내하고 다운로드를 거부하며, 검증되지 않은 파일은 절대 다운로드하거나 실행하지 않습니다. 릴리스 목록을 확인하거나 아래에 로컬에서 빌드한 Helper 경로를 입력해 디버그하세요.",
+  "helper.downloadWithCustom": "플로팅 아일랜드 사용",
+  "helper.download": "플로팅 아일랜드 다운로드 및 사용",
+  "helper.downloading": "다운로드 중…",
+  "helper.verifying": "SHA-256 검증 중…",
+  "helper.starting": "시작 중…",
+  "helper.processing": "처리 중…",
+  "helper.restart": "Helper 재시작",
+  "helper.redetect": "다시 감지 / Helper 시작",
+  "helper.pathLabel": "사용자 지정 Helper 경로(고급)",
+  "helper.pathPlaceholder": "예: C:\\Tools\\orca-agent-island-helper.exe 또는 /usr/local/bin/orca-agent-island-helper",
+  "helper.savePath": "경로 저장",
+  "helper.clear": "지우기",
+  "helper.pathHint": "값이 있으면 해당 실행 파일을 직접 사용하고 다운로드와 SHA-256 검증을 건너뜁니다(로컬 자체 빌드 디버그 전용). 비워 두면 검증된 캐시 버전을 사용합니다.",
+  "helper.pathDirty": " 저장하지 않은 변경 사항이 있습니다.",
+  "helper.degradedStrong": "저하 모드 설명: ",
+  "helper.degradedText": "Helper가 데스크톱 플로팅 창을 그립니다. Helper가 실행되지 않아도 Agent Island는 상태 표시줄 카운트, 이 콘솔 및 시스템 알림으로 계속 작동합니다. 목록 항목을 클릭하면 해당 터미널, 작업 공간 또는 Bot 대화로 이동합니다.",
+  "helper.unsignedStepsTitle": "서명되지 않은 바이너리 허용 단계",
+  "platform.unsupported": "지원되지 않는 플랫폼",
+  "source.custom": "사용자 지정 경로",
+  "source.cache": "캐시 버전(검증됨)",
+  "source.none": "아직 준비되지 않음",
+  "target.terminal": "터미널로 이동",
+  "target.workspace": "작업 공간 열기",
+  "target.botChat": "Bot 대화 열기",
+  "bot.disabled": "꺼짐: orca bot 목록을 폴링하지 않습니다.",
+  "bot.pollError": "폴링 오류: {error}",
+  "bot.lastSuccess": " (마지막 성공 {time})",
+  "bot.throttled": "플로팅 아일랜드가 숨겨지고 Orca가 포그라운드임: 적응형으로 {seconds}초로 주기 완화",
+  "bot.lastPolled": "마지막 폴링 {time}",
+  "bot.neverPolled": "아직 폴링하지 않음",
+  "elapsed.sec": "{n}초",
+  "elapsed.minSec": "{m}분 {s}초",
+  "elapsed.min": "{m}분",
+  "elapsed.hourMin": "{h}시간 {m}분",
+  "elapsed.hour": "{h}시간",
+  "elapsed.dayHour": "{d}일 {h}시간",
+  "elapsed.day": "{d}일",
+  "rel.soon": "곧",
+  "rel.inMin": "{n}분 후",
+  "rel.inHour": "{n}시간 후",
+  "rel.inDay": "{n}일 후",
+  "rel.justNow": "방금",
+  "rel.secAgo": "{n}초 전",
+  "rel.minAgo": "{n}분 전",
+  "rel.hourAgo": "{n}시간 전",
+  "rel.dayAgo": "{n}일 전",
+  "footer.privacy": "Agent Island는 어떤 데이터도 수집하지 않습니다. 텔레메트리 없음, 패널 외부 링크 없음, 네트워크 수신 포트 없음. Worker는 로컬 stdin/stdout NDJSON으로만 Helper와 통신합니다.",
+  "loading.connectTitle": "Agent Island worker에 연결할 수 없습니다",
+  "loading.retry": "연결 다시 시도",
+  "loading.emptyTitle": "상태 없음",
+  "loading.emptyText": "worker가 아직 상태를 반환하지 않았습니다. 다시 시도를 클릭하세요.",
+  "loading.title": "Agent Island 로드 중…",
+  "loading.text": "플러그인 worker에서 현재 상태를 가져오는 중입니다.",
+  "fatal.noOrcaTitle": "Orca 안에서 이 콘솔을 여세요",
+  "fatal.noOrcaText": "Agent Island 콘솔은 샌드박스로 보호되는 Orca 패널이며, 상태를 읽으려면 Orca 플러그인 시스템을 통해 로드되어야 합니다.",
+  "panel.unknownError": "알 수 없는 오류",
+  "panel.invalidState": "worker가 반환한 상태 형식이 유효하지 않습니다.",
+  "panel.requestFailed": "요청 실패: {detail}",
+  "panel.saveSettingsFailed": "설정 저장에 실패했습니다.",
+  "panel.islandOn": "플로팅 아일랜드가 켜졌습니다.",
+  "panel.islandOff": "플로팅 아일랜드가 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).",
+  "panel.toggleIslandFailed": "플로팅 아일랜드 전환에 실패했습니다.",
+  "panel.scaleFailed": "플로팅 아일랜드 크기 조정에 실패했습니다.",
+  "panel.scaleReset": "플로팅 아일랜드 크기가 {percent}%로 재설정되었습니다.",
+  "panel.scaleSaveFailed": "플로팅 아일랜드 크기 저장에 실패했습니다.",
+  "panel.positionReset": "도킹 가장자리 중앙으로 재설정되었습니다.",
+  "panel.positionResetFailed": "플로팅 아일랜드 위치 재설정에 실패했습니다.",
+  "panel.pathSaved": "사용자 지정 Helper 경로가 저장되었습니다.",
+  "panel.pathCleared": "사용자 지정 Helper 경로가 지워졌습니다.",
+  "panel.pathSaveFailed": "Helper 경로 저장에 실패했습니다.",
+  "panel.pathClearedCache": "사용자 지정 Helper 경로가 지워져 캐시 버전을 다시 사용합니다.",
+  "panel.pathClearFailed": "Helper 경로 지우기에 실패했습니다.",
+  "panel.helperStarted": "데스크톱 플로팅 아일랜드가 시작되었습니다.",
+  "panel.helperStartFailed": "Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.",
+  "panel.helperRestarted": "Helper가 시작되었습니다.",
+  "panel.helperRestartFailed": "Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.",
+  "panel.refreshed": "Agent 및 Bot 상태를 새로고침했습니다.",
+  "panel.dismissFailed": "읽지 않음 항목 지우기에 실패했습니다.",
+  "panel.jumpPartial": "이동했지만 일부 단계가 완료되지 않았습니다: {detail}",
+  "panel.jumped": "대상 위치로 이동했습니다.",
+  "panel.jumpFailed": "이동에 실패했습니다.",
+  "panel.visibilitySet": "표시 시점을 다음으로 설정했습니다: “{label}”",
+  "panel.dockSet": "도킹 위치를 다음으로 설정했습니다: “{label}”",
+  "panel.languageSet": "인터페이스 언어를 다음으로 전환했습니다: “{label}”",
+  "panel.sortModeSet": "정렬 규칙을 다음으로 설정했습니다: “{label}”",
+  "panel.remoteMonitorOn": "원격 서버 모니터링을 켰습니다.",
+  "panel.remoteMonitorOff": "원격 서버 모니터링을 껐습니다.",
+  "panel.capsuleHistorySet": "플로팅 아일랜드 캡슐 기록 범위를 다음으로 설정했습니다: “{label}”",
+  "panel.botMonitorOn": "Orca Bot 모니터링이 켜졌습니다.",
+  "panel.botMonitorOff": "Orca Bot 모니터링이 꺼졌습니다.",
+  "panel.notificationsOn": "시스템 알림이 켜졌습니다.",
+  "panel.notificationsOff": "시스템 알림이 꺼졌습니다.",
+  "statusBar.needsYou": "{count} 확인 필요",
+  "statusBar.done": "{count} 완료",
+  "statusBar.working": "{count} 실행 중",
+  "statusBar.text": "Island · {parts}",
+  "statusBar.running": "플로팅 아일랜드 실행 중",
+  "statusBar.offSuffix": " · 플로팅 아일랜드 꺼짐",
+  "statusBar.tooltip": "Agent Island · {helper}{off} · 클릭하여 플로팅 아일랜드 표시 전환",
+  "summary.downloading": "Helper 다운로드 중…",
+  "summary.verifying": "SHA-256 검증 중…",
+  "summary.starting": "Helper 시작 중…",
+  "summary.running": "실행 중",
+  "summary.ready": "준비됨(실행 안 됨)",
+  "summary.stopped": "중지됨",
+  "summary.error": "오류",
+  "summary.unsupported": "현재 플랫폼 미지원",
+  "summary.manifestUnavailable": "검증 목록 사용 불가",
+  "summary.idleManifest": "다운로드 안 됨 · 검증 목록 사용 불가",
+  "summary.idleNone": "다운로드 안 됨",
+  "summary.idleNotRunning": "실행 안 됨",
+  "notify.agentFailedTitle": "Agent 실패: {title}",
+  "notify.agentFailedBody": "작업이 완료되지 않았습니다. Agent Island를 클릭해 자세히 보세요.",
+  "notify.agentDoneTitle": "Agent 완료: {title}",
+  "notify.agentDoneBody": "작업이 완료되었습니다. Agent Island를 클릭해 자세히 보세요.",
+  "notify.agentBlockedTitle": "Agent 확인 필요: {title}",
+  "notify.agentWaitingTitle": "Agent 입력 대기 중: {title}",
+  "notify.agentAttentionBody": "Agent Island를 클릭해 해당 터미널로 이동하세요.",
+  "notify.botName": 'Orca Bot "{name}"',
+  "notify.botFallback": "Orca Bot",
+  "notify.botNeedsYouTitle": "{bot} 확인 필요{number}",
+  "notify.botNeedsYouBody": "확인이 필요한 항목이 있습니다. Agent Island를 클릭해 확인하세요.",
+  "command.toggleOff": "Agent Island 플로팅 아일랜드가 꺼졌습니다(상태 표시줄과 콘솔은 계속 사용 가능).",
+  "command.toggleOn": "Agent Island 플로팅 아일랜드가 켜졌습니다.",
+  "command.toggleOnDegraded": "Agent Island가 켜졌지만 데스크톱 플로팅 아일랜드가 실행되지 않았습니다: {summary}",
+  "command.helperRestarted": "데스크톱 플로팅 아일랜드 Helper가 재시작되었습니다.",
+  "command.helperNotStarted": "Helper가 시작되지 않았습니다: {detail}",
+  "command.refreshed": "Agent Island 새로고침됨: 확인 필요 {needsYou}, 실행 중 {working}, 완료 미확인 {unreadDone}, 항목 {total}.",
+  "command.consoleNotFound": "로드된 Agent Island 플러그인 key를 찾을 수 없습니다. 오른쪽 사이드바의 Agent Island 아이콘을 클릭해 콘솔을 여세요.",
+  "command.consoleOpened": "오른쪽 사이드바에서 Agent Island 콘솔을 열었습니다.",
+  "command.consoleOpenFailed": "콘솔을 자동으로 열 수 없습니다({detail}). 오른쪽 사이드바의 Agent Island 아이콘을 클릭하세요.",
+  "error.actionFailed": "작업 실패: {detail}",
+  "error.jumpFailed": "이동 실패: {detail}",
+  "error.itemNotFound": "항목이 존재하지 않거나 이미 종료되었습니다.",
+  "error.noTarget": "이 항목에는 이동할 대상이 없습니다.",
+  "error.missingVisible": "visible 매개변수가 없습니다.",
+  "error.invalidParams": "매개변수 형식이 유효하지 않습니다.",
+  "error.idRequired": "id는 비어 있지 않은 문자열이어야 합니다.",
+  "error.allBoolean": "all은 불리언이어야 합니다.",
+  "error.missingItemId": "항목 id가 없습니다.",
+  "error.invalidThemeInput": "invalid_input: 매개변수 형식이 유효하지 않습니다.",
+  "error.invalidThemeMode": "invalid_input: mode는 light 또는 dark여야 합니다.",
+  "error.helperStartFailed": "Helper가 시작되지 않았습니다. 아래 상태와 오류 안내를 확인하세요.",
+  "error.helperNotStarted": "Helper가 시작되지 않았습니다. 아래 상태와 오류 안내를 확인하세요.",
+  "error.degradedReason": "데스크톱 플로팅 아일랜드 Helper가 실행 중이 아닙니다({summary}). 상태 표시줄, 콘솔 및 시스템 알림은 계속 작동합니다.",
+  "error.degradedWithError": "{title}: {message}",
+  "settingsError.invalid": "설정 매개변수 형식이 유효하지 않습니다.",
+  "settingsError.unknown": "알 수 없는 설정 항목: {key}",
+  "settingsError.visibility": "표시 시점은 when-minimized, when-unfocused 또는 always여야 합니다.",
+  "settingsError.dockEdge": "도킹 가장자리는 left, right, top 또는 bottom이어야 합니다.",
+  "settingsError.boolean": "{key}는 불리언이어야 합니다.",
+  "settingsError.pathString": "helperBinaryPath는 문자열이어야 합니다.",
+  "settingsError.pathTooLong": "Helper 경로가 너무 깁니다.",
+  "settingsError.scale": "플로팅 아일랜드 크기는 0.6에서 1.3 사이여야 합니다.",
+  "settingsError.sortMode": "정렬 규칙은 status-recent, unread-first 또는 recent여야 합니다.",
+  "settingsError.capsuleHistoryWindow": "플로팅 아일랜드 캡슐 기록 범위는 24h, 7d 또는 all이어야 합니다.",
+  "settingsError.language": "인터페이스 언어는 en, zh-CN, ko 또는 ja여야 합니다.",
+  "settingsError.empty": "업데이트할 설정 항목이 없습니다.",
+  "jump.invalidTarget": "점프 대상이 유효하지 않습니다. 터미널, 작업 공간 또는 Bot 대화 정보가 없습니다.",
+  "jump.windowFocusFailed": "Orca 창을 복원할 수 없습니다.",
+  "jump.openBotChatFailed": "Bot 대화를 열지 못했습니다.",
+  "jump.openBotChatError": "Bot 대화를 열 수 없습니다: {message}",
+  "jump.windowListFailed": "Orca 창 목록을 가져올 수 없습니다.",
+  "jump.botWindowFocusFailed": "Bot 창에 포커스를 맞출 수 없습니다.",
+  "jump.remoteBotChatError": "원격 Bot 대화를 열 수 없습니다: {message}",
+  "jump.remoteMainWorkspaceDetail": "기본 창에 이미 이 원격 Bot 작업 공간이 표시되어 있습니다",
+  "jump.mainWindowFocusFailed": "기본 창에 포커스를 맞출 수 없습니다.",
+  "jump.openBotWindowFailed": "Bot 창을 열지 못했습니다.",
+  "jump.remoteBotWindowError": "원격 Bot 창을 열 수 없습니다: {message}",
+  "jump.remoteBotWindowNotFoundDetail": "이 원격 Bot의 데스크톱 창을 찾을 수 없습니다",
+  "jump.remoteBotWindowNotFound": "원격 Bot 창을 열 수 없습니다: 이 원격 Bot의 데스크톱 창을 찾을 수 없습니다.",
+  "jump.remoteFocusDetail": '원격 서버 "{server}"의 터미널은 이 컴퓨터에서 직접 포커스를 맞출 수 없습니다',
+  "jump.remoteFocusUnavailable": '원격 터미널에 직접 포커스를 맞출 수 없습니다: Orca에서 원격 서버 "{server}"로 전환한 뒤 해당 작업 공간이나 세션을 수동으로 여세요.',
+  "jump.missingTerminalId": "터미널 대상에 terminalId가 없습니다.",
+  "jump.noTerminalFocus": "현재 Orca는 terminal.focus를 제공하지 않습니다",
+  "jump.terminalFocusUnsupported": "현재 Orca 버전은 terminal.focus를 지원하지 않으며 대상에 열 수 있는 작업 공간이 없습니다.",
+  "jump.terminalFocusNotAppliedDetail": "terminal.focus가 적용되지 않았습니다(더 최신 포커스 요청이 덮어썼을 수 있음)",
+  "jump.focusNotApplied": "Orca가 대상 터미널에 포커스를 맞추지 못했습니다. 다시 시도하거나 Orca에서 직접 여세요.",
+  "jump.focusTerminalError": "터미널에 포커스를 맞출 수 없습니다: {message}",
+  "jump.noWorkspaceOpen": "현재 Orca 버전은 workspace.open을 제공하지 않아 작업 공간으로 이동할 수 없습니다.",
+  "jump.fallbackWorkspaceDetail": "작업 공간 열기로 대체했습니다",
+  "jump.openWorkspaceError": "작업 공간을 열 수 없습니다: {message}",
+  "jump.host.not_permitted": "Orca가 이 플러그인의 점프를 허용하지 않습니다.",
+  "jump.host.unknown_method": "현재 Orca 버전은 이 점프 방식을 지원하지 않습니다.",
+  "jump.host.capability_denied": "workspace:write 권한이 없어 점프할 수 없습니다.",
+  "jump.host.unavailable": "Orca를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도하세요.",
+  "jump.host.timeout": "Orca 응답 시간이 초과되었습니다. 다시 시도하세요.",
+  "jump.host.default": "Orca 점프 호출에 실패했습니다.",
+  "cli.error.notFound": "orca 명령줄을 찾을 수 없습니다. orca를 PATH에 추가하거나 ORCA_CLI_COMMAND를 설정하세요.",
+  "cli.error.notFoundLaunch": "orca 명령줄을 시작할 수 없습니다.",
+  "cli.error.timeout": "orca 명령줄 실행 시간이 초과되었습니다.",
+  "cli.error.outputTooLarge": "orca 명령줄 출력이 한도를 초과했습니다.",
+  "cli.error.failed": "orca 명령줄 실행에 실패했습니다.",
+  "cli.error.exitCode": "orca 종료 코드 {code}",
+  "cli.error.badOutput.bots": "orca bot list가 잘못된 Bot 목록을 반환했습니다.",
+  "cli.error.badOutput.items": "orca bot item list가 잘못된 항목 목록을 반환했습니다.",
+  "cli.error.badOutput.chats": "orca bot chats가 잘못된 대화 목록을 반환했습니다.",
+  "cli.error.badOutput.plugins": "orca plugin list가 잘못된 플러그인 목록을 반환했습니다.",
+  "cli.error.badOutput.generic": "orca가 해석할 수 없는 출력을 반환했습니다.",
+  "cli.error.invalidBot": "Orca Bot 이름이 지정되지 않았습니다.",
+  "cli.error.invalidChat": "대화 id가 비어 있습니다.",
+  "cli.error.invalidPlugin": "플러그인 key가 지정되지 않았습니다.",
+  "cli.error.invalidEnvironment": "원격 서버 선택자가 지정되지 않았습니다.",
+  "cli.error.invalidEnvironmentSelector": "원격 서버 선택자가 유효하지 않습니다: 비어 있거나 -로 시작할 수 없으며 공백, 제어 문자 또는 경로 구분자를 포함할 수 없습니다.",
+  "cli.error.invalidWindowKey": "창 key가 유효하지 않습니다: 영문자, 숫자 및 . _ : -만 허용되며 -로 시작할 수 없습니다.",
+  "cli.error.invalidBotName": "Bot 이름이 유효하지 않습니다: 비어 있거나 -로 시작할 수 없고 제어 문자를 포함할 수 없으며 256자를 초과할 수 없습니다.",
+  "cli.error.invalidChatLeadingDash": "대화 id가 유효하지 않습니다: -로 시작할 수 없습니다.",
+  "cli.error.badOutput.windows": "orca window list가 잘못된 창 목록을 반환했습니다.",
+  "cli.error.badOutput.environments": "orca environment list가 잘못된 서버 목록을 반환했습니다.",
+  "cli.error.badOutput.worktrees": "orca worktree ps가 잘못된 작업 트리 목록을 반환했습니다.",
+  "bot.errorSeparator": "; ",
+  "bot.error.invalidRemoteSelector": "유효하지 않은 원격 서버 선택자",
+  "error.codeSuffix": " ({code})",
+  "tracker.terminalAgent": "터미널 Agent",
+  "tracker.remotePrefix": "원격 {server} · ",
+  "tracker.unnamedBotChat": "이름 없는 Bot 대화",
+  "tracker.botChatSubtitle": "Bot 대화 · {name}",
+  "tracker.botItemFallbackTitle": "{name} 항목 #{number}",
+  "helper.steps.targetFallback": "Helper 실행 파일",
+  "helper.steps.mac.0": "「시스템 설정」→「개인정보 보호 및 보안」을 열고 「보안」 하단에서 차단된 orca-agent-island-helper를 찾아 「그래도 열기」를 클릭하세요.",
+  "helper.steps.mac.1": "여전히 차단되면 「터미널」을 열고 다음을 실행하세요: xattr -dr com.apple.quarantine {quoted}(다운로드 격리 표시 제거).",
+  "helper.steps.mac.2": "Agent Island 콘솔로 돌아가 「다시 감지 / Helper 시작」을 클릭하고 {target} 실행 가능 여부를 확인하세요.",
+  "helper.steps.win.0": "「Windows 보안」→「바이러스 및 위협 방지」→「보호 기록」을 열고 차단된 orca-agent-island-helper를 찾아 「기기에서 허용」을 선택하세요.",
+  "helper.steps.win.1": '「Windows가 PC를 보호했습니다」(SmartScreen)가 나타나면 「추가 정보」→「그래도 실행」을 클릭하세요. 이 플러그인을 신뢰한다면 관리자 PowerShell에서 다음을 실행할 수도 있습니다: Add-MpPreference -ExclusionPath "{dir}".',
+  "helper.steps.win.2": "Agent Island 콘솔로 돌아가 「다시 감지 / Helper 시작」을 클릭하고 {target} 실행 가능 여부를 확인하세요.",
+  "helper.steps.macChmod.0": '「터미널」을 열고 다음을 실행하세요: chmod +x "{path}".',
+  "helper.steps.macChmod.1": "Agent Island 콘솔로 돌아가 「다시 감지 / Helper 시작」을 클릭하세요.",
+  "helper.error.binaryMissing.title": "Helper 실행 파일을 찾을 수 없음",
+  "helper.error.binaryMissing.message": "Helper 파일이 없습니다. 아직 다운로드되지 않았거나 삭제되었을 수 있습니다. 플로팅 아일랜드를 다시 다운로드하여 사용하세요.",
+  "helper.error.pathPrefix": "경로: {path}",
+  "helper.error.macNotExecutable.title": "Helper 실행 권한 없음",
+  "helper.error.macNotExecutable.message": "현재 사용자가 이 Helper 파일을 실행할 수 없습니다. 파일 권한을 확인한 후 다시 시도하세요.",
+  "helper.error.spawnFailed.title": "Helper 프로세스를 시작할 수 없음",
+  "helper.error.spawnFailed.message": "Helper 시작 중 오류: {detail}",
+  "helper.error.readyTimeout.title": "Helper 시작 시간 초과",
+  "helper.error.readyTimeout.message": "Helper가 시작되었지만 제한 시간 내에 ready 핸드셰이크를 보내지 않았습니다. 「다시 감지 / Helper 시작」을 클릭하세요.",
+  "helper.error.gatekeeper.title": "macOS Gatekeeper가 서명되지 않은 Helper를 차단했습니다",
+  "helper.error.gatekeeper.message": "Helper가 Apple 공증을 받지 않아 처음 실행할 때 Gatekeeper가 차단하고 프로세스를 종료합니다. 아래 세 단계로 허용한 후 다시 시도하세요.",
+  "helper.error.smartScreen.title": "Windows SmartScreen이 서명되지 않은 Helper를 차단했습니다",
+  "helper.error.defender.title": "Windows Defender / 백신이 서명되지 않은 Helper를 차단했습니다",
+  "helper.error.accessDenied.title": "Windows가 서명되지 않은 Helper에 대한 접근을 거부했습니다",
+  "helper.error.windowsBlocked.message": "Helper에 상용 코드 서명이 없어 처음 실행할 때 SmartScreen, Defender 또는 권한 정책이 차단할 수 있습니다. 아래 세 단계로 허용한 후 다시 시도하세요.",
+  "helper.error.helperExited.title": "Helper가 비정상 종료됨",
+  "helper.error.helperExited.message": "Helper가 시작 후 준비 상태에 도달하지 못했습니다({exit}).",
+  "helper.error.helperExited.detailSuffix": " 세부 정보: {detail}",
+  "helper.error.exitCode": "종료 코드 {code}",
+  "helper.error.signal": "시그널 {signal}",
+  "helper.error.exitedEarly": "프로세스 조기 종료",
+  "helper.error.customPathMissing.title": "사용자 지정 Helper 경로가 존재하지 않음",
+  "helper.error.customPathMissing.messageWithPath": "사용자 지정 Helper 경로가 존재하지 않습니다: {path}. 경로를 확인하거나 이 설정을 지우고 다운로드 버전을 사용하세요.",
+  "helper.error.customPathMissing.message": "사용자 지정 Helper 경로가 존재하지 않습니다. 경로를 확인하거나 설정을 지우고 다운로드 버전을 사용하세요.",
+  "helper.error.customPathNotExecutable.title": "사용자 지정 Helper 경로를 실행할 수 없음",
+  "helper.error.customPathNotExecutable.messageWithPath": "이 경로는 실행 파일이 아니거나 현재 사용자에게 실행 권한이 없습니다: {path}.",
+  "helper.error.customPathNotExecutable.message": "사용자 지정 Helper 경로를 실행할 수 없습니다.",
+  "helper.error.unsupported.title": "현재 플랫폼은 데스크톱 플로팅 아일랜드 Helper를 아직 지원하지 않습니다",
+  "helper.error.unsupported.message": "v0.1은 Windows x64, macOS Apple Silicon (arm64), macOS Intel (x64)용 Helper만 제공합니다. 플러그인은 상태 표시줄, 콘솔 및 시스템 알림으로 계속 작동합니다.",
+  "helper.error.cacheDirUnknown.title": "Helper 캐시 디렉터리를 확인할 수 없음",
+  "helper.error.cacheDirUnknown.message": "LOCALAPPDATA 또는 HOME 환경 변수가 없어 사용자 캐시 디렉터리를 찾을 수 없습니다.",
+  "helper.error.cacheDirUnknown.messageShort": "LOCALAPPDATA 또는 HOME 환경 변수가 없습니다.",
+  "helper.error.manifestCache.title": "내장 SHA-256 검증 목록을 사용할 수 없음",
+  "helper.error.manifestCache.message": "캐시된 Helper가 내장 SHA-256 목록(요약이 비어 있거나 유효하지 않음)으로 검증되지 않아 실행되지 않습니다. 릴리스 목록을 확인하거나 사용자 지정 helperBinaryPath를 설정하세요.",
+  "helper.error.cacheChecksum.title": "캐시된 Helper 검증 실패",
+  "helper.error.cacheChecksum.message": "캐시된 Helper가 내장 SHA-256 목록과 일치하지 않아 파일이 삭제되었고 실행이 거부되었습니다. 다시 다운로드하세요.",
+  "helper.error.manifestDownload.message": "현재 버전의 내장 SHA-256 검증 목록이 비어 있거나 유효하지 않습니다(자리 표시자). 검증되지 않은 파일은 다운로드하거나 실행하지 않습니다. 사용자 지정 helperBinaryPath를 로컬 빌드로 설정하거나 릴리스 목록을 확인하세요.",
+  "helper.error.cacheMkdir.title": "Helper 캐시 디렉터리를 만들 수 없음",
+  "helper.error.cacheMkdir.message": "캐시 디렉터리 생성 실패: {detail}",
+  "helper.error.cacheTempWrite.title": "임시 파일을 쓸 수 없음",
+  "helper.error.cacheTempWrite.message": "다운로드한 파일 저장 실패: {detail}",
+  "helper.error.downloadChecksum.title": "Helper SHA-256 검증 실패",
+  "helper.error.downloadChecksum.message": "다운로드한 파일의 SHA-256이 내장 목록과 일치하지 않아 임시 파일을 즉시 삭제하고 실행을 거부했습니다. 다운로드가 변조되었거나 Release 자산이 플러그인 버전과 맞지 않을 수 있습니다.",
+  "helper.error.cacheSave.title": "Helper를 저장할 수 없음",
+  "helper.error.cacheSave.message": "검증된 파일 이동 실패: {detail}",
+  "helper.error.downloadTimeout.title": "Helper 다운로드 시간 초과",
+  "helper.error.downloadTimeout.message": "{seconds}초 안에 다운로드가 완료되지 않았습니다. 네트워크를 확인한 후 다시 시도하세요.",
+  "helper.error.downloadFailed.title": "Helper 다운로드 실패",
+  "helper.error.downloadFailed.message": "Helper 다운로드 중 오류: {detail}",
+  "helper.error.preSpawnChecksum.message": "실행 직전 재검증에서 캐시된 Helper가 내장 SHA-256 목록과 일치하지 않아 파일이 삭제되었고 실행이 거부되었습니다. 다시 다운로드하세요.",
+  "helper.error.downloadUntrusted.message": "다운로드 주소를 신뢰할 수 없어 요청을 거부했습니다.",
+  "helper.error.redirectMissing.message": "GitHub Releases가 HTTP {status}를 반환했지만 리디렉션 주소가 없습니다.",
+  "helper.error.redirectTooMany.message": "다운로드 리디렉션이 너무 많습니다({max}회 초과). 계속하지 않습니다.",
+  "helper.error.redirectInvalid.message": "다운로드 리디렉션 주소가 유효하지 않아 계속하지 않습니다.",
+  "helper.error.redirectUntrusted.message": "다운로드가 신뢰할 수 없는 주소로 리디렉션되어 계속하지 않습니다: {origin}",
+  "helper.error.downloadHttp.message": "GitHub Releases가 HTTP {status}{statusText}를 반환했습니다. 네트워크 연결을 확인하거나 잠시 후 다시 시도하세요.",
+  "helper.error.downloadTooLarge.title": "다운로드한 Helper가 너무 큼",
+  "helper.error.downloadTooLarge.message": "다운로드 내용이 크기 한도를 초과하여 저장과 실행을 거부했습니다.",
+  "helper.error.downloadEmpty.title": "다운로드한 Helper가 비어 있음",
+  "helper.error.downloadEmpty.message": "다운로드 결과가 0바이트 파일이어서 저장과 실행을 거부했습니다.",
+  "helper.error.report.title": "Helper가 오류를 보고함",
+  "helper.error.exitedAfterReady.title": "Helper가 종료됨",
+  "helper.error.exitedAfterReady.message": "Helper 프로세스가 예기치 않게 종료되었습니다({exit}). 플러그인은 상태 표시줄 + 콘솔 + 시스템 알림으로 저하되었습니다. 「다시 감지 / Helper 시작」을 클릭하면 다시 시도할 수 있습니다.",
+  "item.tokens.one": "{count} 토큰",
+  "item.tokens.other": "{count} 토큰",
+  "item.messages.one": "메시지 {count}개",
+  "item.messages.other": "메시지 {count}개",
+  "items.subtitle.one": "{total}개 항목",
+  "items.subtitle.other": "{total}개 항목",
+  "bot.monitored.bots.one": "Bot {bots}개 모니터링 중",
+  "bot.monitored.bots.other": "Bot {bots}개 모니터링 중",
+  "bot.monitored.items.one": "표시 항목 {items}개",
+  "bot.monitored.items.other": "표시 항목 {items}개",
+  "helper.steps.pathFallback": "Helper 경로",
+  "helper.error.exitNone": "종료 정보 없음",
+  "settings.sortMode": "기본 정렬 규칙",
+  "settings.sortModeHint.status-recent": "확인 필요(차단/대기) > 실행 중 > 미확인 완료/실패 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+  "settings.sortModeHint.unread-first": "확인 필요 > 미확인 완료/실패 > 실행 중 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+  "settings.sortModeHint.recent": "확인 필요 우선, 나머지는 최근 활동 역순.",
+  "settings.capsuleHistoryWindow": "플로팅 아일랜드 캡슐 기록 범위",
+  "settings.capsuleHistoryHint.24h": "플로팅 아일랜드 캡슐은 24시간이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
+  "settings.capsuleHistoryHint.7d": "플로팅 아일랜드 캡슐은 7일이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
+  "settings.capsuleHistoryHint.all": "플로팅 아일랜드 캡슐은 모든 읽은 기록을 표시합니다. 활성 및 미확인 항목은 항상 유지됩니다.",
+  "item.remoteBadge": "원격 · {host}",
+  "settings.remoteMonitor": "원격 서버 모니터링",
+  "settings.remoteMonitorHintOn": "로컬 orca CLI로 페어링된 Remote Orca Server의 원격 작업 공간과 원격 Bot을 읽기 전용으로 폴링합니다. 오프라인 서버는 30/60/120초 간격으로 독립 백오프합니다.",
+  "settings.remoteMonitorHintOff": "꺼짐: 원격 서버 작업 공간과 원격 Bot을 폴링하지 않습니다.",
+  "remote.title": "원격 서버",
+  "remote.serverFallback": "원격 서버",
+  "remote.pillOff": "꺼짐",
+  "remote.pillNone": "없음",
+  "remote.pillOnline": "{online}/{total} 온라인",
+  "remote.agentsCount": "Agent {count}개",
+  "remote.consecutiveFailures": "연속 실패 {count}회",
+  "remote.nextRetryLabel": "다음 재시도",
+  "remote.noAgents": "원격 Agent 없음",
+  "remote.hint.noServer": "페어링된 Remote Orca Server가 아직 없습니다.",
+  "remote.hint.disabled": "꺼짐: 원격 Orca Server 작업 공간과 원격 Bot을 폴링하지 않습니다.",
+  "remote.hint.noServerError": "페어링된 Remote Orca Server가 아직 없습니다. 오류: {error}",
+  "remote.hint.onlineSummary": "온라인 서버 {online}/{total}대",
+  "remote.hint.counts": "원격 Agent {agents} · 원격 Bot {bots}",
+  "remote.hint.throttled": "아일랜드 숨김 및 Orca 포그라운드: {seconds}초로 자동 조정됨",
+  "remote.hint.lastPolled": '마지막 폴링 <span data-remote-relative-ts="{ts}">{relative}</span>',
+  "remote.hint.neverPolled": "아직 폴링하지 않음",
+  "remote.hint.error": "오류: {error}",
+  "remote.state.online": "온라인",
+  "remote.state.backoff": "백오프 중",
+  "remote.state.offline": "오프라인",
+  "remoteBots.title": "원격 Bot 아바타",
+  "remoteBots.hint": "원격 Bot에 로컬 Orca 마스코트와 배경색을 선택하세요. 설정하지 않으면 Bot 동기화 아바타를 자동으로 사용하고, 없으면 전용 Bot 아이콘을 표시합니다.",
+  "remoteBots.changeAvatar": "아바타 변경",
+  "remoteBots.resetAuto": "자동으로 복원",
+  "remoteBots.pickerNoMascots": "사용 가능한 로컬 Orca 마스코트가 없습니다. 설치하면 아바타와 배경색을 변경할 수 있습니다.",
+  "remoteBots.mascotGroup": "로컬 Orca 마스코트",
+  "remoteBots.swatchGroup": "마스코트 배경색",
+  "remoteBots.selectMascot": "마스코트 {id} 선택",
+  "remoteBots.currentSuffix": " (현재)",
+  "remoteBots.swatchLabel": "배경색 {color}",
+  "remoteBots.errorFallback": "원격 Bot 아바타 변경에 실패했습니다.",
+  "remoteBots.requestFailed": "요청 실패: {detail}",
+  "remoteBots.failedWith": "원격 Bot 아바타 변경 실패: {message}",
+  "remoteBots.invalidMascot": "유효하지 않은 로컬 마스코트입니다.",
+  "remoteBots.noMascotForColor": "사용 가능한 로컬 Orca 마스코트가 없어 배경색을 설정할 수 없습니다.",
+  "remoteBots.errorInvalidInput": "invalid_input: 매개변수 형식이 유효하지 않습니다.",
+  "remoteBots.errorInvalidKey": "invalid_key: 원격 Bot 식별자가 유효하지 않습니다.",
+  "remoteBots.errorMissingAvatar": "invalid_avatar: avatar 매개변수가 없습니다.",
+  "remoteBots.errorInvalidColor": "invalid_avatar_color: 배경색은 #rrggbb 형식 또는 null이어야 합니다.",
+  "remoteBots.errorInvalidMascot": "invalid_avatar: 아바타는 유효한 로컬 마스코트(mascot:<ID>)여야 합니다.",
+  "remoteBots.errorTooManyOverrides": "too_many_overrides: 원격 Bot 아바타 재정의 수가 한도({max})에 도달했습니다.",
+  "notify.remoteFailedTitle": "원격 Agent 실패{server}: {title}",
+  "notify.remoteDoneTitle": "원격 Agent 완료{server}: {title}",
+  "notify.remoteFailedBody": "원격 작업이 완료되지 않았습니다. 자세한 내용은 Agent Island를 클릭하세요.",
+  "notify.remoteDoneBody": "원격 작업이 완료되었습니다. 자세한 내용은 Agent Island를 클릭하세요.",
+  "notify.remoteServerSuffix": " ({host})",
+  "notify.remoteAgentFallback": "원격 Agent"
+};
+var JA = {
+  "lang.label": "表示言語",
+  "lang.hint": "コンソール、ステータスバー、デスクトップ通知、フローティングアイランドヘルパーの表示言語です。デフォルトは簡体中国語です。",
+  "topbar.running": "アイランド実行中",
+  "topbar.degraded": "縮退モード",
+  "topbar.subtitle": "v0.1.1 · プロトコル v{version} · {platform}",
+  "topbar.refresh": "状態を更新",
+  "topbar.refreshing": "更新中…",
+  "notice.dismiss": "通知を閉じる",
+  "banner.text": "デスクトップフローティングアイランドヘルパーは実行されていません。ステータスバーのカウント、このコンソール、システム通知は引き続き利用できます。",
+  "banner.viewHelper": "ヘルパーを表示",
+  "kpi.working": "実行中",
+  "kpi.workingSub": "タスクを実行中",
+  "kpi.workingSubIdle": "実行中の Agent はありません",
+  "kpi.needsYou": "要確認",
+  "kpi.needsYouSub": "要確認 {blocked} · 待機 {waiting}",
+  "kpi.done": "完了",
+  "kpi.unreadSub": "うち未読 {count} 件",
+  "kpi.allSeen": "すべて確認済み",
+  "kpi.failed": "失敗",
+  "kpi.failedHint": "失敗の原因を確認してください",
+  "kpi.failedNone": "失敗はありません",
+  "item.untitled": "無題のタスク",
+  "item.unread": "未読",
+  "item.jump": "移動",
+  "item.markRead": "既読にする",
+  "group.attention": "対応が必要",
+  "group.working": "実行中",
+  "group.finished": "完了と失敗",
+  "items.empty": "アイランドは静かです：実行中・要確認・完了済みの Agent / Bot 項目はありません。",
+  "items.title": "リアルタイム概要",
+  "items.subtitleBot": " · Orca Bot 含む",
+  "items.dismissAll": "すべて既読にする（{count}）",
+  "settings.title": "フローティングアイランドの制御",
+  "sortMode.status-recent": "ステータスと最近のアクティビティ順",
+  "sortMode.unread-first": "未読優先",
+  "sortMode.recent": "最近のアクティビティのみ",
+  "history.24h": "直近 24 時間",
+  "history.7d": "直近 7 日",
+  "history.all": "すべての履歴",
+  "settings.on": "オン",
+  "settings.off": "オフ",
+  "settings.enableIsland": "フローティングアイランドを有効化",
+  "settings.enableIslandHintOn": "マスタースイッチはオンです。ヘルパー実行中は表示タイミングに従って自動で表示・非表示になります。",
+  "settings.enableIslandHintOff": "オフ：デスクトップのフローティングウィンドウを表示しません。ステータスバー、コンソール、システム通知は引き続き利用できます。",
+  "settings.visibility": "表示タイミング",
+  "settings.visibilityHint.when-minimized": "Orca ウィンドウが最小化または隠れているときのみフローティングアイランドを表示します。",
+  "settings.visibilityHint.when-unfocused": "Orca が画面上にあるがフォーカスを失ったときにフローティングアイランドを表示します。",
+  "settings.visibilityHint.always": "Orca が前面かどうかに関係なく常にフローティングアイランドを表示します。",
+  "settings.dock": "ドッキング位置",
+  "settings.dockHint.left": "フローティングアイランドは画面の左端に吸着します。",
+  "settings.dockHint.right": "フローティングアイランドは画面の右端に吸着します。",
+  "settings.dockHint.top": "フローティングアイランドは画面上部中央に吸着します。",
+  "settings.dockHint.bottom": "フローティングアイランドは画面下部中央に吸着します。",
+  "settings.dockHint.custom": "現在はカスタムドラッグ位置（{x}, {y}）です。ドッキング端を選ぶか中央にリセットすると再び吸着します。",
+  "settings.resetPosition": "中央にリセット",
+  "settings.scale": "フローティングアイランドのサイズ",
+  "settings.scaleHint": "デスクトップフローティングアイランドの表示サイズを調整します（60%–130%、デフォルト 80%）。ドラッグで即時反映されます。",
+  "settings.reset": "リセット",
+  "settings.botMonitor": "Orca Bot モニタリング",
+  "settings.notifications": "システム通知",
+  "settings.notificationsHintOn": "Agent の完了・失敗・要確認、または Bot の確認待ちのときにシステム通知を送ります。",
+  "settings.notificationsHintOff": "オフ：システム通知は送信されません。",
+  "visibility.when-minimized": "Orca 最小化時のみ",
+  "visibility.when-unfocused": "Orca のフォーカス喪失時",
+  "visibility.always": "常に表示",
+  "dock.left": "左",
+  "dock.right": "右",
+  "dock.top": "上",
+  "dock.bottom": "下",
+  "state.working": "実行中",
+  "state.blocked": "要確認",
+  "state.waiting": "待機中",
+  "state.done": "完了",
+  "state.failed": "失敗",
+  "phase.idle": "未ダウンロード",
+  "phase.downloading": "ダウンロード中",
+  "phase.verifying": "検証中",
+  "phase.ready": "準備完了",
+  "phase.starting": "起動中",
+  "phase.running": "実行中",
+  "phase.stopped": "停止",
+  "phase.error": "エラー",
+  "helper.title": "デスクトップフローティングアイランドヘルパー",
+  "helper.running": "実行中",
+  "helper.notRunning": "未起動",
+  "helper.platform": "プラットフォーム",
+  "helper.version": "バージョン",
+  "helper.source": "ソース",
+  "helper.processState": "プロセス状態",
+  "helper.executable": "実行ファイル",
+  "helper.manifest": "内蔵 SHA-256 マニフェスト",
+  "helper.unsupportedSuffix": "（未対応）",
+  "helper.manifestUnavailable": "利用不可 — 内蔵 SHA-256 マニフェストが空または不正です",
+  "helper.manifestWarningStrong": "内蔵 SHA-256 検証マニフェストを利用できません：",
+  "helper.manifestWarningText": "このバージョンに内蔵された SHA-256 検証マニフェストは空または不正です。「フローティングアイランドをダウンロードして有効化」をクリックすると明確に警告してダウンロードを拒否し、未検証のファイルをダウンロード・実行することは決してありません。リリースマニフェストを確認するか、下にローカルでビルドしたヘルパーのパスを入力してデバッグしてください。",
+  "helper.downloadWithCustom": "フローティングアイランドを有効化",
+  "helper.download": "フローティングアイランドをダウンロードして有効化",
+  "helper.downloading": "ダウンロード中…",
+  "helper.verifying": "SHA-256 を検証中…",
+  "helper.starting": "起動中…",
+  "helper.processing": "処理中…",
+  "helper.restart": "ヘルパーを再起動",
+  "helper.redetect": "再検出 / ヘルパーを起動",
+  "helper.pathLabel": "カスタムヘルパーパス（詳細設定）",
+  "helper.pathPlaceholder": "例：C:\\Tools\\orca-agent-island-helper.exe または /usr/local/bin/orca-agent-island-helper",
+  "helper.savePath": "パスを保存",
+  "helper.clear": "クリア",
+  "helper.pathHint": "値がある場合はその実行ファイルを直接使用し、ダウンロードと SHA-256 検証をスキップします（ローカルで自作ビルドしたデバッグ専用）。空欄にすると検証済みのキャッシュ版を使用します。",
+  "helper.pathDirty": " 未保存の変更があります。",
+  "helper.degradedStrong": "縮退モードの説明：",
+  "helper.degradedText": "ヘルパーはデスクトップのフローティングウィンドウを描画します。実行されていなくても Agent Island はステータスバーのカウント、このコンソール、システム通知で動作します。リストの項目をクリックすると対応するターミナル、ワークスペース、Bot チャットへ移動します。",
+  "helper.unsignedStepsTitle": "未署名バイナリの許可手順",
+  "platform.unsupported": "未対応のプラットフォーム",
+  "source.custom": "カスタムパス",
+  "source.cache": "キャッシュ版（検証済み）",
+  "source.none": "まだ準備されていません",
+  "target.terminal": "ターミナルへ移動",
+  "target.workspace": "ワークスペースを開く",
+  "target.botChat": "Bot チャットを開く",
+  "bot.disabled": "オフ：orca bot リストはポーリングされません。",
+  "bot.pollError": "ポーリングエラー：{error}",
+  "bot.lastSuccess": "（前回成功 {time}）",
+  "bot.throttled": "アイランドが非表示で Orca が前面のため、{seconds} 秒に適応的に間引いています",
+  "bot.lastPolled": "前回ポーリング {time}",
+  "bot.neverPolled": "まだポーリングしていません",
+  "elapsed.sec": "{n}秒",
+  "elapsed.minSec": "{m}分{s}秒",
+  "elapsed.min": "{m}分",
+  "elapsed.hourMin": "{h}時間{m}分",
+  "elapsed.hour": "{h}時間",
+  "elapsed.dayHour": "{d}日{h}時間",
+  "elapsed.day": "{d}日",
+  "rel.soon": "まもなく",
+  "rel.inMin": "{n}分後",
+  "rel.inHour": "{n}時間後",
+  "rel.inDay": "{n}日後",
+  "rel.justNow": "たった今",
+  "rel.secAgo": "{n}秒前",
+  "rel.minAgo": "{n}分前",
+  "rel.hourAgo": "{n}時間前",
+  "rel.dayAgo": "{n}日前",
+  "footer.privacy": "Agent Island はデータを収集しません：テレメトリなし、パネルの外部リンクなし、ネットワーク待受ポートなし。Worker はローカルの stdin/stdout NDJSON でのみ ヘルパーと通信します。",
+  "loading.connectTitle": "Agent Island worker に接続できません",
+  "loading.retry": "接続を再試行",
+  "loading.emptyTitle": "状態がありません",
+  "loading.emptyText": "worker はまだ状態を返していません。再試行をクリックしてください。",
+  "loading.title": "Agent Island を読み込み中…",
+  "loading.text": "プラグイン worker から現在の状態を取得しています。",
+  "fatal.noOrcaTitle": "Orca 内でこのコンソールを開いてください",
+  "fatal.noOrcaText": "Agent Island コンソールはサンドボックス保護された Orca パネルで、状態を読み取るには Orca のプラグインシステム経由で読み込む必要があります。",
+  "panel.unknownError": "不明なエラー",
+  "panel.invalidState": "worker が返した状態の形式が不正です。",
+  "panel.requestFailed": "リクエスト失敗：{detail}",
+  "panel.saveSettingsFailed": "設定の保存に失敗しました。",
+  "panel.islandOn": "フローティングアイランドをオンにしました。",
+  "panel.islandOff": "フローティングアイランドをオフにしました（ステータスバーとコンソールは引き続き利用可能）。",
+  "panel.toggleIslandFailed": "フローティングアイランドの切り替えに失敗しました。",
+  "panel.scaleFailed": "フローティングアイランドのサイズ調整に失敗しました。",
+  "panel.scaleReset": "フローティングアイランドのサイズを {percent}% にリセットしました。",
+  "panel.scaleSaveFailed": "フローティングアイランドのサイズ保存に失敗しました。",
+  "panel.positionReset": "ドッキング端の中央にリセットしました。",
+  "panel.positionResetFailed": "フローティングアイランドの位置リセットに失敗しました。",
+  "panel.pathSaved": "カスタムヘルパーパスを保存しました。",
+  "panel.pathCleared": "カスタムヘルパーパスをクリアしました。",
+  "panel.pathSaveFailed": "ヘルパーパスの保存に失敗しました。",
+  "panel.pathClearedCache": "カスタムヘルパーパスをクリアし、キャッシュ版に戻しました。",
+  "panel.pathClearFailed": "ヘルパーパスのクリアに失敗しました。",
+  "panel.helperStarted": "デスクトップフローティングアイランドを起動しました。",
+  "panel.helperStartFailed": "ヘルパーを起動できませんでした。ヘルパーの状態とエラー案内を確認してください。",
+  "panel.helperRestarted": "ヘルパーを起動しました。",
+  "panel.helperRestartFailed": "ヘルパーが起動しませんでした。ヘルパーの状態とエラー案内を確認してください。",
+  "panel.refreshed": "Agent と Bot の状態を更新しました。",
+  "panel.dismissFailed": "未読のクリアに失敗しました。",
+  "panel.jumpPartial": "移動しましたが、一部の手順が完了しませんでした：{detail}",
+  "panel.jumped": "対象の位置へ移動しました。",
+  "panel.jumpFailed": "移動に失敗しました。",
+  "panel.visibilitySet": "表示タイミングを「{label}」に設定しました。",
+  "panel.dockSet": "ドッキング位置を「{label}」に設定しました。",
+  "panel.languageSet": "表示言語を「{label}」に切り替えました。",
+  "panel.sortModeSet": "並べ替えルールを「{label}」に設定しました。",
+  "panel.remoteMonitorOn": "リモートサーバーの監視を有効にしました。",
+  "panel.remoteMonitorOff": "リモートサーバーの監視を無効にしました。",
+  "panel.capsuleHistorySet": "フローティングアイランドのカプセル履歴範囲を「{label}」に設定しました。",
+  "panel.botMonitorOn": "Orca Bot モニタリングをオンにしました。",
+  "panel.botMonitorOff": "Orca Bot モニタリングをオフにしました。",
+  "panel.notificationsOn": "システム通知をオンにしました。",
+  "panel.notificationsOff": "システム通知をオフにしました。",
+  "statusBar.needsYou": "{count} 要確認",
+  "statusBar.done": "{count} 完了",
+  "statusBar.working": "{count} 実行中",
+  "statusBar.text": "Island · {parts}",
+  "statusBar.running": "アイランド実行中",
+  "statusBar.offSuffix": " · アイランドはオフ",
+  "statusBar.tooltip": "Agent Island · {helper}{off} · クリックでフローティングアイランドの表示を切り替え",
+  "summary.downloading": "ヘルパーをダウンロード中…",
+  "summary.verifying": "SHA-256 を検証中…",
+  "summary.starting": "ヘルパーを起動中…",
+  "summary.running": "実行中",
+  "summary.ready": "準備完了（未起動）",
+  "summary.stopped": "停止",
+  "summary.error": "エラー",
+  "summary.unsupported": "このプラットフォームは未対応",
+  "summary.manifestUnavailable": "検証マニフェスト利用不可",
+  "summary.idleManifest": "未ダウンロード · 検証マニフェスト利用不可",
+  "summary.idleNone": "未ダウンロード",
+  "summary.idleNotRunning": "未起動",
+  "notify.agentFailedTitle": "Agent 失敗：{title}",
+  "notify.agentFailedBody": "タスクは完了しませんでした。Agent Island をクリックして詳細を確認してください。",
+  "notify.agentDoneTitle": "Agent 完了：{title}",
+  "notify.agentDoneBody": "タスクが完了しました。Agent Island をクリックして詳細を確認してください。",
+  "notify.agentBlockedTitle": "Agent の確認が必要：{title}",
+  "notify.agentWaitingTitle": "Agent の入力待ち：{title}",
+  "notify.agentAttentionBody": "Agent Island をクリックして対応するターミナルへ移動してください。",
+  "notify.botName": "Orca Bot「{name}」",
+  "notify.botFallback": "Orca Bot",
+  "notify.botNeedsYouTitle": "{bot}の確認が必要{number}",
+  "notify.botNeedsYouBody": "確認が必要な項目があります。Agent Island をクリックして確認してください。",
+  "command.toggleOff": "Agent Island のフローティングアイランドをオフにしました（ステータスバーとコンソールは引き続き利用可能）。",
+  "command.toggleOn": "Agent Island のフローティングアイランドをオンにしました。",
+  "command.toggleOnDegraded": "Agent Island はオンですが、デスクトップフローティングアイランドが実行されていません：{summary}",
+  "command.helperRestarted": "デスクトップフローティングアイランド ヘルパーを再起動しました。",
+  "command.helperNotStarted": "ヘルパーが起動しませんでした：{detail}",
+  "command.refreshed": "Agent Island を更新しました：要確認 {needsYou}、実行中 {working}、完了未読 {unreadDone}、{total} 件。",
+  "command.consoleNotFound": "読み込まれた Agent Island プラグイン key が見つかりません。右サイドバーの Agent Island アイコンをクリックしてコンソールを開いてください。",
+  "command.consoleOpened": "右サイドバーで Agent Island コンソールを開きました。",
+  "command.consoleOpenFailed": "コンソールを自動で開けません（{detail}）。右サイドバーの Agent Island アイコンをクリックしてください。",
+  "error.actionFailed": "操作に失敗しました：{detail}",
+  "error.jumpFailed": "移動に失敗しました：{detail}",
+  "error.itemNotFound": "項目が存在しないか、すでに終了しています。",
+  "error.noTarget": "この項目には移動先がありません。",
+  "error.missingVisible": "visible パラメータがありません。",
+  "error.invalidParams": "パラメータの形式が不正です。",
+  "error.idRequired": "id は空でない文字列である必要があります。",
+  "error.allBoolean": "all は真偽値である必要があります。",
+  "error.missingItemId": "項目 id がありません。",
+  "error.invalidThemeInput": "invalid_input: パラメータの形式が不正です。",
+  "error.invalidThemeMode": "invalid_input: mode は light または dark である必要があります。",
+  "error.helperStartFailed": "ヘルパーを起動できませんでした。下の状態とエラー案内を確認してください。",
+  "error.helperNotStarted": "ヘルパーが起動しませんでした。下の状態とエラー案内を確認してください。",
+  "error.degradedReason": "デスクトップフローティングアイランド ヘルパーが実行されていません（{summary}）。ステータスバー、コンソール、システム通知は引き続き動作します。",
+  "error.degradedWithError": "{title}：{message}",
+  "settingsError.invalid": "設定パラメータの形式が不正です。",
+  "settingsError.unknown": "不明な設定項目：{key}",
+  "settingsError.visibility": "表示タイミングは when-minimized、when-unfocused、always のいずれかである必要があります。",
+  "settingsError.dockEdge": "ドッキング端は left、right、top、bottom のいずれかである必要があります。",
+  "settingsError.boolean": "{key} は真偽値である必要があります。",
+  "settingsError.pathString": "helperBinaryPath は文字列である必要があります。",
+  "settingsError.pathTooLong": "ヘルパーパスが長すぎます。",
+  "settingsError.scale": "フローティングアイランドのサイズは 0.6 から 1.3 の間である必要があります。",
+  "settingsError.sortMode": "並べ替えルールは status-recent、unread-first、recent のいずれかである必要があります。",
+  "settingsError.capsuleHistoryWindow": "フローティングアイランドのカプセル履歴範囲は 24h、7d、all のいずれかである必要があります。",
+  "settingsError.language": "表示言語は en、zh-CN、ko、ja のいずれかである必要があります。",
+  "settingsError.empty": "更新する設定項目がありません。",
+  "jump.invalidTarget": "ジャンプ先が無効です：ターミナル、ワークスペース、Bot チャットの情報がありません。",
+  "jump.windowFocusFailed": "Orca ウィンドウを復元できませんでした。",
+  "jump.openBotChatFailed": "Bot チャットを開けませんでした。",
+  "jump.openBotChatError": "Bot チャットを開けません：{message}",
+  "jump.windowListFailed": "Orca ウィンドウを一覧表示できませんでした。",
+  "jump.botWindowFocusFailed": "Bot ウィンドウにフォーカスできませんでした。",
+  "jump.remoteBotChatError": "リモート Bot チャットを開けませんでした：{message}",
+  "jump.remoteMainWorkspaceDetail": "メインウィンドウにこのリモート Bot ワークスペースが表示されています",
+  "jump.mainWindowFocusFailed": "メインウィンドウにフォーカスできませんでした。",
+  "jump.openBotWindowFailed": "Bot ウィンドウを開けませんでした。",
+  "jump.remoteBotWindowError": "リモート Bot ウィンドウを開けませんでした：{message}",
+  "jump.remoteBotWindowNotFoundDetail": "このリモート Bot のデスクトップウィンドウが見つかりません",
+  "jump.remoteBotWindowNotFound": "リモート Bot ウィンドウを開けませんでした：このリモート Bot のデスクトップウィンドウが見つかりません。",
+  "jump.remoteFocusDetail": "リモートサーバー「{server}」のターミナルはこのマシンから直接フォーカスできません",
+  "jump.remoteFocusUnavailable": "リモートターミナルを直接フォーカスできません：Orca でリモートサーバー「{server}」に切り替えてから、該当するワークスペースまたはセッションを手動で開いてください。",
+  "jump.missingTerminalId": "ターミナル対象に terminalId がありません。",
+  "jump.noTerminalFocus": "このバージョンの Orca は terminal.focus を提供していません",
+  "jump.terminalFocusUnsupported": "このバージョンの Orca は terminal.focus に対応しておらず、対象に開けるワークスペースもありません。",
+  "jump.terminalFocusNotAppliedDetail": "terminal.focus が反映されませんでした（新しいフォーカス要求に上書きされた可能性があります）",
+  "jump.focusNotApplied": "Orca が対象ターミナルにフォーカスしませんでした。再試行するか、Orca で直接開いてください。",
+  "jump.focusTerminalError": "ターミナルにフォーカスできません：{message}",
+  "jump.noWorkspaceOpen": "このバージョンの Orca は workspace.open を提供していないため、ワークスペースへ移動できません。",
+  "jump.fallbackWorkspaceDetail": "ワークスペースを開く処理にフォールバックしました",
+  "jump.openWorkspaceError": "ワークスペースを開けません：{message}",
+  "jump.host.not_permitted": "Orca はこのプラグインのジャンプを許可していません。",
+  "jump.host.unknown_method": "このバージョンの Orca はこのジャンプ方法に対応していません。",
+  "jump.host.capability_denied": "workspace:write 権限がないためジャンプできません。",
+  "jump.host.unavailable": "Orca は一時的に利用できません。しばらくしてから再試行してください。",
+  "jump.host.timeout": "Orca の応答がタイムアウトしました。再試行してください。",
+  "jump.host.default": "Orca のジャンプ呼び出しに失敗しました。",
+  "cli.error.notFound": "orca コマンドラインが見つかりません。orca を PATH に追加するか、ORCA_CLI_COMMAND を設定してください。",
+  "cli.error.notFoundLaunch": "orca コマンドラインを起動できません。",
+  "cli.error.timeout": "orca コマンドラインがタイムアウトしました。",
+  "cli.error.outputTooLarge": "orca コマンドラインの出力が上限を超えました。",
+  "cli.error.failed": "orca コマンドラインの実行に失敗しました。",
+  "cli.error.exitCode": "orca 終了コード {code}",
+  "cli.error.badOutput.bots": "orca bot list が不正な Bot リストを返しました。",
+  "cli.error.badOutput.items": "orca bot item list が不正な項目リストを返しました。",
+  "cli.error.badOutput.chats": "orca bot chats が不正なチャットリストを返しました。",
+  "cli.error.badOutput.plugins": "orca plugin list が不正なプラグインリストを返しました。",
+  "cli.error.badOutput.generic": "orca が解析できない出力を返しました。",
+  "cli.error.invalidBot": "Orca Bot 名が指定されていません。",
+  "cli.error.invalidChat": "チャット id が空です。",
+  "cli.error.invalidPlugin": "プラグイン key が指定されていません。",
+  "cli.error.invalidEnvironment": "リモートサーバーのセレクターが指定されていません。",
+  "cli.error.invalidEnvironmentSelector": "リモートサーバーのセレクターが無効です：空でなく - で始まらず、空白・制御文字・パス区切り文字を含まない必要があります。",
+  "cli.error.invalidWindowKey": "ウィンドウ key が無効です：英字、数字、. _ : - のみ使用でき、- で始めることはできません。",
+  "cli.error.invalidBotName": "Bot 名が無効です：空でなく - で始まらず、制御文字を含まず、256 文字以内である必要があります。",
+  "cli.error.invalidChatLeadingDash": "チャット id が無効です：- で始めることはできません。",
+  "cli.error.badOutput.windows": "orca window list が不正なウィンドウリストを返しました。",
+  "cli.error.badOutput.environments": "orca environment list が不正なサーバーリストを返しました。",
+  "cli.error.badOutput.worktrees": "orca worktree ps が不正なワークツリーリストを返しました。",
+  "bot.errorSeparator": "; ",
+  "bot.error.invalidRemoteSelector": "無効なリモートサーバーセレクター",
+  "error.codeSuffix": "（{code}）",
+  "tracker.terminalAgent": "ターミナル Agent",
+  "tracker.remotePrefix": "リモート {server} · ",
+  "tracker.unnamedBotChat": "無題の Bot チャット",
+  "tracker.botChatSubtitle": "Bot チャット · {name}",
+  "tracker.botItemFallbackTitle": "{name} の項目 #{number}",
+  "helper.steps.targetFallback": "ヘルパー実行ファイル",
+  "helper.steps.mac.0": "「システム設定」→「プライバシーとセキュリティ」を開き、「セキュリティ」下部でブロックされた orca-agent-island-helper を見つけて「このまま開く」をクリックします。",
+  "helper.steps.mac.1": "ブロックが続く場合は「ターミナル」を開き、次を実行します：xattr -dr com.apple.quarantine {quoted}（ダウンロードの隔離属性を解除）。",
+  "helper.steps.mac.2": "Agent Island コンソールに戻り「再検出 / ヘルパーを起動」をクリックして、{target} が起動できることを確認します。",
+  "helper.steps.win.0": "「Windows セキュリティ」→「ウイルスと脅威の防止」→「保護の履歴」を開き、ブロックされた orca-agent-island-helper を見つけて「デバイス上で許可」を選択します。",
+  "helper.steps.win.1": '「Windows によって PC が保護されました」(SmartScreen) が表示されたら「詳細情報」→「とにかく実行」をクリックします。このプラグインを信頼する場合は管理者 PowerShell で次を実行することもできます：Add-MpPreference -ExclusionPath "{dir}"。',
+  "helper.steps.win.2": "Agent Island コンソールに戻り「再検出 / ヘルパーを起動」をクリックして、{target} が起動できることを確認します。",
+  "helper.steps.macChmod.0": '「ターミナル」を開き、次を実行します：chmod +x "{path}"。',
+  "helper.steps.macChmod.1": "Agent Island コンソールに戻り「再検出 / ヘルパーを起動」をクリックします。",
+  "helper.error.binaryMissing.title": "ヘルパー実行ファイルが見つかりません",
+  "helper.error.binaryMissing.message": "ヘルパーファイルが存在しません。まだダウンロードされていないか、削除された可能性があります。フローティングアイランドを再度ダウンロードして有効化してください。",
+  "helper.error.pathPrefix": "パス：{path}",
+  "helper.error.macNotExecutable.title": "ヘルパーに実行権限がありません",
+  "helper.error.macNotExecutable.message": "現在のユーザーはこのヘルパーファイルを実行できません。ファイル権限を確認して再試行してください。",
+  "helper.error.spawnFailed.title": "ヘルパープロセスを起動できません",
+  "helper.error.spawnFailed.message": "ヘルパーの起動中にエラー：{detail}",
+  "helper.error.readyTimeout.title": "ヘルパーの起動がタイムアウトしました",
+  "helper.error.readyTimeout.message": "ヘルパーは起動しましたが、制限時間内に ready ハンドシェイクを送信しませんでした。「再検出 / ヘルパーを起動」をクリックしてください。",
+  "helper.error.gatekeeper.title": "macOS Gatekeeper が未署名のヘルパーをブロックしました",
+  "helper.error.gatekeeper.message": "ヘルパーは Apple の公証を受けていないため、初回起動時に Gatekeeper がブロックしてプロセスを終了します。下の 3 ステップで許可してから再試行してください。",
+  "helper.error.smartScreen.title": "Windows SmartScreen が未署名のヘルパーをブロックしました",
+  "helper.error.defender.title": "Windows Defender / ウイルス対策ソフトが未署名のヘルパーをブロックしました",
+  "helper.error.accessDenied.title": "Windows が未署名のヘルパーへのアクセスを拒否しました",
+  "helper.error.windowsBlocked.message": "ヘルパーには商用コード署名がないため、初回起動時に SmartScreen、Defender、または権限ポリシーによりブロックされる場合があります。下の 3 ステップで許可してから再試行してください。",
+  "helper.error.helperExited.title": "ヘルパーが異常終了しました",
+  "helper.error.helperExited.message": "ヘルパーは起動後に準備完了になりませんでした（{exit}）。",
+  "helper.error.helperExited.detailSuffix": "詳細：{detail}",
+  "helper.error.exitCode": "終了コード {code}",
+  "helper.error.signal": "シグナル {signal}",
+  "helper.error.exitedEarly": "プロセスが早期終了",
+  "helper.error.customPathMissing.title": "カスタムヘルパーパスが存在しません",
+  "helper.error.customPathMissing.messageWithPath": "カスタムヘルパーパスが存在しません：{path}。パスを確認するか、この設定を空にしてダウンロード版を使用してください。",
+  "helper.error.customPathMissing.message": "カスタムヘルパーパスが存在しません。パスを確認するか、この設定を空にしてダウンロード版を使用してください。",
+  "helper.error.customPathNotExecutable.title": "カスタムヘルパーパスを実行できません",
+  "helper.error.customPathNotExecutable.messageWithPath": "このパスは実行ファイルではないか、現在のユーザーに実行権限がありません：{path}。",
+  "helper.error.customPathNotExecutable.message": "カスタムヘルパーパスを実行できません。",
+  "helper.error.unsupported.title": "このプラットフォームはデスクトップフローティングアイランドヘルパーにまだ対応していません",
+  "helper.error.unsupported.message": "v0.1 は Windows x64、macOS Apple Silicon (arm64)、macOS Intel (x64) 用のヘルパーのみ提供します。プラグインはステータスバー、コンソール、システム通知で引き続き動作します。",
+  "helper.error.cacheDirUnknown.title": "ヘルパーのキャッシュディレクトリを特定できません",
+  "helper.error.cacheDirUnknown.message": "LOCALAPPDATA または HOME 環境変数がないため、ユーザーキャッシュディレクトリを特定できません。",
+  "helper.error.cacheDirUnknown.messageShort": "LOCALAPPDATA または HOME 環境変数がありません。",
+  "helper.error.manifestCache.title": "内蔵 SHA-256 検証マニフェストを利用できません",
+  "helper.error.manifestCache.message": "キャッシュされたヘルパーは内蔵 SHA-256 マニフェスト（ダイジェストが空または不正）で検証できないため実行されません。リリースマニフェストを確認するか、カスタム helperBinaryPath を設定してください。",
+  "helper.error.cacheChecksum.title": "キャッシュされたヘルパーの検証に失敗しました",
+  "helper.error.cacheChecksum.message": "キャッシュされたヘルパーが内蔵 SHA-256 マニフェストと一致しないため、ファイルを削除して実行を拒否しました。再度ダウンロードしてください。",
+  "helper.error.manifestDownload.message": "このバージョンの内蔵 SHA-256 マニフェストが空または不正（プレースホルダー）のため、未検証のファイルはダウンロードも実行もされません。カスタム helperBinaryPath をローカルビルドに向けるか、リリースマニフェストを確認してください。",
+  "helper.error.cacheMkdir.title": "ヘルパーのキャッシュディレクトリを作成できません",
+  "helper.error.cacheMkdir.message": "キャッシュディレクトリの作成に失敗しました：{detail}",
+  "helper.error.cacheTempWrite.title": "一時ファイルを書き込めません",
+  "helper.error.cacheTempWrite.message": "ダウンロードしたファイルの保存に失敗しました：{detail}",
+  "helper.error.downloadChecksum.title": "ヘルパーの SHA-256 検証に失敗しました",
+  "helper.error.downloadChecksum.message": "ダウンロードしたファイルの SHA-256 が内蔵マニフェストと一致しないため、一時ファイルを直ちに削除して実行を拒否しました。ダウンロードが改ざんされたか、Release アセットがプラグインバージョンと一致しない可能性があります。",
+  "helper.error.cacheSave.title": "ヘルパーを保存できません",
+  "helper.error.cacheSave.message": "検証済みファイルの移動に失敗しました：{detail}",
+  "helper.error.downloadTimeout.title": "ヘルパーのダウンロードがタイムアウトしました",
+  "helper.error.downloadTimeout.message": "ダウンロードが {seconds} 秒以内に完了しませんでした。ネットワークを確認して再試行してください。",
+  "helper.error.downloadFailed.title": "ヘルパーのダウンロードに失敗しました",
+  "helper.error.downloadFailed.message": "ヘルパーのダウンロード中にエラー：{detail}",
+  "helper.error.preSpawnChecksum.message": "起動前の再検証でキャッシュされたヘルパーが内蔵 SHA-256 マニフェストと一致しないため、ファイルを削除して実行を拒否しました。再度ダウンロードしてください。",
+  "helper.error.downloadUntrusted.message": "ダウンロード URL が信頼できないため、リクエストを拒否しました。",
+  "helper.error.redirectMissing.message": "GitHub Releases が HTTP {status} を返しましたが、リダイレクト先がありません。",
+  "helper.error.redirectTooMany.message": "ダウンロードのリダイレクトが多すぎます（{max} 回超）。続行を拒否しました。",
+  "helper.error.redirectInvalid.message": "ダウンロードのリダイレクト先が無効なため、続行を拒否しました。",
+  "helper.error.redirectUntrusted.message": "ダウンロードが信頼できないアドレスへリダイレクトされたため、続行を拒否しました：{origin}",
+  "helper.error.downloadHttp.message": "GitHub Releases が HTTP {status}{statusText} を返しました。ネットワーク接続を確認するか、しばらくしてから再試行してください。",
+  "helper.error.downloadTooLarge.title": "ダウンロードしたヘルパーが大きすぎます",
+  "helper.error.downloadTooLarge.message": "ダウンロード内容がサイズ上限を超えたため、保存と実行を拒否しました。",
+  "helper.error.downloadEmpty.title": "ダウンロードしたヘルパーが空です",
+  "helper.error.downloadEmpty.message": "ダウンロード結果が 0 バイトのファイルだったため、保存と実行を拒否しました。",
+  "helper.error.report.title": "ヘルパーがエラーを報告しました",
+  "helper.error.exitedAfterReady.title": "ヘルパーが終了しました",
+  "helper.error.exitedAfterReady.message": "ヘルパープロセスが予期せず終了しました（{exit}）。プラグインはステータスバー + コンソール + システム通知に縮退しました。「再検出 / ヘルパーを起動」をクリックすると再試行できます。",
+  "item.tokens.one": "{count} トークン",
+  "item.tokens.other": "{count} トークン",
+  "item.messages.one": "{count} 件のメッセージ",
+  "item.messages.other": "{count} 件のメッセージ",
+  "items.subtitle.one": "{total} 件",
+  "items.subtitle.other": "{total} 件",
+  "bot.monitored.bots.one": "Bot {bots} 件を監視中",
+  "bot.monitored.bots.other": "Bot {bots} 件を監視中",
+  "bot.monitored.items.one": "表示項目 {items} 件",
+  "bot.monitored.items.other": "表示項目 {items} 件",
+  "helper.steps.pathFallback": "ヘルパーパス",
+  "helper.error.exitNone": "終了情報なし",
+  "settings.sortMode": "既定の並べ替え規則",
+  "settings.sortModeHint.status-recent": "要確認（ブロック/待機）> 実行中 > 未読の完了/失敗 > 既読履歴、同層は最近のアクティビティ降順。",
+  "settings.sortModeHint.unread-first": "要確認 > 未読の完了/失敗 > 実行中 > 既読履歴、同層は最近のアクティビティ降順。",
+  "settings.sortModeHint.recent": "要確認を優先し、それ以外は最近のアクティビティ降順。",
+  "settings.capsuleHistoryWindow": "フローティングアイランドのカプセル履歴範囲",
+  "settings.capsuleHistoryHint.24h": "フローティングアイランドのカプセルは 24 時間を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
+  "settings.capsuleHistoryHint.7d": "フローティングアイランドのカプセルは 7 日を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
+  "settings.capsuleHistoryHint.all": "フローティングアイランドのカプセルはすべての既読履歴を表示します。アクティブと未読の項目は常に保持されます。",
+  "item.remoteBadge": "リモート · {host}",
+  "settings.remoteMonitor": "リモートサーバーの監視",
+  "settings.remoteMonitorHintOn": "ローカルの orca CLI でペアリング済み Remote Orca Server のリモートワークスペースとリモート Bot を読み取り専用でポーリングします。オフラインのサーバーは 30/60/120 秒で独立してバックオフします。",
+  "settings.remoteMonitorHintOff": "無効：リモートサーバーのワークスペースとリモート Bot はポーリングされません。",
+  "remote.title": "リモートサーバー",
+  "remote.serverFallback": "リモートサーバー",
+  "remote.pillOff": "無効",
+  "remote.pillNone": "未検出",
+  "remote.pillOnline": "{online}/{total} オンライン",
+  "remote.agentsCount": "Agent {count} 件",
+  "remote.consecutiveFailures": "{count} 回連続失敗",
+  "remote.nextRetryLabel": "次回再試行",
+  "remote.noAgents": "リモート Agent はまだありません",
+  "remote.hint.noServer": "ペアリング済みの Remote Orca Server はまだ見つかりません。",
+  "remote.hint.disabled": "無効：リモート Orca Server のワークスペースとリモート Bot はポーリングされません。",
+  "remote.hint.noServerError": "ペアリング済みの Remote Orca Server はまだ見つかりません。エラー：{error}",
+  "remote.hint.onlineSummary": "オンラインサーバー {online}/{total} 台",
+  "remote.hint.counts": "リモート Agent {agents} · リモート Bot {bots}",
+  "remote.hint.throttled": "アイランド非表示かつ Orca がフォアグラウンド：{seconds} 秒に自動で間引き中",
+  "remote.hint.lastPolled": '前回ポーリング <span data-remote-relative-ts="{ts}">{relative}</span>',
+  "remote.hint.neverPolled": "未ポーリング",
+  "remote.hint.error": "エラー：{error}",
+  "remote.state.online": "オンライン",
+  "remote.state.backoff": "バックオフ中",
+  "remote.state.offline": "オフライン",
+  "remoteBots.title": "リモート Bot のアバター",
+  "remoteBots.hint": "リモート Bot にローカル Orca マスコットと背景色を選択できます。未設定時は Bot 同期のアバターを自動使用し、なければ専用 Bot アイコンを表示します。",
+  "remoteBots.changeAvatar": "アバターを変更",
+  "remoteBots.resetAuto": "自動に戻す",
+  "remoteBots.pickerNoMascots": "利用可能なローカル Orca マスコットが見つかりません。インストールするとアバターと背景色を変更できます。",
+  "remoteBots.mascotGroup": "ローカル Orca マスコット",
+  "remoteBots.swatchGroup": "マスコットの背景色",
+  "remoteBots.selectMascot": "マスコット {id} を選択",
+  "remoteBots.currentSuffix": "（現在）",
+  "remoteBots.swatchLabel": "背景色 {color}",
+  "remoteBots.errorFallback": "リモート Bot のアバター変更に失敗しました。",
+  "remoteBots.requestFailed": "リクエスト失敗：{detail}",
+  "remoteBots.failedWith": "リモート Bot のアバター変更に失敗しました：{message}",
+  "remoteBots.invalidMascot": "無効なローカルマスコットです。",
+  "remoteBots.noMascotForColor": "利用可能なローカル Orca マスコットがないため、背景色を設定できません。",
+  "remoteBots.errorInvalidInput": "invalid_input: パラメータ形式が無効です。",
+  "remoteBots.errorInvalidKey": "invalid_key: リモート Bot 識別子が無効です。",
+  "remoteBots.errorMissingAvatar": "invalid_avatar: avatar パラメータがありません。",
+  "remoteBots.errorInvalidColor": "invalid_avatar_color: 背景色は #rrggbb 形式または null である必要があります。",
+  "remoteBots.errorInvalidMascot": "invalid_avatar: アバターは有効なローカルマスコット（mascot:<ID>）である必要があります。",
+  "remoteBots.errorTooManyOverrides": "too_many_overrides: リモート Bot アバターの上書き数が上限（{max}）に達しました。",
+  "notify.remoteFailedTitle": "リモート Agent の失敗{server}：{title}",
+  "notify.remoteDoneTitle": "リモート Agent の完了{server}：{title}",
+  "notify.remoteFailedBody": "リモートタスクは完了しませんでした。詳細は Agent Island をクリックして確認してください。",
+  "notify.remoteDoneBody": "リモートタスクが完了しました。詳細は Agent Island をクリックして確認してください。",
+  "notify.remoteServerSuffix": "（{host}）",
+  "notify.remoteAgentFallback": "リモート Agent"
+};
+var MESSAGES = {
+  en: EN,
+  "zh-CN": ZH_CN,
+  ko: KO,
+  ja: JA
+};
+function normalizeLanguage(value) {
+  return typeof value === "string" && UI_LANGUAGES.includes(value) ? value : "zh-CN";
+}
+function t(language, key, vars) {
+  const lang = normalizeLanguage(language);
+  const template = MESSAGES[lang]?.[key] ?? ZH_CN[key] ?? key;
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (match, name) => {
+    if (!Object.prototype.hasOwnProperty.call(vars, name)) return match;
+    const value = vars[name];
+    return value === null || value === void 0 ? "" : String(value);
+  });
+}
+function helperSummary(status, language) {
+  const lang = normalizeLanguage(language);
+  if (lang === "zh-CN") return status.summary;
+  switch (status.phase) {
+    case "downloading":
+      return t(lang, "summary.downloading");
+    case "verifying":
+      return t(lang, "summary.verifying");
+    case "starting":
+      return t(lang, "summary.starting");
+    case "running":
+      return t(lang, "summary.running");
+    case "ready":
+      return t(lang, "summary.ready");
+    case "stopped":
+      return t(lang, "summary.stopped");
+    case "error":
+      if (!status.supported) return t(lang, "summary.unsupported");
+      if (status.lastError?.code === "manifest_placeholder") {
+        return t(lang, "summary.manifestUnavailable");
+      }
+      if (status.lastError?.title) return status.lastError.title;
+      return t(lang, "summary.error");
+    case "idle":
+    default:
+      if (!status.manifestReady && !status.customPath.trim()) {
+        return t(lang, "summary.idleManifest");
+      }
+      return status.source === "none" ? t(lang, "summary.idleNone") : t(lang, "summary.idleNotRunning");
+  }
+}
+
 // src/agent-tracker.ts
 var INFER_AGENT_ALIASES = Object.freeze(
   Object.assign(/* @__PURE__ */ Object.create(null), AGENT_BRAND_ALIASES)
@@ -1293,6 +3192,7 @@ var AgentTracker = class {
   maxBackfillAttempts;
   sessionLookupCooldownMs;
   sessionLookupLimit;
+  getLanguage;
   entries = /* @__PURE__ */ new Map();
   workspaces = /* @__PURE__ */ new Map();
   paneAliases = /* @__PURE__ */ new Map();
@@ -1328,6 +3228,7 @@ var AgentTracker = class {
       1,
       Math.floor(options.sessionLookupLimit ?? DEFAULT_SESSION_LOOKUP_LIMIT)
     );
+    this.getLanguage = options.getLanguage ?? (() => "zh-CN");
   }
   /** Stops pending backfill retry timers. Safe to call more than once. */
   dispose() {
@@ -1369,7 +3270,7 @@ var AgentTracker = class {
           queried.push(workspace.id);
           for (const agent of rows) collected.push({ workspace, agent });
         } catch (error) {
-          this.log(`agents.list(${workspace.id}) 失败：${describeError(error)}`);
+          this.log(`agents.list(${workspace.id}) 失败：${describeError(error, this.getLanguage())}`);
         }
       }
     } else if (this.host.has("agents.list")) {
@@ -1380,7 +3281,7 @@ var AgentTracker = class {
         const workspace = focused ? this.workspaces.get(focused) ?? null : null;
         for (const agent of rows) collected.push({ workspace, agent });
       } catch (error) {
-        this.log(`agents.list() 失败：${describeError(error)}`);
+        this.log(`agents.list() 失败：${describeError(error, this.getLanguage())}`);
       }
     }
     if (!attempted) {
@@ -1403,8 +3304,10 @@ var AgentTracker = class {
       const taskTitle = agent.task?.title?.trim() || "";
       const terminalTitle = agent.title?.trim() || "";
       const agentName = agent.agent?.trim() || session?.agent?.trim() || inferAgentKind(agent.title, agent.terminalId);
-      const fallbackTitle = session?.title?.trim() || workspaceName || agentName || "终端 Agent";
+      const explicitFallback = session?.title?.trim() || workspaceName || agentName;
+      const fallbackTitle = explicitFallback || t(this.getLanguage(), "tracker.terminalAgent");
       const title = clipText(taskTitle || terminalTitle || fallbackTitle, 200);
+      const titleFallback = !(taskTitle || terminalTitle || explicitFallback);
       const subtitle = workspaceName && workspaceName !== title ? workspaceName : void 0;
       const isTerminal = isTerminalState(state);
       let updatedAt;
@@ -1436,6 +3339,7 @@ var AgentTracker = class {
         state,
         unread,
         title,
+        ...titleFallback ? { titleFallback: true } : {},
         startedAt,
         updatedAt,
         terminalTitle: terminalTitle || void 0,
@@ -1483,7 +3387,7 @@ var AgentTracker = class {
         return row ? [row] : [];
       });
     } catch (error) {
-      this.log(`workspace.list 失败：${describeError(error)}`);
+      this.log(`workspace.list 失败：${describeError(error, this.getLanguage())}`);
       return null;
     }
   }
@@ -1500,7 +3404,7 @@ var AgentTracker = class {
         if (row) out.set(row.sessionId, row);
       }
     } catch (error) {
-      this.log(`agent.listSessions 失败：${describeError(error)}`);
+      this.log(`agent.listSessions 失败：${describeError(error, this.getLanguage())}`);
     }
     return out;
   }
@@ -1610,7 +3514,7 @@ var AgentTracker = class {
         try {
           await this.backfillWorkspaceAgents(workspaceId);
         } catch (error) {
-          this.log(`agents.list 回填失败：${describeError(error)}`);
+          this.log(`agents.list 回填失败：${describeError(error, this.getLanguage())}`);
         }
         if (!this.agentBackfillDirty.has(workspaceId)) break;
       }
@@ -1797,8 +3701,9 @@ var AgentTracker = class {
     const entryId = entry ? entry.id : payload.terminalId ? `agent:${wsId ?? "unknown"}:${payload.terminalId}` : `agent:pane:${payload.paneKey}`;
     if (!entry) {
       const workspaceName = workspace?.name;
+      const explicitTitle = payload.title?.trim() || workspaceName || payload.sessionId;
       const title = clipText(
-        payload.title?.trim() || workspaceName || payload.sessionId || "终端 Agent",
+        explicitTitle || t(this.getLanguage(), "tracker.terminalAgent"),
         200
       );
       entry = {
@@ -1808,6 +3713,7 @@ var AgentTracker = class {
         state: nextState,
         unread: false,
         title,
+        ...explicitTitle ? {} : { titleFallback: true },
         startedAt: payload.mainAgent?.stateStartedAt && payload.mainAgent.stateStartedAt > 0 ? payload.mainAgent.stateStartedAt : receivedAt,
         updatedAt: receivedAt,
         ...workspaceName ? { workspaceName, subtitle: workspaceName } : {},
@@ -1850,8 +3756,13 @@ var AgentTracker = class {
       } else {
         delete entry.finishedAt;
       }
-      if (!entry.title) {
-        entry.title = clipText(payload.title?.trim() || workspace?.name || "终端 Agent", 200);
+      const explicitTitle = payload.title?.trim() || workspace?.name;
+      if (explicitTitle && (!entry.title || entry.titleFallback)) {
+        entry.title = clipText(explicitTitle, 200);
+        delete entry.titleFallback;
+      } else if (!entry.title) {
+        entry.title = clipText(t(this.getLanguage(), "tracker.terminalAgent"), 200);
+        entry.titleFallback = true;
       }
     }
     entry.unread = nextUnreadFlag(
@@ -1927,7 +3838,7 @@ var AgentTracker = class {
         this.handleAgentEvent(event);
       }
     } catch (error) {
-      this.log(`新工作区 agents.list 失败：${describeError(error)}`);
+      this.log(`新工作区 agents.list 失败：${describeError(error, this.getLanguage())}`);
     }
     if (filledExisting) this.emitChange("agent-backfill");
   }
@@ -2043,7 +3954,7 @@ var AgentTracker = class {
       source: entry.source,
       state: entry.state,
       unread: entry.unread,
-      title: entry.title,
+      title: entry.titleFallback ? t(this.getLanguage(), "tracker.terminalAgent") : entry.title,
       ...entry.subtitle ? { subtitle: entry.subtitle } : {},
       ...entry.agent ? { agent: entry.agent } : {},
       ...entry.workspaceId ? { workspaceId: entry.workspaceId } : {},
@@ -2088,19 +3999,19 @@ function entryBackfillTitles(entry) {
   const terminalTitle = entry.terminalTitle?.trim();
   if (terminalTitle) titles.add(terminalTitle);
   const title = entry.title.trim();
-  if (title && title !== "终端 Agent" && title !== entry.workspaceName?.trim() && title !== entry.sessionId?.trim()) {
+  if (title && !entry.titleFallback && title !== entry.workspaceName?.trim() && title !== entry.sessionId?.trim()) {
     titles.add(title);
   }
   return [...titles];
 }
-function describeError(error) {
+function describeError(error, language = "zh-CN") {
   if (error && typeof error === "object") {
     const value = error;
     const code = typeof value.code === "string" ? `${value.code}: ` : "";
     const message = typeof value.message === "string" ? value.message : "";
-    return clipText(`${code}${message}` || "未知错误", 200);
+    return clipText(`${code}${message}` || t(language, "panel.unknownError"), 200);
   }
-  return clipText(String(error ?? "未知错误"), 200);
+  return clipText(String(error ?? t(language, "panel.unknownError")), 200);
 }
 
 // src/cli.ts
@@ -2135,21 +4046,45 @@ function isValidEnvironmentSelector(value) {
 function assertEnvironmentSelector(environment) {
   if (environment === void 0) return void 0;
   if (!isValidEnvironmentSelector(environment)) {
-    throw new OrcaCliError(
-      "invalid_environment",
-      "远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。"
-    );
+    throw localizedError("invalid_environment", "cli.error.invalidEnvironmentSelector");
   }
   return environment;
 }
 var OrcaCliError = class extends Error {
-  constructor(code, message) {
+  constructor(code, message, i18nKey, i18nVars) {
     super(message);
     this.code = code;
+    this.i18nKey = i18nKey;
+    this.i18nVars = i18nVars;
     this.name = "OrcaCliError";
   }
   code;
+  i18nKey;
+  i18nVars;
 };
+function localizedError(code, key, vars) {
+  return new OrcaCliError(code, t("zh-CN", key, vars), key, vars);
+}
+function localizeCliError(error, language = DEFAULT_UI_LANGUAGE) {
+  if (error instanceof OrcaCliError) {
+    return {
+      code: error.code,
+      message: error.i18nKey ? t(language, error.i18nKey, error.i18nVars) : error.message
+    };
+  }
+  if (error && typeof error === "object") {
+    const record = error;
+    const code = typeof record.code === "string" ? record.code : "";
+    if (typeof record.message === "string" && record.message) {
+      return { code, message: record.message };
+    }
+  }
+  return { code: "", message: String(error ?? t(language, "panel.unknownError")) };
+}
+function formatCliError(error, language = DEFAULT_UI_LANGUAGE) {
+  const localized = localizeCliError(error, language);
+  return localized.code ? `${localized.code}: ${localized.message}` : localized.message;
+}
 function normalizePath(path2) {
   return path2.replace(/\\/g, "/").toLowerCase();
 }
@@ -2210,10 +4145,7 @@ function resolveOrcaCommand(options = {}) {
     const fallback = localAppData ? winPath.join(localAppData, "Programs", "orca", "resources", "bin", "orca.exe") : "";
     if (fallback && exists(fallback)) return { command: fallback, kind: "exe" };
   }
-  throw new OrcaCliError(
-    "cli_not_found",
-    "找不到 orca 命令行。请把 orca 加入 PATH，或设置 ORCA_CLI_COMMAND。"
-  );
+  throw localizedError("cli_not_found", "cli.error.notFound");
 }
 function sanitizeCliText(input, maxLength = 300) {
   const text = typeof input === "string" ? input : input == null ? "" : String(input);
@@ -2495,15 +4427,15 @@ function toWindow(raw) {
 function classifyExecError(error) {
   if (error instanceof OrcaCliError) return error;
   const failure = error ?? {};
-  if (failure.code === "ENOENT") return new OrcaCliError("cli_not_found", "无法启动 orca 命令行。");
+  if (failure.code === "ENOENT") return localizedError("cli_not_found", "cli.error.notFoundLaunch");
   if (failure.killed === true || failure.signal === "SIGTERM") {
-    return new OrcaCliError("cli_timeout", "orca 命令行执行超时。");
+    return localizedError("cli_timeout", "cli.error.timeout");
   }
   if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-    return new OrcaCliError("cli_output_too_large", "orca 命令行输出超过上限。");
+    return localizedError("cli_output_too_large", "cli.error.outputTooLarge");
   }
-  const message = sanitizeCliText(failure.stderr) || sanitizeCliText(failure.message) || sanitizeCliText(error instanceof Error ? error.message : error) || "orca 命令行执行失败。";
-  return new OrcaCliError("cli_failed", message);
+  const message = sanitizeCliText(failure.stderr) || sanitizeCliText(failure.message) || sanitizeCliText(error instanceof Error ? error.message : error);
+  return message ? new OrcaCliError("cli_failed", message) : localizedError("cli_failed", "cli.error.failed");
 }
 function defaultExec(file, args, options) {
   return new Promise((resolve2, reject) => {
@@ -2511,21 +4443,20 @@ function defaultExec(file, args, options) {
       if (error) {
         const failure = error;
         if (failure.code === "ENOENT") {
-          reject(new OrcaCliError("cli_not_found", "无法启动 orca 命令行。"));
+          reject(localizedError("cli_not_found", "cli.error.notFoundLaunch"));
           return;
         }
         if (failure.killed || failure.signal === "SIGTERM") {
-          reject(new OrcaCliError("cli_timeout", "orca 命令行执行超时。"));
+          reject(localizedError("cli_timeout", "cli.error.timeout"));
           return;
         }
         if (failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
-          reject(new OrcaCliError("cli_output_too_large", "orca 命令行输出超过上限。"));
+          reject(localizedError("cli_output_too_large", "cli.error.outputTooLarge"));
           return;
         }
         if (typeof failure.code === "string") {
-          reject(
-            new OrcaCliError("cli_failed", sanitizeCliText(stderr) || sanitizeCliText(failure.message))
-          );
+          const detail = sanitizeCliText(stderr) || sanitizeCliText(failure.message);
+          reject(detail ? new OrcaCliError("cli_failed", detail) : localizedError("cli_failed", "cli.error.failed"));
           return;
         }
         resolve2({
@@ -2567,7 +4498,7 @@ var OrcaCli = class {
   async listBots() {
     const result = await this.call(["bot", "list", "--json"]);
     if (!isRecord3(result) || !Array.isArray(result.bots)) {
-      throw new OrcaCliError("cli_bad_output", "orca bot list 返回的机器人列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.bots");
     }
     return result.bots.flatMap((raw) => {
       const bot = toBot(raw);
@@ -2576,7 +4507,7 @@ var OrcaCli = class {
   }
   /** Lists one bot's open items (`orca bot item list --bot <name> --json`). */
   async listItems(bot, options = {}) {
-    if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
+    if (!bot.trim()) throw localizedError("invalid_bot", "cli.error.invalidBot");
     const environment = assertEnvironmentSelector(options.environment);
     const args = ["bot", "item", "list"];
     if (environment) args.push("--environment", environment);
@@ -2588,7 +4519,7 @@ var OrcaCli = class {
     args.push("--limit", String(limit), "--json");
     const result = await this.call(args);
     if (!isRecord3(result) || !Array.isArray(result.items)) {
-      throw new OrcaCliError("cli_bad_output", "orca bot item list 返回的事项列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.items");
     }
     return result.items.flatMap((raw) => {
       const item = toItem(raw);
@@ -2597,7 +4528,7 @@ var OrcaCli = class {
   }
   /** Lists a bot's chats (`orca bot chats [--environment <selector>] --bot <name> --json`). */
   async listChats(bot, options = {}) {
-    if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
+    if (!bot.trim()) throw localizedError("invalid_bot", "cli.error.invalidBot");
     const environment = assertEnvironmentSelector(options.environment);
     const args = ["bot", "chats"];
     if (environment) args.push("--environment", environment);
@@ -2606,7 +4537,7 @@ var OrcaCli = class {
     args.push("--json");
     const result = await this.call(args);
     if (!isRecord3(result) || !Array.isArray(result.chats)) {
-      throw new OrcaCliError("cli_bad_output", "orca bot chats 返回的会话列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.chats");
     }
     return result.chats.flatMap((raw) => {
       const chat = toChat(raw);
@@ -2617,7 +4548,7 @@ var OrcaCli = class {
   async listPlugins() {
     const result = await this.call(["plugin", "list", "--json"]);
     if (!isRecord3(result) || !Array.isArray(result.plugins)) {
-      throw new OrcaCliError("cli_bad_output", "orca plugin list 返回的插件列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.plugins");
     }
     return result.plugins.flatMap((raw) => {
       if (!isRecord3(raw)) return [];
@@ -2637,7 +4568,7 @@ var OrcaCli = class {
   /** Shows a plugin's panel in Orca's right sidebar (`orca plugin open <key> --panel <id>`). */
   async openPanel(pluginKey, panelId) {
     const key = pluginKey.trim();
-    if (!key) throw new OrcaCliError("invalid_plugin", "未指定插件 key。");
+    if (!key) throw localizedError("invalid_plugin", "cli.error.invalidPlugin");
     const args = ["plugin", "open", key];
     if (panelId && panelId.trim()) args.push("--panel", panelId.trim());
     args.push("--json");
@@ -2651,7 +4582,7 @@ var OrcaCli = class {
   async listWindows() {
     const result = await this.call(["window", "list", "--json"]);
     if (!isRecord3(result) || !Array.isArray(result.windows)) {
-      throw new OrcaCliError("cli_bad_output", "orca window list 返回的窗口列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.windows");
     }
     return result.windows.flatMap((raw) => {
       const window = toWindow(raw);
@@ -2661,28 +4592,19 @@ var OrcaCli = class {
   /** Focuses one desktop window after strict allowlist validation. */
   async focusWindow(windowKey) {
     if (!isValidWindowKey(windowKey)) {
-      throw new OrcaCliError(
-        "invalid_window",
-        "窗口 key 无效：只能包含字母、数字和 . _ : -，且不能以 - 开头。"
-      );
+      throw localizedError("invalid_window", "cli.error.invalidWindowKey");
     }
     await this.call(["window", "focus", windowKey, "--json"]);
   }
   /** Opens a local desktop window for a Bot (`orca open --new-window --bot`). */
   async openBotWindow(bot, host) {
     if (!isValidBotName(bot)) {
-      throw new OrcaCliError(
-        "invalid_bot",
-        "Bot 名称无效：不能为空、不能以 - 开头、不能包含控制字符，且长度不能超过 256。"
-      );
+      throw localizedError("invalid_bot", "cli.error.invalidBotName");
     }
     let hostArg;
     if (host !== void 0 && host !== "") {
       if (!isValidEnvironmentSelector(host)) {
-        throw new OrcaCliError(
-          "invalid_environment",
-          "远程服务器选择器无效：不能为空、不能以 - 开头，且不能包含空白、控制字符或路径分隔符。"
-        );
+        throw localizedError("invalid_environment", "cli.error.invalidEnvironmentSelector");
       }
       hostArg = host;
     }
@@ -2694,11 +4616,11 @@ var OrcaCli = class {
   /** Opens a bot chat tab and focuses it (local or paired remote server). */
   async openBotChat(chatId, bot, environment) {
     const normalizedChatId = chatId.trim();
-    if (!normalizedChatId) throw new OrcaCliError("invalid_chat", "会话 id 为空。");
+    if (!normalizedChatId) throw localizedError("invalid_chat", "cli.error.invalidChat");
     if (normalizedChatId.startsWith("-")) {
-      throw new OrcaCliError("invalid_chat", "会话 id 无效：不能以 - 开头。");
+      throw localizedError("invalid_chat", "cli.error.invalidChatLeadingDash");
     }
-    if (!bot.trim()) throw new OrcaCliError("invalid_bot", "未指定 Orca Bot 名称。");
+    if (!bot.trim()) throw localizedError("invalid_bot", "cli.error.invalidBot");
     const selector = assertEnvironmentSelector(environment);
     const args = ["bot", "chats", "open", normalizedChatId, "--bot", bot.trim()];
     if (selector) args.push("--environment", selector);
@@ -2709,7 +4631,7 @@ var OrcaCli = class {
   async listEnvironments() {
     const result = await this.call(["environment", "list", "--json"]);
     if (!isRecord3(result) || !Array.isArray(result.environments)) {
-      throw new OrcaCliError("cli_bad_output", "orca environment list 返回的服务器列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.environments");
     }
     return result.environments.flatMap((raw) => {
       const environment = toEnvironment(raw);
@@ -2719,10 +4641,10 @@ var OrcaCli = class {
   /** Lists a remote server's worktrees and agents (`orca worktree ps --environment <selector> --json`). */
   async listWorktreePs(environment) {
     const selector = assertEnvironmentSelector(environment);
-    if (!selector) throw new OrcaCliError("invalid_environment", "未指定远程服务器选择器。");
+    if (!selector) throw localizedError("invalid_environment", "cli.error.invalidEnvironment");
     const result = await this.call(["worktree", "ps", "--environment", selector, "--json"]);
     if (!isRecord3(result) || !Array.isArray(result.worktrees)) {
-      throw new OrcaCliError("cli_bad_output", "orca worktree ps 返回的工作区列表格式异常。");
+      throw localizedError("cli_bad_output", "cli.error.badOutput.worktrees");
     }
     return result.worktrees.flatMap((raw) => {
       const worktree = toRemoteWorktree(raw);
@@ -2740,14 +4662,16 @@ var OrcaCli = class {
     if (envelope?.ok === true) return envelope.result ?? null;
     if (envelope?.ok === false) {
       const code = sanitizeCliText(envelope.error?.code, 128) || "cli_error";
-      const message = sanitizeCliText(envelope.error?.message) || `orca 退出码 ${result.code}`;
-      throw new OrcaCliError(code, message);
+      const raw = sanitizeCliText(envelope.error?.message);
+      if (raw) throw new OrcaCliError(code, raw);
+      throw localizedError(code, "cli.error.exitCode", { code: result.code });
     }
     if (result.code !== 0) {
-      const detail = sanitizeCliText(result.stderr) || sanitizeCliText(result.stdout) || `orca 退出码 ${result.code}`;
-      throw new OrcaCliError("cli_failed", detail);
+      const detail = sanitizeCliText(result.stderr) || sanitizeCliText(result.stdout);
+      if (detail) throw new OrcaCliError("cli_failed", detail);
+      throw localizedError("cli_failed", "cli.error.exitCode", { code: result.code });
     }
-    throw new OrcaCliError("cli_bad_output", "orca 返回了无法解析的输出。");
+    throw localizedError("cli_bad_output", "cli.error.badOutput.generic");
   }
   exec(args) {
     let file;
@@ -4403,6 +6327,7 @@ var BotTracker = class {
   setTimerFn;
   clearTimerFn;
   resolveEnvironmentId;
+  getLanguage;
   enabled;
   remoteEnabled;
   started = false;
@@ -4426,8 +6351,8 @@ var BotTracker = class {
   remoteHasPolled = false;
   initializedRemoteServers = /* @__PURE__ */ new Set();
   lastPolledAt = null;
-  localError = null;
-  remoteError = null;
+  localErrors = [];
+  remoteErrors = [];
   lastBotCount = 0;
   lastRemoteBotCount = 0;
   knownRemoteServers = [];
@@ -4460,6 +6385,7 @@ var BotTracker = class {
     this.setTimerFn = options.setTimer ?? ((cb, ms) => setTimeout(cb, ms));
     this.clearTimerFn = options.clearTimer ?? ((timer) => clearTimeout(timer));
     this.resolveEnvironmentId = options.resolveEnvironmentId;
+    this.getLanguage = options.getLanguage ?? (() => "zh-CN");
     this.adaptive = options.adaptive ?? {
       islandVisible: true,
       orcaVisible: true,
@@ -4518,8 +6444,8 @@ var BotTracker = class {
       this.hasPolledLocal = false;
       this.remoteHasPolled = false;
       this.initializedRemoteServers.clear();
-      this.localError = null;
-      this.remoteError = null;
+      this.localErrors = [];
+      this.remoteErrors = [];
       this.lastPolledAt = null;
       this.lastBotCount = 0;
       this.lastRemoteBotCount = 0;
@@ -4544,7 +6470,7 @@ var BotTracker = class {
       this.entries = this.entries.filter((entry) => !entry.remote);
       this.remoteBackoff.reset();
       this.lastRemoteBotCount = 0;
-      this.remoteError = null;
+      this.remoteErrors = [];
       this.emitChange("remote-disabled");
       return;
     }
@@ -4693,7 +6619,7 @@ var BotTracker = class {
     this.localPolling = true;
     this.activeLocalRemotePromise = null;
     const run = this.runLocalPoll(generation, onRemote).catch((error) => {
-      this.log(`Bot 轮询失败：${describeError3(error)}`);
+      this.log(`Bot 轮询失败：${describeError3(error, this.getLanguage())}`);
     }).finally(() => {
       this.localPolling = false;
       this.localInflight = null;
@@ -4713,8 +6639,8 @@ var BotTracker = class {
     } catch (error) {
       if (!this.isPollValid(generation)) return;
       this.pollErrorCount += 1;
-      this.localError = describeError3(error);
-      this.log(`orca bot list 失败：${this.localError}`);
+      this.localErrors = [{ error }];
+      this.log(`orca bot list 失败：${describeError3(error, this.getLanguage())}`);
       this.emitChange("poll-error");
       return;
     }
@@ -4781,7 +6707,14 @@ var BotTracker = class {
     for (const bot of candidates) {
       const selector = remoteSelectorFor(bot.server);
       if (!selector) {
-        errors.push(`${bot.name}: 无效的远程服务器选择器`);
+        errors.push({
+          botName: bot.name,
+          error: new OrcaCliError(
+            "invalid_environment",
+            t("zh-CN", "bot.error.invalidRemoteSelector"),
+            "bot.error.invalidRemoteSelector"
+          )
+        });
         continue;
       }
       valid.push({
@@ -4837,12 +6770,13 @@ var BotTracker = class {
         lastFailureAt: null,
         lastSuccessAt: null
       };
+      const firstError = result.errors[0] ? describeError3(result.errors[0].error, this.getLanguage()) : null;
       if (result.chatsOk) {
         outcome.ok += 1;
         outcome.lastSuccessAt = completedAt;
       } else {
         outcome.failed += 1;
-        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null;
+        outcome.lastError = outcome.lastError ?? firstError;
         outcome.lastFailureAt = completedAt;
       }
       if (result.itemsOk) {
@@ -4850,7 +6784,7 @@ var BotTracker = class {
         outcome.lastSuccessAt = completedAt;
       } else {
         outcome.failed += 1;
-        outcome.lastError = outcome.lastError ?? result.errors[0] ?? null;
+        outcome.lastError = outcome.lastError ?? firstError;
         outcome.lastFailureAt = completedAt;
       }
       outcomes.set(task.selector, outcome);
@@ -4893,25 +6827,26 @@ var BotTracker = class {
       if (successfulScopes.has(value.scope)) nextPrevious.delete(id);
     }
     const fresh = [];
+    const language = this.getLanguage();
     for (const entry of localEntries) {
       if (entry.item.state !== "blocked") continue;
       const prior = previous.get(entry.item.id);
       nextPrevious.set(entry.item.id, { fingerprint: entry.fingerprint, scope: entry.scope });
       if (this.hasPolledLocal && successfulScopes.has(entry.scope) && (!prior || prior.fingerprint !== entry.fingerprint)) {
-        fresh.push(entry.item);
+        fresh.push(this.localizeEntry(entry, language, this.now()));
       }
     }
     this.previousNeedsYou = nextPrevious;
     const firstPoll = !this.hasPolledLocal;
     this.entries = next;
-    this.localError = errors.length > 0 ? errors.join("；") : null;
+    this.localErrors = errors;
     this.lastBotCount = localBots.length + this.lastRemoteBotCount;
     this.lastPolledAt = this.now();
     this.pollErrorCount = errors.length > 0 ? this.pollErrorCount + 1 : 0;
     this.hasPolledLocal = true;
     const changed = firstPoll || entriesSignature2(next) !== previousSignature;
     if (changed) this.emitChange(firstPoll ? "initial-poll" : "poll");
-    else if (this.localError !== null) this.emitChange("poll-error");
+    else if (this.localErrors.length > 0) this.emitChange("poll-error");
     if (!firstPoll && fresh.length > 0) {
       try {
         this.onNeedsYou?.(fresh);
@@ -4944,7 +6879,7 @@ var BotTracker = class {
       nextPrevious.set(entry.item.id, { fingerprint: entry.fingerprint, scope });
       const wasInitialized = selector !== "" && this.initializedRemoteServers.has(selector);
       if (wasInitialized && successScopes.has(scope) && (!prior || prior.fingerprint !== entry.fingerprint)) {
-        fresh.push(entry.item);
+        fresh.push(this.localizeEntry(entry, this.getLanguage(), this.now()));
       }
     }
     for (const scope of successScopes) {
@@ -4955,10 +6890,10 @@ var BotTracker = class {
     this.previousNeedsYou = nextPrevious;
     const firstPoll = !this.remoteHasPolled;
     this.entries = next;
-    this.remoteError = errors.length > 0 ? errors.join("；") : null;
+    this.remoteErrors = errors;
     this.remoteHasPolled = true;
     const changed = firstPoll || entriesSignature2(next) !== previousSignature;
-    const error = this.combinedError();
+    const error = this.combinedError(this.getLanguage());
     if (changed) this.emitChange(firstPoll ? "initial-poll" : "poll");
     else if (error !== null) this.emitChange("poll-error");
     if (fresh.length > 0) {
@@ -4979,7 +6914,7 @@ var BotTracker = class {
       chats = environment ? await this.cli.listChats(bot.name, { environment }) : await this.cli.listChats(bot.name);
     } catch (error) {
       chatsOk = false;
-      errors.push(`${bot.name}: ${describeError3(error)}`);
+      errors.push({ botName: bot.name, error });
     }
     const homeChat = chats.find((chat) => chat.home) ?? null;
     let items = [];
@@ -4990,7 +6925,7 @@ var BotTracker = class {
       );
     } catch (error) {
       itemsOk = false;
-      errors.push(`${bot.name}: ${describeError3(error)}`);
+      errors.push({ botName: bot.name, error });
     }
     const itemChatIds = /* @__PURE__ */ new Set();
     for (const item of items) {
@@ -5018,8 +6953,9 @@ var BotTracker = class {
     };
   }
   buildItemEntry(bot, item, state, homeChat, now, environment) {
+    const explicitTitle = item.title || item.question;
     const title = clipText(
-      item.title || item.question || `${bot.name} 事项 #${item.number}`,
+      explicitTitle || t("zh-CN", "tracker.botItemFallbackTitle", { name: bot.name, number: item.number }),
       200
     );
     const target = itemTarget(
@@ -5059,13 +6995,22 @@ var BotTracker = class {
       item: view,
       fingerprint,
       remote: Boolean(environment),
-      scope: environment ? `remote:${environment}` : `local:${bot.name}`
+      scope: environment ? `remote:${environment}` : `local:${bot.name}`,
+      ...explicitTitle ? {} : {
+        titleFallback: "botItem",
+        fallbackBotName: bot.name,
+        fallbackItemNumber: item.number
+      },
+      itemSubtitleBotName: bot.name,
+      itemSubtitleNumber: item.number,
+      ...environment ? { remoteServerName: clipText(serverName, 120) } : {}
     };
   }
   buildChatEntry(bot, chat, now, environment) {
-    const title = clipText(chat.title || "未命名 Bot 会话", 200);
+    const explicitTitle = chat.title || "";
+    const title = clipText(explicitTitle || t("zh-CN", "tracker.unnamedBotChat"), 200);
     const serverName = bot.server?.name || bot.server?.on || environment || "";
-    const remotePrefix = environment ? `远程 ${clipText(serverName, 120)} · ` : "";
+    const remotePrefix = environment ? t("zh-CN", "tracker.remotePrefix", { server: clipText(serverName, 120) }) : "";
     const rawId = environment ? `bot:chat:${environment}:${bot.name}:${chat.id}` : `bot:chat:${bot.name}:${chat.id}`;
     const id = clipText(rawId, 512);
     const environmentId = this.environmentIdFor(environment);
@@ -5076,7 +7021,7 @@ var BotTracker = class {
       state: "working",
       unread: false,
       title,
-      subtitle: `${remotePrefix}Bot 会话 · ${bot.name}`,
+      subtitle: `${remotePrefix}${t("zh-CN", "tracker.botChatSubtitle", { name: bot.name })}`,
       agent: bot.agent || void 0,
       startedAt: chat.lastActivityAt ?? now,
       updatedAt: chat.lastActivityAt ?? now,
@@ -5098,7 +7043,10 @@ var BotTracker = class {
       item: view,
       fingerprint: `working|${chat.lastActivityAt ?? 0}`,
       remote: Boolean(environment),
-      scope: environment ? `remote:${environment}` : `local:${bot.name}`
+      scope: environment ? `remote:${environment}` : `local:${bot.name}`,
+      ...explicitTitle ? {} : { titleFallback: "botChat" },
+      chatSubtitleBotName: bot.name,
+      ...environment ? { remoteServerName: clipText(serverName, 120) } : {}
     };
   }
   avatarFor(bot) {
@@ -5117,12 +7065,44 @@ var BotTracker = class {
     for (const [key, uri] of Object.entries(source)) out[key] = uri;
     return out;
   }
+  /** Renders an internal entry in the requested language (shared by
+   *  `getEntries()` and `onNeedsYou` notifications so fallback titles match). */
+  localizeEntry(entry, language, now) {
+    const item = entry.item;
+    let title = item.title;
+    if (entry.titleFallback === "botChat") {
+      title = t(language, "tracker.unnamedBotChat");
+    } else if (entry.titleFallback === "botItem") {
+      title = clipText(
+        t(language, "tracker.botItemFallbackTitle", {
+          name: entry.fallbackBotName ?? "",
+          number: entry.fallbackItemNumber ?? ""
+        }),
+        200
+      );
+    }
+    const subtitle = this.subtitleFor(entry, language) ?? item.subtitle;
+    return {
+      ...item,
+      title,
+      ...subtitle !== void 0 ? { subtitle } : {},
+      elapsedMs: Math.max(0, now - item.startedAt)
+    };
+  }
+  subtitleFor(entry, language) {
+    const remotePrefix = entry.remoteServerName !== void 0 ? t(language, "tracker.remotePrefix", { server: entry.remoteServerName }) : "";
+    if (entry.chatSubtitleBotName !== void 0) {
+      return `${remotePrefix}${t(language, "tracker.botChatSubtitle", { name: entry.chatSubtitleBotName })}`;
+    }
+    if (entry.itemSubtitleBotName !== void 0) {
+      return `${remotePrefix}Bot · ${entry.itemSubtitleBotName} · #${entry.itemSubtitleNumber ?? ""}`;
+    }
+    return void 0;
+  }
   getEntries() {
     const now = this.now();
-    return this.entries.map(({ item }) => ({
-      ...item,
-      elapsedMs: Math.max(0, now - item.startedAt)
-    }));
+    const language = this.getLanguage();
+    return this.entries.map((entry) => this.localizeEntry(entry, language, now));
   }
   getCounts() {
     return countItems(this.entries.map(({ item }) => item));
@@ -5134,10 +7114,19 @@ var BotTracker = class {
       return a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0;
     });
   }
-  combinedError() {
+  formatErrors(errors, language) {
+    const separator = t(language, "bot.errorSeparator");
+    return errors.map(({ botName, error }) => {
+      const detail = describeError3(error, language);
+      return botName ? `${botName}: ${detail}` : detail;
+    }).join(separator);
+  }
+  combinedError(language) {
     const parts = [];
-    if (this.localError) parts.push(this.localError);
-    if (this.remoteError) parts.push(this.remoteError);
+    const local = this.formatErrors(this.localErrors, language);
+    if (local) parts.push(local);
+    const remote = this.formatErrors(this.remoteErrors, language);
+    if (remote) parts.push(remote);
     for (const [selector, name] of this.remoteServerNames) {
       const record = this.remoteBackoff.get(selector);
       if (record && record.consecutiveFailures > 0 && record.lastError) {
@@ -5145,10 +7134,11 @@ var BotTracker = class {
       }
     }
     const unique = [...new Set(parts)];
-    return unique.length > 0 ? clipText(unique.join("；"), 300) : null;
+    return unique.length > 0 ? clipText(unique.join(t(language, "bot.errorSeparator")), 300) : null;
   }
   getStatus() {
-    const error = this.combinedError();
+    const language = this.getLanguage();
+    const error = this.combinedError(language);
     return {
       enabled: this.enabled,
       ok: error === null,
@@ -5215,13 +7205,13 @@ async function runTaskPool(tasks, concurrency, gate) {
   await Promise.all(workers);
   return results;
 }
-function describeError3(error) {
-  if (error instanceof OrcaCliError) return clipText(`${error.code}: ${error.message}`, 300);
+function describeError3(error, language = "zh-CN") {
+  if (error instanceof OrcaCliError) return clipText(formatCliError(error, language), 300);
   if (error && typeof error === "object") {
     const value = error;
     if (typeof value.message === "string" && value.message) return clipText(value.message, 300);
   }
-  return clipText(String(error ?? "未知错误"), 300);
+  return clipText(String(error ?? t(language, "panel.unknownError")), 300);
 }
 
 // src/agent-brand-icons.generated.json
@@ -5574,21 +7564,33 @@ function clip(text, max = 400) {
   const oneLine = text.replace(/\s+/g, " ").trim();
   return oneLine.length > max ? `${oneLine.slice(0, max)}…` : oneLine;
 }
-function unsignedGuidanceSteps(platform, binaryPath) {
-  const target = binaryPath ? `“${binaryPath}”` : "Helper 可执行文件";
+function resolveTemplateVars(language, vars) {
+  if (!vars) return void 0;
+  const resolved = {};
+  for (const [name, value] of Object.entries(vars)) {
+    if (value && typeof value === "object" && "i18nKey" in value) {
+      resolved[name] = t(language, value.i18nKey, resolveTemplateVars(language, value.vars));
+    } else {
+      resolved[name] = value;
+    }
+  }
+  return resolved;
+}
+function unsignedGuidanceSteps(platform, binaryPath, language = DEFAULT_UI_LANGUAGE) {
+  const target = binaryPath ? `“${binaryPath}”` : t(language, "helper.steps.targetFallback");
   if (isMac(platform)) {
     const quoted = binaryPath ? `"${binaryPath}"` : '"~/Library/Application Support/orca-agent-island/bin/<ver>/orca-agent-island-helper-darwin-arm64"';
     return [
-      "打开「系统设置」→「隐私与安全性」，在「安全性」底部找到被阻止的 orca-agent-island-helper，点击「仍要打开」。",
-      `若仍被拦截，打开「终端」执行：xattr -dr com.apple.quarantine ${quoted}（清除下载隔离标记）。`,
-      `回到 Agent Island 控制台点击「重新检测 / 启动 Helper」，确认 ${target} 可以启动。`
+      t(language, "helper.steps.mac.0"),
+      t(language, "helper.steps.mac.1", { quoted }),
+      t(language, "helper.steps.mac.2", { target })
     ];
   }
   const dir = binaryPath ? binaryPath.replace(/[\\/][^\\/]+$/, "") : "%LOCALAPPDATA%\\orca-agent-island\\bin\\<ver>";
   return [
-    "打开「Windows 安全中心」→「病毒和威胁防护」→「保护历史记录」，找到被拦截的 orca-agent-island-helper，选择「允许在设备上」。",
-    `若出现「Windows 已保护你的电脑」(SmartScreen)，点击「更多信息」→「仍要运行」；信任本插件时也可在管理员 PowerShell 执行：Add-MpPreference -ExclusionPath "${dir}"。`,
-    `回到 Agent Island 控制台点击「重新检测 / 启动 Helper」，确认 ${target} 可以启动。`
+    t(language, "helper.steps.win.0"),
+    t(language, "helper.steps.win.1", { dir }),
+    t(language, "helper.steps.win.2", { target })
   ];
 }
 var MAC_GATEKEEPER_MARKERS = [
@@ -5629,7 +7631,68 @@ var WIN_ACCESS_MARKERS = [
   "blocked by policy",
   "被策略阻止"
 ];
-function classifyLaunchFailure(input) {
+function renderSteps(steps, language) {
+  if (!steps) return void 0;
+  if (steps.kind === "unsigned") {
+    return unsignedGuidanceSteps(steps.platform, steps.binaryPath, language);
+  }
+  const path2 = steps.binaryPath ?? t(language, "helper.steps.pathFallback");
+  return [t(language, "helper.steps.macChmod.0", { path: path2 }), t(language, "helper.steps.macChmod.1")];
+}
+function renderTemplate(template, language) {
+  const title = t(language, template.titleKey, resolveTemplateVars(language, template.titleVars));
+  let message = template.messageKey ? t(language, template.messageKey, resolveTemplateVars(language, template.messageVars)) : template.rawMessage ?? "";
+  if (template.messageSuffixKey) {
+    message += t(
+      language,
+      template.messageSuffixKey,
+      resolveTemplateVars(language, template.messageSuffixVars)
+    );
+  }
+  const steps = renderSteps(template.steps, language);
+  const detail = template.detailKey ? t(language, template.detailKey, resolveTemplateVars(language, template.detailVars)) : void 0;
+  return {
+    title,
+    message,
+    ...steps ? { steps } : {},
+    ...detail !== void 0 ? { detail } : {}
+  };
+}
+function buildFailure(code, unsignedGuidance, template, rawDetail, language = DEFAULT_UI_LANGUAGE) {
+  const rendered = renderTemplate(template, language);
+  return {
+    code,
+    title: rendered.title,
+    message: rendered.message,
+    unsignedGuidance,
+    ...rendered.steps ? { steps: rendered.steps } : {},
+    ...rendered.detail !== void 0 ? { detail: rendered.detail } : rawDetail !== void 0 ? { detail: rawDetail } : {},
+    template
+  };
+}
+function localizeErrorInfo(info, language = DEFAULT_UI_LANGUAGE) {
+  const template = info.template;
+  const out = {
+    code: info.code,
+    title: info.title,
+    message: info.message,
+    unsignedGuidance: info.unsignedGuidance,
+    at: info.at
+  };
+  if (template) {
+    const rendered = renderTemplate(template, language);
+    out.title = rendered.title;
+    out.message = rendered.message;
+    if (rendered.steps && rendered.steps.length > 0) out.steps = rendered.steps;
+    if (rendered.detail !== void 0) out.detail = rendered.detail;
+    else if (info.detail !== void 0) out.detail = info.detail;
+  } else {
+    if (info.steps && info.steps.length > 0) out.steps = info.steps;
+    if (info.detail !== void 0) out.detail = info.detail;
+  }
+  return out;
+}
+function classifyLaunchFailure(input, language = DEFAULT_UI_LANGUAGE) {
   const platform = String(input.platform);
   const detail = input.detail ?? [input.stderr, input.stdout].filter(Boolean).join("\n");
   if (input.spawnError) {
@@ -5637,57 +7700,67 @@ function classifyLaunchFailure(input) {
     const message = input.spawnError.message ?? "";
     if (code === "ENOENT") {
       if (input.reason === "custom_path" || input.detail === "custom_path") {
-        return customPathMissing(input.binaryPath);
+        return customPathMissing(input.binaryPath, language);
       }
-      return {
-        code: "binary_missing",
-        title: "找不到 Helper 可执行文件",
-        message: "Helper 文件不存在，可能尚未下载或已被清理。请重新下载并启用悬浮岛。",
-        unsignedGuidance: false,
-        ...input.binaryPath ? { detail: `路径：${input.binaryPath}` } : {}
+      const template3 = {
+        titleKey: "helper.error.binaryMissing.title",
+        messageKey: "helper.error.binaryMissing.message",
+        ...input.binaryPath ? { detailKey: "helper.error.pathPrefix", detailVars: { path: input.binaryPath } } : {}
       };
+      return buildFailure("binary_missing", false, template3, void 0, language);
     }
     if (code === "EACCES" || code === "EPERM") {
       if (isMac(platform)) {
-        return {
-          code: "macos_not_executable",
-          title: "Helper 没有执行权限",
-          message: "当前用户无法执行该 Helper 文件，请检查文件权限后重试。",
-          unsignedGuidance: false,
-          steps: [
-            `打开「终端」执行：chmod +x "${input.binaryPath ?? "Helper 路径"}"。`,
-            "回到 Agent Island 控制台点击「重新检测 / 启动 Helper」。"
-          ],
-          detail: clip(message) || code
+        const template3 = {
+          titleKey: "helper.error.macNotExecutable.title",
+          messageKey: "helper.error.macNotExecutable.message",
+          steps: { kind: "macChmod", binaryPath: input.binaryPath }
         };
+        return buildFailure(
+          "macos_not_executable",
+          false,
+          template3,
+          clip(message) || code,
+          language
+        );
       }
-      return windowsBlocked("windows_access_denied", input.binaryPath, clip(message) || code);
+      return windowsBlocked(
+        "windows_access_denied",
+        input.binaryPath,
+        clip(message) || code,
+        language
+      );
     }
-    return {
-      code: "spawn_failed",
-      title: "无法启动 Helper 进程",
-      message: `启动 Helper 时出错：${clip(message) || code || "未知错误"}`,
-      unsignedGuidance: false,
-      detail: clip(message) || code || void 0
+    const errorDetail = clip(message) || code;
+    const template2 = {
+      titleKey: "helper.error.spawnFailed.title",
+      messageKey: "helper.error.spawnFailed.message",
+      messageVars: {
+        detail: errorDetail || { i18nKey: "panel.unknownError" }
+      }
     };
+    return buildFailure("spawn_failed", false, template2, errorDetail || void 0, language);
   }
   if (input.reason === "timeout_ready") {
-    return {
-      code: "ready_timeout",
-      title: "Helper 启动超时",
-      message: "Helper 已启动，但在限定时间内没有发送 ready 握手。请点击「重新检测 / 启动 Helper」。",
-      unsignedGuidance: false,
-      detail: detail ? clip(detail) : void 0
+    const template2 = {
+      titleKey: "helper.error.readyTimeout.title",
+      messageKey: "helper.error.readyTimeout.message"
     };
+    return buildFailure(
+      "ready_timeout",
+      false,
+      template2,
+      detail ? clip(detail) : void 0,
+      language
+    );
   }
   if (input.reason === "binary_missing") {
-    return {
-      code: "binary_missing",
-      title: "找不到 Helper 可执行文件",
-      message: "Helper 文件不存在，可能尚未下载或已被清理。请重新下载并启用悬浮岛。",
-      unsignedGuidance: false,
-      detail: input.binaryPath ? `路径：${input.binaryPath}` : void 0
+    const template2 = {
+      titleKey: "helper.error.binaryMissing.title",
+      messageKey: "helper.error.binaryMissing.message",
+      ...input.binaryPath ? { detailKey: "helper.error.pathPrefix", detailVars: { path: input.binaryPath } } : {}
     };
+    return buildFailure("binary_missing", false, template2, void 0, language);
   }
   const signal = (input.signal ?? "").toUpperCase();
   const exitCode = typeof input.exitCode === "number" ? input.exitCode : null;
@@ -5698,67 +7771,77 @@ ${input.binaryPath ?? ""}`.toLowerCase();
     const mentionsKill = /\bkilled\b/.test(haystack) || /signal\s*9\b/.test(haystack);
     const marker = MAC_GATEKEEPER_MARKERS.some((m) => haystack.includes(m));
     if (killedBySignal || mentionsKill || marker) {
-      return {
-        code: "macos_gatekeeper_killed",
-        title: "macOS Gatekeeper 阻止了未签名的 Helper",
-        message: "Helper 未经过 Apple 公证，首次运行时会被 Gatekeeper 拦截并结束进程。请按下方三步放行后再重试。",
-        unsignedGuidance: true,
-        steps: unsignedGuidanceSteps(platform, input.binaryPath),
-        detail: detail ? clip(detail) : signal ? `signal ${signal}` : `exit ${exitCode}`
+      const template2 = {
+        titleKey: "helper.error.gatekeeper.title",
+        messageKey: "helper.error.gatekeeper.message",
+        steps: { kind: "unsigned", platform, binaryPath: input.binaryPath }
       };
+      const rawDetail2 = detail ? clip(detail) : signal ? `signal ${signal}` : exitCode !== null ? `exit ${exitCode}` : void 0;
+      return buildFailure("macos_gatekeeper_killed", true, template2, rawDetail2, language);
     }
   }
   if (isWindows(platform)) {
     if (WIN_SMARTSCREEN_MARKERS.some((m) => haystack.includes(m))) {
-      return windowsBlocked("windows_smart_screen_blocked", input.binaryPath, detail);
+      return windowsBlocked("windows_smart_screen_blocked", input.binaryPath, detail, language);
     }
     if (WIN_DEFENDER_MARKERS.some((m) => haystack.includes(m))) {
-      return windowsBlocked("windows_defender_blocked", input.binaryPath, detail);
+      return windowsBlocked("windows_defender_blocked", input.binaryPath, detail, language);
     }
     if (WIN_ACCESS_MARKERS.some((m) => haystack.includes(m))) {
-      return windowsBlocked("windows_access_denied", input.binaryPath, detail);
+      return windowsBlocked("windows_access_denied", input.binaryPath, detail, language);
     }
     if (exitCode !== null && (exitCode >>> 16 & 65535) === 49152) {
-      return windowsBlocked("windows_defender_blocked", input.binaryPath, `exit 0x${(exitCode >>> 0).toString(16)}`);
+      return windowsBlocked(
+        "windows_defender_blocked",
+        input.binaryPath,
+        `exit 0x${(exitCode >>> 0).toString(16)}`,
+        language
+      );
     }
   }
-  const exitText = exitCode !== null ? `退出码 ${exitCode}` : signal ? `信号 ${signal}` : "进程提前退出";
-  return {
-    code: "helper_exited",
-    title: "Helper 异常退出",
-    message: `Helper 启动后未能就绪（${exitText}）。${detail ? `详情：${clip(detail, 200)}` : ""}`.trim(),
-    unsignedGuidance: false,
-    detail: detail ? clip(detail) : exitText
+  const exitVar = exitCode !== null ? { i18nKey: "helper.error.exitCode", vars: { code: exitCode } } : signal ? { i18nKey: "helper.error.signal", vars: { signal } } : { i18nKey: "helper.error.exitedEarly" };
+  const template = {
+    titleKey: "helper.error.helperExited.title",
+    messageKey: "helper.error.helperExited.message",
+    messageVars: { exit: exitVar },
+    ...detail ? {
+      messageSuffixKey: "helper.error.helperExited.detailSuffix",
+      messageSuffixVars: { detail: clip(detail, 200) }
+    } : {}
   };
+  const rawDetail = detail ? clip(detail) : signal ? `signal ${signal}` : exitCode !== null ? `exit ${exitCode}` : void 0;
+  return buildFailure("helper_exited", false, template, rawDetail, language);
 }
-function windowsBlocked(code, binaryPath, detail) {
-  const title = code === "windows_smart_screen_blocked" ? "Windows SmartScreen 阻止了未签名的 Helper" : code === "windows_defender_blocked" ? "Windows Defender / 杀毒软件拦截了未签名的 Helper" : "Windows 拒绝访问未签名的 Helper";
-  return {
-    code,
-    title,
-    message: "Helper 没有商业代码签名，首次运行时可能被 SmartScreen、Defender 或权限策略拦截。请按下方三步放行后再重试。",
-    unsignedGuidance: true,
-    steps: unsignedGuidanceSteps("win32-x64", binaryPath),
-    detail: detail ? clip(detail) : void 0
+function windowsBlocked(code, binaryPath, detail, language = DEFAULT_UI_LANGUAGE) {
+  const titleKey = code === "windows_smart_screen_blocked" ? "helper.error.smartScreen.title" : code === "windows_defender_blocked" ? "helper.error.defender.title" : "helper.error.accessDenied.title";
+  const template = {
+    titleKey,
+    messageKey: "helper.error.windowsBlocked.message",
+    steps: { kind: "unsigned", platform: "win32-x64", binaryPath }
   };
+  return buildFailure(code, true, template, detail ? clip(detail) : void 0, language);
 }
-function customPathMissing(binaryPath) {
-  return {
-    code: "custom_path_missing",
-    title: "自定义 Helper 路径不存在",
-    message: binaryPath ? `自定义 Helper 路径不存在：${binaryPath}。请检查路径，或清空该设置改用下载版。` : "自定义 Helper 路径不存在，或清空该设置改用下载版。",
-    unsignedGuidance: false,
-    detail: binaryPath
+function customPathMissing(binaryPath, language = DEFAULT_UI_LANGUAGE) {
+  const template = binaryPath ? {
+    titleKey: "helper.error.customPathMissing.title",
+    messageKey: "helper.error.customPathMissing.messageWithPath",
+    messageVars: { path: binaryPath }
+  } : {
+    titleKey: "helper.error.customPathMissing.title",
+    messageKey: "helper.error.customPathMissing.message"
   };
+  return buildFailure("custom_path_missing", false, template, binaryPath, language);
 }
-function customPathNotExecutable(binaryPath) {
-  return {
-    code: "custom_path_not_executable",
-    title: "自定义 Helper 路径不可执行",
-    message: binaryPath ? `该路径不是可执行文件，或当前用户没有执行权限：${binaryPath}。` : "自定义 Helper 路径不可执行。",
-    unsignedGuidance: false,
-    detail: binaryPath
+function customPathNotExecutable(binaryPath, language = DEFAULT_UI_LANGUAGE) {
+  const template = binaryPath ? {
+    titleKey: "helper.error.customPathNotExecutable.title",
+    messageKey: "helper.error.customPathNotExecutable.messageWithPath",
+    messageVars: { path: binaryPath }
+  } : {
+    titleKey: "helper.error.customPathNotExecutable.title",
+    messageKey: "helper.error.customPathNotExecutable.message"
   };
+  return buildFailure("custom_path_not_executable", false, template, binaryPath, language);
 }
 function toErrorInfo(failure, now = Date.now()) {
   const info = {
@@ -5770,18 +7853,23 @@ function toErrorInfo(failure, now = Date.now()) {
   };
   if (failure.steps && failure.steps.length > 0) info.steps = failure.steps;
   if (failure.detail) info.detail = failure.detail;
+  if (failure.template) info.template = failure.template;
   return info;
 }
-function makeErrorInfo(code, title, message, options = {}) {
+function makeTemplateErrorInfo(code, template, options = {}) {
+  const language = options.language ?? DEFAULT_UI_LANGUAGE;
+  const rendered = renderTemplate(template, language);
   const info = {
     code,
-    title,
-    message,
-    unsignedGuidance: options.unsignedGuidance === true,
-    at: options.at ?? Date.now()
+    title: rendered.title,
+    message: rendered.message,
+    unsignedGuidance: options.unsignedGuidance ?? rendered.steps !== void 0,
+    at: options.at ?? Date.now(),
+    template
   };
-  if (options.steps && options.steps.length > 0) info.steps = options.steps;
-  if (options.detail) info.detail = options.detail;
+  if (rendered.steps && rendered.steps.length > 0) info.steps = rendered.steps;
+  if (rendered.detail !== void 0) info.detail = rendered.detail;
+  else if (options.detail !== void 0) info.detail = options.detail;
   return info;
 }
 
@@ -5806,14 +7894,20 @@ function isAllowedDownloadUrl(raw) {
   return hostname.endsWith(".githubusercontent.com") && hostname.length > ".githubusercontent.com".length;
 }
 var DownloadFailure = class extends Error {
-  constructor(title, message, detail) {
-    super(message);
-    this.title = title;
-    this.detail = detail;
-    this.name = "DownloadFailure";
-  }
   title;
+  template;
   detail;
+  constructor(template, detail) {
+    const rendered = makeTemplateErrorInfo("download_failed", template, {
+      language: "zh-CN",
+      detail
+    });
+    super(rendered.message);
+    this.name = "DownloadFailure";
+    this.title = rendered.title;
+    this.template = template;
+    this.detail = detail;
+  }
 };
 function abortError() {
   const error = new Error("The operation was aborted");
@@ -5861,7 +7955,7 @@ function isNodeWindows(platform) {
 function defaultFetch(url, init) {
   const impl = globalThis.fetch;
   if (typeof impl !== "function") {
-    return Promise.reject(new Error("当前环境不支持 fetch"));
+    return Promise.reject(new Error("fetch is not available in this environment"));
   }
   return impl(url, init);
 }
@@ -5877,13 +7971,13 @@ function defaultSpawn(command, args, options) {
 function clipTail(text, max = 4e3) {
   return text.length > max ? text.slice(text.length - max) : text;
 }
-function describeError4(error) {
+function describeError4(error, language = DEFAULT_UI_LANGUAGE) {
   if (error instanceof Error) return error.message;
   if (error && typeof error === "object") {
     const message = error.message;
     if (typeof message === "string") return message;
   }
-  return String(error ?? "未知错误");
+  return String(error ?? t(language, "panel.unknownError"));
 }
 function errorCodeOf(error) {
   if (error && typeof error === "object") {
@@ -5912,6 +8006,7 @@ var HelperManager = class {
   maxDownloadBytes;
   checkExecutable;
   hashBytes;
+  getLanguage;
   phase;
   supported;
   binaryPath = null;
@@ -5956,17 +8051,20 @@ var HelperManager = class {
     this.maxDownloadBytes = options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES;
     this.checkExecutable = options.checkExecutable;
     this.hashBytes = options.hashBytes ?? sha256Hex;
+    this.getLanguage = options.getLanguage ?? (() => DEFAULT_UI_LANGUAGE);
     this.customPath = (options.customBinaryPath ?? "").trim();
     this.supported = this.platform !== null;
     this.manifestDigest = this.platform ? digestFor(this.version, this.platform, this.manifest) : null;
     this.manifestReady = this.manifestDigest !== null;
     if (!this.supported) {
       this.phase = "error";
-      this.lastError = makeErrorInfo(
+      this.lastError = makeTemplateErrorInfo(
         "unsupported_platform",
-        "当前平台暂不支持桌面悬浮岛 Helper",
-        "v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。",
-        { at: this.now() }
+        {
+          titleKey: "helper.error.unsupported.title",
+          messageKey: "helper.error.unsupported.message"
+        },
+        { at: this.now(), language: this.getLanguage() }
       );
     } else {
       this.phase = "idle";
@@ -5976,6 +8074,8 @@ var HelperManager = class {
   // Status
   // -------------------------------------------------------------------------
   getStatus() {
+    const language = this.getLanguage();
+    const lastError = this.lastError ? localizeErrorInfo(this.lastError, language) : null;
     return {
       phase: this.phase,
       platform: this.platform,
@@ -5991,36 +8091,39 @@ var HelperManager = class {
       pid: this.pid,
       readyAt: this.readyAt,
       helperVersion: this.helperVersion,
-      lastError: this.lastError,
-      summary: this.summary()
+      lastError,
+      summary: this.summary(language)
     };
   }
   get isRunning() {
     return this.running;
   }
-  summary() {
+  summary(language = this.getLanguage()) {
     switch (this.phase) {
       case "downloading":
-        return "正在下载 Helper…";
+        return t(language, "summary.downloading");
       case "verifying":
-        return "正在校验 SHA-256…";
+        return t(language, "summary.verifying");
       case "starting":
-        return "正在启动 Helper…";
+        return t(language, "summary.starting");
       case "running":
-        return "运行中";
+        return t(language, "summary.running");
       case "ready":
-        return "已就绪（未运行）";
+        return t(language, "summary.ready");
       case "stopped":
-        return "已停止";
+        return t(language, "summary.stopped");
       case "error": {
-        if (!this.supported) return "当前平台不支持";
-        if (this.lastError?.code === "manifest_placeholder") return "校验清单不可用";
-        return this.lastError?.title ?? "错误";
+        if (!this.supported) return t(language, "summary.unsupported");
+        if (this.lastError?.code === "manifest_placeholder") {
+          return t(language, "summary.manifestUnavailable");
+        }
+        if (this.lastError) return localizeErrorInfo(this.lastError, language).title;
+        return t(language, "summary.error");
       }
       case "idle":
       default:
-        if (!this.manifestReady && !this.customPath) return "未下载 · 校验清单不可用";
-        return this.source === "none" ? "未下载" : "未运行";
+        if (!this.manifestReady && !this.customPath) return t(language, "summary.idleManifest");
+        return this.source === "none" ? t(language, "summary.idleNone") : t(language, "summary.idleNotRunning");
     }
   }
   emitChange(reason) {
@@ -6037,6 +8140,14 @@ var HelperManager = class {
     this.lastError = info;
     this.phase = phase;
   }
+  /** Builds a localized, re-localizable error from a template. */
+  templateError(code, template, options = {}) {
+    return makeTemplateErrorInfo(code, template, {
+      ...options,
+      at: this.now(),
+      language: this.getLanguage()
+    });
+  }
   // -------------------------------------------------------------------------
   // Detection
   // -------------------------------------------------------------------------
@@ -6052,12 +8163,10 @@ var HelperManager = class {
     this.lastError = null;
     if (!this.platform || !this.supported) {
       this.phase = "error";
-      this.lastError = makeErrorInfo(
-        "unsupported_platform",
-        "当前平台暂不支持桌面悬浮岛 Helper",
-        "v0.1 仅提供 Windows x64、macOS Apple Silicon (arm64) 与 macOS Intel (x64) 的 Helper。插件仍可通过状态栏、控制台与系统通知工作。",
-        { at: this.now() }
-      );
+      this.lastError = this.templateError("unsupported_platform", {
+        titleKey: "helper.error.unsupported.title",
+        messageKey: "helper.error.unsupported.message"
+      });
       this.emitChange("detect");
       return this.getStatus();
     }
@@ -6081,12 +8190,10 @@ var HelperManager = class {
       this.source = "none";
       this.cached = false;
       this.setError(
-        makeErrorInfo(
-          "cache_unavailable",
-          "无法确定 Helper 缓存目录",
-          "缺少 LOCALAPPDATA 或 HOME 环境变量，无法定位用户缓存目录。",
-          { at: this.now() }
-        )
+        this.templateError("cache_unavailable", {
+          titleKey: "helper.error.cacheDirUnknown.title",
+          messageKey: "helper.error.cacheDirUnknown.message"
+        })
       );
       this.emitChange("detect");
       return this.getStatus();
@@ -6104,12 +8211,10 @@ var HelperManager = class {
       this.binaryPath = null;
       this.source = "none";
       this.setError(
-        makeErrorInfo(
-          "manifest_placeholder",
-          "内置 SHA-256 校验清单不可用",
-          "缓存的 Helper 无法通过内置 SHA-256 清单校验（摘要为空或不合法），不会执行。请检查版本发布清单，或设置自定义 helperBinaryPath。",
-          { at: this.now() }
-        )
+        this.templateError("manifest_placeholder", {
+          titleKey: "helper.error.manifestCache.title",
+          messageKey: "helper.error.manifestCache.message"
+        })
       );
       this.emitChange("detect");
       return this.getStatus();
@@ -6128,11 +8233,13 @@ var HelperManager = class {
       this.source = "none";
       this.cached = false;
       this.setError(
-        makeErrorInfo(
+        this.templateError(
           "checksum_mismatch",
-          "缓存 Helper 校验失败",
-          "缓存的 Helper 与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。",
-          { at: this.now(), detail: `expected ${this.manifestDigest}, got ${actual || "(read failed)"}` }
+          {
+            titleKey: "helper.error.cacheChecksum.title",
+            messageKey: "helper.error.cacheChecksum.message"
+          },
+          { detail: `expected ${this.manifestDigest}, got ${actual || "(read failed)"}` }
         )
       );
       this.emitChange("detect");
@@ -6213,12 +8320,10 @@ var HelperManager = class {
       this.source = "none";
       this.cached = false;
       this.setError(
-        makeErrorInfo(
-          "manifest_placeholder",
-          "内置 SHA-256 校验清单不可用",
-          "当前版本内置的 SHA-256 校验清单为空或不合法（占位），不会下载或执行未校验文件。可设置自定义 helperBinaryPath 指向本地构建，或检查版本发布清单。",
-          { at: this.now() }
-        )
+        this.templateError("manifest_placeholder", {
+          titleKey: "helper.error.manifestCache.title",
+          messageKey: "helper.error.manifestDownload.message"
+        })
       );
       this.emitChange("download-refused");
       return this.getStatus();
@@ -6226,8 +8331,9 @@ var HelperManager = class {
     const cachePath = this.cachePath();
     if (!cachePath) {
       this.setError(
-        makeErrorInfo("cache_unavailable", "无法确定 Helper 缓存目录", "缺少 LOCALAPPDATA 或 HOME 环境变量。", {
-          at: this.now()
+        this.templateError("cache_unavailable", {
+          titleKey: "helper.error.cacheDirUnknown.title",
+          messageKey: "helper.error.cacheDirUnknown.messageShort"
         })
       );
       this.emitChange("download-refused");
@@ -6245,10 +8351,15 @@ var HelperManager = class {
       await mkdir(dir, { recursive: true });
     } catch (error) {
       this.setError(
-        makeErrorInfo("cache_write_failed", "无法创建 Helper 缓存目录", `创建缓存目录失败：${describeError4(error)}`, {
-          at: this.now(),
-          detail: dir
-        })
+        this.templateError(
+          "cache_write_failed",
+          {
+            titleKey: "helper.error.cacheMkdir.title",
+            messageKey: "helper.error.cacheMkdir.message",
+            messageVars: { detail: describeError4(error, this.getLanguage()) }
+          },
+          { detail: dir }
+        )
       );
       this.emitChange("download-error");
       return this.getStatus();
@@ -6260,10 +8371,15 @@ var HelperManager = class {
         tempCreated = true;
       } catch (error) {
         this.setError(
-          makeErrorInfo("cache_write_failed", "无法写入临时文件", `保存下载文件失败：${describeError4(error)}`, {
-            at: this.now(),
-            detail: dir
-          })
+          this.templateError(
+            "cache_write_failed",
+            {
+              titleKey: "helper.error.cacheTempWrite.title",
+              messageKey: "helper.error.cacheTempWrite.message",
+              messageVars: { detail: describeError4(error, this.getLanguage()) }
+            },
+            { detail: dir }
+          )
         );
         this.emitChange("download-error");
         return this.getStatus();
@@ -6277,11 +8393,13 @@ var HelperManager = class {
         });
         tempCreated = false;
         this.setError(
-          makeErrorInfo(
+          this.templateError(
             "checksum_mismatch",
-            "Helper SHA-256 校验失败",
-            "下载文件的 SHA-256 与内置清单不一致，已立即删除临时文件并拒绝执行。可能下载被篡改或 Release 资产与插件版本不匹配。",
-            { at: this.now(), detail: `expected ${digest}
+            {
+              titleKey: "helper.error.downloadChecksum.title",
+              messageKey: "helper.error.downloadChecksum.message"
+            },
+            { detail: `expected ${digest}
 actual   ${actual}` }
           )
         );
@@ -6296,10 +8414,15 @@ actual   ${actual}` }
         });
         tempCreated = false;
         this.setError(
-          makeErrorInfo("cache_write_failed", "无法保存 Helper", `移动校验后的文件失败：${describeError4(error)}`, {
-            at: this.now(),
-            detail: cachePath
-          })
+          this.templateError(
+            "cache_write_failed",
+            {
+              titleKey: "helper.error.cacheSave.title",
+              messageKey: "helper.error.cacheSave.message",
+              messageVars: { detail: describeError4(error, this.getLanguage()) }
+            },
+            { detail: cachePath }
+          )
         );
         this.emitChange("download-error");
         return this.getStatus();
@@ -6325,18 +8448,34 @@ actual   ${actual}` }
         const isAbort = error instanceof Error && error.name === "AbortError";
         if (error instanceof DownloadFailure) {
           this.setError(
-            makeErrorInfo("download_failed", error.title, error.message, {
+            makeTemplateErrorInfo("download_failed", error.template, {
               at: this.now(),
-              ...error.detail ? { detail: error.detail } : {}
+              ...error.detail ? { detail: error.detail } : {},
+              language: this.getLanguage()
             })
+          );
+        } else if (isAbort) {
+          this.setError(
+            this.templateError(
+              "download_failed",
+              {
+                titleKey: "helper.error.downloadTimeout.title",
+                messageKey: "helper.error.downloadTimeout.message",
+                messageVars: { seconds: Math.round(this.fetchTimeoutMs / 1e3) }
+              },
+              { detail: url }
+            )
           );
         } else {
           this.setError(
-            makeErrorInfo(
+            this.templateError(
               "download_failed",
-              isAbort ? "下载 Helper 超时" : "下载 Helper 失败",
-              isAbort ? `下载超过 ${Math.round(this.fetchTimeoutMs / 1e3)} 秒仍未完成，请检查网络后重试。` : `下载 Helper 时出错：${describeError4(error)}`,
-              { at: this.now(), detail: url }
+              {
+                titleKey: "helper.error.downloadFailed.title",
+                messageKey: "helper.error.downloadFailed.message",
+                messageVars: { detail: describeError4(error, this.getLanguage()) }
+              },
+              { detail: url }
             )
           );
         }
@@ -6382,7 +8521,13 @@ actual   ${actual}` }
     let response = null;
     for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop += 1) {
       if (!isAllowedDownloadUrl(current)) {
-        throw new DownloadFailure("下载 Helper 失败", "下载地址不受信任，已拒绝请求。", this.safeUrlDetail(current));
+        throw new DownloadFailure(
+          {
+            titleKey: "helper.error.downloadFailed.title",
+            messageKey: "helper.error.downloadUntrusted.message"
+          },
+          this.safeUrlDetail(current)
+        );
       }
       let candidate;
       try {
@@ -6398,15 +8543,21 @@ actual   ${actual}` }
         const location = candidate.headers?.get("location")?.trim() ?? "";
         if (!location) {
           throw new DownloadFailure(
-            "下载 Helper 失败",
-            `GitHub Releases 返回 HTTP ${candidate.status}，但缺少重定向地址。`,
+            {
+              titleKey: "helper.error.downloadFailed.title",
+              messageKey: "helper.error.redirectMissing.message",
+              messageVars: { status: candidate.status }
+            },
             this.safeUrlDetail(current)
           );
         }
         if (hop >= MAX_DOWNLOAD_REDIRECTS) {
           throw new DownloadFailure(
-            "下载 Helper 失败",
-            `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+            {
+              titleKey: "helper.error.downloadFailed.title",
+              messageKey: "helper.error.redirectTooMany.message",
+              messageVars: { max: MAX_DOWNLOAD_REDIRECTS }
+            },
             this.safeUrlDetail(current)
           );
         }
@@ -6415,15 +8566,20 @@ actual   ${actual}` }
           next = new URL(location, current);
         } catch {
           throw new DownloadFailure(
-            "下载 Helper 失败",
-            "下载重定向地址无效，已拒绝继续。",
+            {
+              titleKey: "helper.error.downloadFailed.title",
+              messageKey: "helper.error.redirectInvalid.message"
+            },
             this.safeUrlDetail(current)
           );
         }
         if (!isAllowedDownloadUrl(next)) {
           throw new DownloadFailure(
-            "下载 Helper 失败",
-            `下载被重定向到不受信任的地址，已拒绝继续：${redirectOrigin(next)}`,
+            {
+              titleKey: "helper.error.downloadFailed.title",
+              messageKey: "helper.error.redirectUntrusted.message",
+              messageVars: { origin: redirectOrigin(next) }
+            },
             this.safeUrlDetail(current)
           );
         }
@@ -6435,23 +8591,34 @@ actual   ${actual}` }
     }
     if (!response) {
       throw new DownloadFailure(
-        "下载 Helper 失败",
-        `下载重定向次数过多（超过 ${MAX_DOWNLOAD_REDIRECTS} 次），已拒绝继续。`,
+        {
+          titleKey: "helper.error.downloadFailed.title",
+          messageKey: "helper.error.redirectTooMany.message",
+          messageVars: { max: MAX_DOWNLOAD_REDIRECTS }
+        },
         this.safeUrlDetail(current)
       );
     }
     if (!response.ok) {
       throw new DownloadFailure(
-        "下载 Helper 失败",
-        `GitHub Releases 返回 HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}。请检查网络连接，或稍后重试。`,
+        {
+          titleKey: "helper.error.downloadFailed.title",
+          messageKey: "helper.error.downloadHttp.message",
+          messageVars: {
+            status: response.status,
+            statusText: response.statusText ? ` ${response.statusText}` : ""
+          }
+        },
         this.safeUrlDetail(current)
       );
     }
     const declaredLength = Number(response.headers?.get("content-length") ?? "");
     if (Number.isFinite(declaredLength) && declaredLength > this.maxDownloadBytes) {
       throw new DownloadFailure(
-        "下载的 Helper 过大",
-        "下载内容超过大小上限，已拒绝保存与执行。",
+        {
+          titleKey: "helper.error.downloadTooLarge.title",
+          messageKey: "helper.error.downloadTooLarge.message"
+        },
         `content-length ${declaredLength} > ${this.maxDownloadBytes}`
       );
     }
@@ -6468,15 +8635,19 @@ actual   ${actual}` }
     const buffer = Buffer.from(raw);
     if (buffer.byteLength === 0) {
       throw new DownloadFailure(
-        "下载的 Helper 为空",
-        "下载得到 0 字节文件，已拒绝保存与执行。",
+        {
+          titleKey: "helper.error.downloadEmpty.title",
+          messageKey: "helper.error.downloadEmpty.message"
+        },
         this.safeUrlDetail(current)
       );
     }
     if (buffer.byteLength > this.maxDownloadBytes) {
       throw new DownloadFailure(
-        "下载的 Helper 过大",
-        "下载内容超过大小上限，已拒绝保存与执行。",
+        {
+          titleKey: "helper.error.downloadTooLarge.title",
+          messageKey: "helper.error.downloadTooLarge.message"
+        },
         `${buffer.byteLength} > ${this.maxDownloadBytes}`
       );
     }
@@ -6500,8 +8671,10 @@ actual   ${actual}` }
           }
           controller.abort();
           throw new DownloadFailure(
-            "下载的 Helper 过大",
-            "下载内容超过大小上限，已拒绝保存与执行。",
+            {
+              titleKey: "helper.error.downloadTooLarge.title",
+              messageKey: "helper.error.downloadTooLarge.message"
+            },
             `${total} > ${this.maxDownloadBytes}`
           );
         }
@@ -6518,8 +8691,10 @@ actual   ${actual}` }
     const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
     if (buffer.byteLength === 0) {
       throw new DownloadFailure(
-        "下载的 Helper 为空",
-        "下载得到 0 字节文件，已拒绝保存与执行。",
+        {
+          titleKey: "helper.error.downloadEmpty.title",
+          messageKey: "helper.error.downloadEmpty.message"
+        },
         this.safeUrlDetail(url)
       );
     }
@@ -6560,14 +8735,13 @@ actual   ${actual}` }
         this.source = "none";
         this.cached = false;
         this.setError(
-          makeErrorInfo(
+          this.templateError(
             "checksum_mismatch",
-            "缓存 Helper 校验失败",
-            "缓存 Helper 在启动前复核时与内置 SHA-256 清单不一致，文件已被删除并拒绝执行。请重新下载。",
             {
-              at: this.now(),
-              detail: `expected ${digest ?? "(none)"}, got ${actual || "(read failed)"}`
-            }
+              titleKey: "helper.error.cacheChecksum.title",
+              messageKey: "helper.error.preSpawnChecksum.message"
+            },
+            { detail: `expected ${digest ?? "(none)"}, got ${actual || "(read failed)"}` }
           )
         );
         this.emitChange("checksum-mismatch");
@@ -6870,13 +9044,18 @@ actual   ${actual}` }
       reason: this.source === "custom" ? "custom_path" : void 0
     });
     if (wasReady && !failure.unsignedGuidance && failure.code === "helper_exited") {
-      this.setError({
-        code: "helper_exited",
-        title: "Helper 已退出",
-        message: `Helper 进程意外退出（${code !== null ? `退出码 ${code}` : signal ? `信号 ${signal}` : "无退出信息"}）。插件已降级为状态栏 + 控制台 + 系统通知；点击「重新检测 / 启动 Helper」可重试。`,
-        unsignedGuidance: false,
-        ...failure.detail ? { detail: failure.detail } : {}
-      });
+      const exitVar = code !== null ? { i18nKey: "helper.error.exitCode", vars: { code } } : signal ? { i18nKey: "helper.error.signal", vars: { signal } } : { i18nKey: "helper.error.exitNone" };
+      this.setError(
+        this.templateError(
+          "helper_exited",
+          {
+            titleKey: "helper.error.exitedAfterReady.title",
+            messageKey: "helper.error.exitedAfterReady.message",
+            messageVars: { exit: exitVar }
+          },
+          failure.detail ? { detail: failure.detail } : {}
+        )
+      );
     } else {
       this.setError(failure);
     }
@@ -6929,10 +9108,14 @@ actual   ${actual}` }
         detail: `${message.code}: ${message.message}`,
         binaryPath: this.binaryPath ?? void 0
       });
-      const info = classified.unsignedGuidance ? toErrorInfo(classified, this.now()) : makeErrorInfo(`helper_${message.code}`, "Helper 报告错误", message.message || message.code, {
-        at: this.now(),
-        detail: message.code
-      });
+      const info = classified.unsignedGuidance ? toErrorInfo(classified, this.now()) : makeTemplateErrorInfo(
+        `helper_${message.code}`,
+        {
+          titleKey: "helper.error.report.title",
+          rawMessage: message.message || message.code
+        },
+        { at: this.now(), detail: message.code, language: this.getLanguage() }
+      );
       if (message.fatal) {
         proc.pendingError = info;
         proc.fatal = true;
@@ -6960,7 +9143,8 @@ actual   ${actual}` }
       visibility: input.visibility,
       dockEdge: input.dockEdge,
       monitorBot: input.monitorBot,
-      locale: "zh-CN"
+      locale: "zh-CN",
+      language: isUiLanguage(input.language) ? input.language : "zh-CN"
     };
     if (input.position !== void 0) next.position = input.position;
     if (input.scale !== void 0) next.scale = input.scale;
@@ -7052,7 +9236,7 @@ function samePosition(a, b) {
   return ax === bx && ay === by;
 }
 function configsEqual(a, b) {
-  return a.visible === b.visible && a.visibility === b.visibility && a.dockEdge === b.dockEdge && a.monitorBot === b.monitorBot && (a.locale ?? "zh-CN") === (b.locale ?? "zh-CN") && samePosition(a.position, b.position) && a.scale === b.scale;
+  return a.visible === b.visible && a.visibility === b.visibility && a.dockEdge === b.dockEdge && a.monitorBot === b.monitorBot && (a.locale ?? "zh-CN") === (b.locale ?? "zh-CN") && (a.language ?? "zh-CN") === (b.language ?? "zh-CN") && samePosition(a.position, b.position) && a.scale === b.scale;
 }
 
 // src/jump.ts
@@ -7113,7 +9297,11 @@ function asErrorCode(error, fallback) {
   }
   return fallback;
 }
-function asErrorMessage(error, fallback) {
+function asErrorMessage(error, fallback, language = DEFAULT_UI_LANGUAGE) {
+  if (error instanceof OrcaCliError) {
+    const clean = localizeCliError(error, language).message.replace(/\s+/g, " ").trim();
+    if (clean) return clean.length > 240 ? `${clean.slice(0, 240)}…` : clean;
+  }
   if (error instanceof Error && error.message.trim()) {
     const clean = error.message.replace(/\s+/g, " ").trim();
     return clean.length > 240 ? `${clean.slice(0, 240)}…` : clean;
@@ -7127,20 +9315,20 @@ function asErrorMessage(error, fallback) {
   }
   return fallback;
 }
-function describeHostFailure(code) {
+function describeHostFailure(code, language = DEFAULT_UI_LANGUAGE) {
   switch (code) {
     case "not_permitted":
-      return "Orca 不允许当前插件执行该跳转。";
+      return t(language, "jump.host.not_permitted");
     case "unknown_method":
-      return "当前 Orca 版本不支持该跳转方法。";
+      return t(language, "jump.host.unknown_method");
     case "capability_denied":
-      return "缺少 workspace:write 权限，无法跳转。";
+      return t(language, "jump.host.capability_denied");
     case "unavailable":
-      return "Orca 暂时不可用，请稍后重试。";
+      return t(language, "jump.host.unavailable");
     case "timeout":
-      return "Orca 响应超时，请重试。";
+      return t(language, "jump.host.timeout");
     default:
-      return "Orca 跳转调用失败。";
+      return t(language, "jump.host.default");
   }
 }
 function normalizeTitle(value) {
@@ -7190,22 +9378,22 @@ function windowMatchesLocalBot(win, target) {
   }
   return titleMatchesBot(win.title, target.bot);
 }
-async function openLocalBotChat(deps, target, steps, fail) {
+async function openLocalBotChat(deps, target, steps, fail, language = DEFAULT_UI_LANGUAGE) {
   try {
     await deps.openBotChat(target.chatId, target.bot);
     steps.push({ step: "open-bot-chat", ok: true });
     return { ok: true, target, steps };
   } catch (error) {
     const code = asErrorCode(error, "bot_chat_failed");
-    const message = asErrorMessage(error, "打开 Bot 对话失败。");
+    const message = asErrorMessage(error, t(language, "jump.openBotChatFailed"), language);
     steps.push({ step: "open-bot-chat", ok: false, detail: message });
     return fail({
       code: `bot_chat_failed:${code}`,
-      message: `无法打开 Bot 对话：${message}`
+      message: t(language, "jump.openBotChatError", { message })
     });
   }
 }
-async function jumpLocalBotChat(deps, target, steps, fail) {
+async function jumpLocalBotChat(deps, target, steps, fail, language = DEFAULT_UI_LANGUAGE) {
   const canList = typeof deps.listWindows === "function" && typeof deps.focusWindowByKey === "function";
   if (canList) {
     let windows = [];
@@ -7213,7 +9401,7 @@ async function jumpLocalBotChat(deps, target, steps, fail) {
       windows = await deps.listWindows();
     } catch (error) {
       const code = asErrorCode(error, "window_list_failed");
-      const message = asErrorMessage(error, "无法列出 Orca 窗口。");
+      const message = asErrorMessage(error, t(language, "jump.windowListFailed"), language);
       safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`);
     }
     const matched = pickDeterministicWindow(
@@ -7229,12 +9417,12 @@ async function jumpLocalBotChat(deps, target, steps, fail) {
         focused = true;
       } catch (error) {
         const code = asErrorCode(error, "window_focus_failed");
-        const message = asErrorMessage(error, "无法聚焦 Bot 窗口。");
+        const message = asErrorMessage(error, t(language, "jump.botWindowFocusFailed"), language);
         steps.push({ step: "focus-bot-window", ok: false, detail: message });
         safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`);
       }
       if (focused) {
-        return openLocalBotChat(deps, target, steps, fail);
+        return openLocalBotChat(deps, target, steps, fail, language);
       }
     }
   }
@@ -7243,13 +9431,13 @@ async function jumpLocalBotChat(deps, target, steps, fail) {
     steps.push({ step: "window-focus", ok: true });
   } catch (error) {
     const code = asErrorCode(error, "window_focus_failed");
-    const message = asErrorMessage(error, "无法还原 Orca 窗口。");
+    const message = asErrorMessage(error, t(language, "jump.windowFocusFailed"), language);
     steps.push({ step: "window-focus", ok: false, detail: message });
     safeLog(deps, `window focus 失败：${code} ${message}`);
   }
-  return openLocalBotChat(deps, target, steps, fail);
+  return openLocalBotChat(deps, target, steps, fail, language);
 }
-async function jumpRemoteBotChat(deps, target, steps, fail) {
+async function jumpRemoteBotChat(deps, target, steps, fail, language = DEFAULT_UI_LANGUAGE) {
   const hasNewDeps = typeof deps.listWindows === "function" || typeof deps.focusWindowByKey === "function" || typeof deps.openBotWindow === "function";
   let chatFailure = null;
   if (target.chatId) {
@@ -7258,7 +9446,7 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
       steps.push({ step: "open-bot-chat", ok: true });
     } catch (error) {
       const code = asErrorCode(error, "bot_chat_failed");
-      const message = asErrorMessage(error, "打开 Bot 对话失败。");
+      const message = asErrorMessage(error, t(language, "jump.openBotChatFailed"), language);
       steps.push({ step: "open-bot-chat", ok: false, detail: message });
       safeLog(deps, `openBotChat 失败：${code} ${message}`);
       chatFailure = { code, message };
@@ -7268,7 +9456,7 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
     if (chatFailure) {
       return fail({
         code: `bot_chat_failed:${chatFailure.code}`,
-        message: `无法打开远程 Bot 对话：${chatFailure.message}`
+        message: t(language, "jump.remoteBotChatError", { message: chatFailure.message })
       });
     }
     return { ok: true, target, steps };
@@ -7280,7 +9468,7 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
       windows = await deps.listWindows();
     } catch (error) {
       const code = asErrorCode(error, "window_list_failed");
-      const message = asErrorMessage(error, "无法列出 Orca 窗口。");
+      const message = asErrorMessage(error, t(language, "jump.windowListFailed"), language);
       safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`);
     }
     const liveWindows = windows.filter((win) => win.live !== false);
@@ -7301,7 +9489,7 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
         return { ok: true, target, steps };
       } catch (error) {
         const code = asErrorCode(error, "window_focus_failed");
-        const message = asErrorMessage(error, "无法聚焦 Bot 窗口。");
+        const message = asErrorMessage(error, t(language, "jump.botWindowFocusFailed"), language);
         steps.push({ step: "focus-bot-window", ok: false, detail: message });
         safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`);
       }
@@ -7313,11 +9501,15 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
     if (mainWindow && target.environmentId && target.workspaceId && activeWorkspace && activeWorkspace.hostId === `runtime:${target.environmentId}` && activeWorkspace.workspaceKey === target.workspaceId) {
       try {
         await deps.focusWindowByKey("main");
-        steps.push({ step: "focus-bot-window", ok: true, detail: "主窗口已显示该远程 Bot 工作区" });
+        steps.push({
+          step: "focus-bot-window",
+          ok: true,
+          detail: t(language, "jump.remoteMainWorkspaceDetail")
+        });
         return { ok: true, target, steps };
       } catch (error) {
         const code = asErrorCode(error, "window_focus_failed");
-        const message = asErrorMessage(error, "无法聚焦主窗口。");
+        const message = asErrorMessage(error, t(language, "jump.mainWindowFocusFailed"), language);
         steps.push({ step: "focus-bot-window", ok: false, detail: message });
         safeLog(deps, `聚焦主窗口失败：${code} ${message}`);
       }
@@ -7332,37 +9524,41 @@ async function jumpRemoteBotChat(deps, target, steps, fail) {
       return { ok: true, target, steps };
     } catch (error) {
       const code = asErrorCode(error, "window_open_failed");
-      const message = asErrorMessage(error, "打开 Bot 窗口失败。");
+      const message = asErrorMessage(error, t(language, "jump.openBotWindowFailed"), language);
       steps.push({ step: "open-bot-window", ok: false, detail: message });
       safeLog(deps, `打开远程 Bot 窗口失败：${code} ${message}`);
       return fail({
         code: `remote_bot_window_failed:${code}`,
-        message: `无法打开远程 Bot 窗口：${message}`
+        message: t(language, "jump.remoteBotWindowError", { message })
       });
     }
   }
   if (chatFailure) {
     return fail({
       code: `bot_chat_failed:${chatFailure.code}`,
-      message: `无法打开远程 Bot 对话：${chatFailure.message}`
+      message: t(language, "jump.remoteBotChatError", { message: chatFailure.message })
     });
   }
   if (canList) {
-    steps.push({ step: "open-bot-window", ok: false, detail: "未找到该远程 Bot 的桌面窗口" });
+    steps.push({
+      step: "open-bot-window",
+      ok: false,
+      detail: t(language, "jump.remoteBotWindowNotFoundDetail")
+    });
     return fail({
       code: "remote_bot_window_failed:window_not_found",
-      message: "无法打开远程 Bot 窗口：未找到该远程 Bot 的桌面窗口。"
+      message: t(language, "jump.remoteBotWindowNotFound")
     });
   }
   return { ok: true, target, steps };
 }
-async function executeJump(deps, target) {
+async function executeJump(deps, target, language = DEFAULT_UI_LANGUAGE) {
   if (!isJumpTarget2(target)) {
     return {
       ok: false,
       target,
       steps: [],
-      error: { code: "invalid_target", message: "跳转目标无效，缺少终端、工作区或 Bot 会话信息。" }
+      error: { code: "invalid_target", message: t(language, "jump.invalidTarget") }
     };
   }
   const steps = [];
@@ -7373,14 +9569,14 @@ async function executeJump(deps, target) {
     error: failure
   });
   if (target.type === "bot_chat") {
-    return target.environment ? jumpRemoteBotChat(deps, target, steps, fail) : jumpLocalBotChat(deps, target, steps, fail);
+    return target.environment ? jumpRemoteBotChat(deps, target, steps, fail, language) : jumpLocalBotChat(deps, target, steps, fail, language);
   }
   try {
     await deps.focusWindow();
     steps.push({ step: "window-focus", ok: true });
   } catch (error) {
     const code = asErrorCode(error, "window_focus_failed");
-    const message = asErrorMessage(error, "无法还原 Orca 窗口。");
+    const message = asErrorMessage(error, t(language, "jump.windowFocusFailed"), language);
     steps.push({ step: "window-focus", ok: false, detail: message });
     safeLog(deps, `window focus 失败：${code} ${message}`);
   }
@@ -7389,31 +9585,35 @@ async function executeJump(deps, target) {
     steps.push({
       step: "remote-focus",
       ok: false,
-      detail: `远程服务器「${server}」的终端不支持从本机直接聚焦`
+      detail: t(language, "jump.remoteFocusDetail", { server })
     });
     safeLog(deps, `远程目标无法直接聚焦：server=${server} type=${target.type}`);
     return fail({
       code: "remote_focus_unavailable",
-      message: `无法直接聚焦远程终端：请在 Orca 中切换到远程服务器「${server}」，再手动打开对应工作区或会话。`
+      message: t(language, "jump.remoteFocusUnavailable", { server })
     });
   }
   if (target.type === "workspace") {
-    return jumpWorkspace(deps, target, target.workspaceId, steps, fail);
+    return jumpWorkspace(deps, target, target.workspaceId, steps, fail, false, language);
   }
   if (!target.terminalId) {
     if (target.workspaceId) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail);
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, false, language);
     }
-    return fail({ code: "invalid_target", message: "终端目标缺少 terminalId。" });
+    return fail({ code: "invalid_target", message: t(language, "jump.missingTerminalId") });
   }
   if (!deps.hasHost("terminal.focus")) {
-    steps.push({ step: "terminal-focus", ok: false, detail: "当前 Orca 不提供 terminal.focus" });
+    steps.push({
+      step: "terminal-focus",
+      ok: false,
+      detail: t(language, "jump.noTerminalFocus")
+    });
     if (target.workspaceId && deps.hasHost("workspace.open")) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true);
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true, language);
     }
     return fail({
       code: "host_unavailable",
-      message: "当前 Orca 版本不支持 terminal.focus，且目标没有可打开的工作区。"
+      message: t(language, "jump.terminalFocusUnsupported")
     });
   }
   try {
@@ -7426,48 +9626,52 @@ async function executeJump(deps, target) {
     steps.push({
       step: "terminal-focus",
       ok: false,
-      detail: "terminal.focus 未生效（可能被更新的聚焦请求覆盖）"
+      detail: t(language, "jump.terminalFocusNotAppliedDetail")
     });
     if (target.workspaceId && deps.hasHost("workspace.open")) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true);
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true, language);
     }
     return fail({
       code: "focus_not_applied",
-      message: "Orca 没有聚焦目标终端，请重试或直接在 Orca 中打开。"
+      message: t(language, "jump.focusNotApplied")
     });
   } catch (error) {
     const code = asErrorCode(error, "action_failed");
-    const message = asErrorMessage(error, describeHostFailure(code));
+    const message = asErrorMessage(error, describeHostFailure(code, language), language);
     steps.push({ step: "terminal-focus", ok: false, detail: message });
     safeLog(deps, `terminal.focus 失败：${code} ${message}`);
     if (target.workspaceId && deps.hasHost("workspace.open")) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true);
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true, language);
     }
     return fail({
       code: `host_call_failed:${code}`,
-      message: `无法聚焦终端：${message}`
+      message: t(language, "jump.focusTerminalError", { message })
     });
   }
 }
-async function jumpWorkspace(deps, target, workspaceId, steps, fail, fallback = false) {
+async function jumpWorkspace(deps, target, workspaceId, steps, fail, fallback = false, language = DEFAULT_UI_LANGUAGE) {
   if (!deps.hasHost("workspace.open")) {
     return fail({
       code: "host_unavailable",
-      message: "当前 Orca 版本不提供 workspace.open，无法跳转到工作区。"
+      message: t(language, "jump.noWorkspaceOpen")
     });
   }
   try {
     await deps.callHost("workspace.open", { workspaceId });
-    steps.push({ step: "workspace-open", ok: true, ...fallback ? { detail: "已回退到打开工作区" } : {} });
+    steps.push({
+      step: "workspace-open",
+      ok: true,
+      ...fallback ? { detail: t(language, "jump.fallbackWorkspaceDetail") } : {}
+    });
     return { ok: true, target, steps };
   } catch (error) {
     const code = asErrorCode(error, "action_failed");
-    const message = asErrorMessage(error, describeHostFailure(code));
+    const message = asErrorMessage(error, describeHostFailure(code, language), language);
     steps.push({ step: "workspace-open", ok: false, detail: message });
     safeLog(deps, `workspace.open 失败：${code} ${message}`);
     return fail({
       code: `host_call_failed:${code}`,
-      message: `无法打开工作区：${message}`
+      message: t(language, "jump.openWorkspaceError", { message })
     });
   }
 }
@@ -7498,7 +9702,8 @@ var SETTING_KEYS = [
   "helperBinaryPath",
   "islandScale",
   "sortMode",
-  "capsuleHistoryWindow"
+  "capsuleHistoryWindow",
+  "language"
 ];
 var DEFAULT_SETTINGS = {
   visibility: "when-minimized",
@@ -7509,7 +9714,8 @@ var DEFAULT_SETTINGS = {
   helperBinaryPath: "",
   islandScale: DEFAULT_ISLAND_SCALE,
   sortMode: DEFAULT_SORT_MODE,
-  capsuleHistoryWindow: DEFAULT_CAPSULE_HISTORY_WINDOW
+  capsuleHistoryWindow: DEFAULT_CAPSULE_HISTORY_WINDOW,
+  language: DEFAULT_UI_LANGUAGE
 };
 function isVisibilityMode2(value) {
   return typeof value === "string" && VISIBILITY_MODES.includes(value);
@@ -7545,33 +9751,34 @@ function parseSettings(raw) {
     helperBinaryPath: normalizeHelperPath(record.helperBinaryPath),
     islandScale: isIslandScale(record.islandScale) ? roundIslandScale(record.islandScale) : DEFAULT_SETTINGS.islandScale,
     sortMode: isSortMode(record.sortMode) ? record.sortMode : DEFAULT_SETTINGS.sortMode,
-    capsuleHistoryWindow: isCapsuleHistoryWindow(record.capsuleHistoryWindow) ? record.capsuleHistoryWindow : DEFAULT_SETTINGS.capsuleHistoryWindow
+    capsuleHistoryWindow: isCapsuleHistoryWindow(record.capsuleHistoryWindow) ? record.capsuleHistoryWindow : DEFAULT_SETTINGS.capsuleHistoryWindow,
+    language: isUiLanguage(record.language) ? record.language : DEFAULT_SETTINGS.language
   };
 }
-function validateSettingsPatch(input) {
+function validateSettingsPatch(input, language = "zh-CN") {
   if (input === null || typeof input !== "object" || Array.isArray(input)) {
-    return { ok: false, error: "设置参数格式无效。" };
+    return { ok: false, error: t(language, "settingsError.invalid") };
   }
   const record = input;
   const patch = {};
   let count = 0;
   for (const key of Object.keys(record)) {
     if (!SETTING_KEYS.includes(key)) {
-      return { ok: false, error: `未知的设置项：${key}` };
+      return { ok: false, error: t(language, "settingsError.unknown", { key }) };
     }
     const value = record[key];
     if (value === void 0) continue;
     switch (key) {
       case "visibility":
         if (!isVisibilityMode2(value)) {
-          return { ok: false, error: "显示时机只能是 when-minimized、when-unfocused 或 always。" };
+          return { ok: false, error: t(language, "settingsError.visibility") };
         }
         patch.visibility = value;
         count++;
         break;
       case "dockEdge":
         if (!isDockEdge2(value)) {
-          return { ok: false, error: "停靠边缘只能是 left、right、top 或 bottom。" };
+          return { ok: false, error: t(language, "settingsError.dockEdge") };
         }
         patch.dockEdge = value;
         count++;
@@ -7580,7 +9787,7 @@ function validateSettingsPatch(input) {
       case "enableRemoteMonitor":
       case "enableNotifications":
         if (typeof value !== "boolean") {
-          return { ok: false, error: `${key} 必须是布尔值。` };
+          return { ok: false, error: t(language, "settingsError.boolean", { key }) };
         }
         if (key === "enableBotMonitor") patch.enableBotMonitor = value;
         else if (key === "enableRemoteMonitor") patch.enableRemoteMonitor = value;
@@ -7589,10 +9796,10 @@ function validateSettingsPatch(input) {
         break;
       case "helperBinaryPath": {
         if (typeof value !== "string") {
-          return { ok: false, error: "helperBinaryPath 必须是字符串。" };
+          return { ok: false, error: t(language, "settingsError.pathString") };
         }
         if (value.length > MAX_HELPER_PATH_LENGTH * 2) {
-          return { ok: false, error: "Helper 路径过长。" };
+          return { ok: false, error: t(language, "settingsError.pathTooLong") };
         }
         patch.helperBinaryPath = normalizeHelperPath(value);
         count++;
@@ -7600,28 +9807,35 @@ function validateSettingsPatch(input) {
       }
       case "islandScale":
         if (!isIslandScale(value)) {
-          return { ok: false, error: "悬浮岛大小必须在 0.6 到 1.3 之间。" };
+          return { ok: false, error: t(language, "settingsError.scale") };
         }
         patch.islandScale = roundIslandScale(value);
         count++;
         break;
       case "sortMode":
         if (!isSortMode(value)) {
-          return { ok: false, error: "排序规则只能是 status-recent、unread-first 或 recent。" };
+          return { ok: false, error: t(language, "settingsError.sortMode") };
         }
         patch.sortMode = value;
         count++;
         break;
       case "capsuleHistoryWindow":
         if (!isCapsuleHistoryWindow(value)) {
-          return { ok: false, error: "悬浮岛胶囊历史范围只能是 24h、7d 或 all。" };
+          return { ok: false, error: t(language, "settingsError.capsuleHistoryWindow") };
         }
         patch.capsuleHistoryWindow = value;
         count++;
         break;
+      case "language":
+        if (!isUiLanguage(value)) {
+          return { ok: false, error: t(language, "settingsError.language") };
+        }
+        patch.language = value;
+        count++;
+        break;
     }
   }
-  if (count === 0) return { ok: false, error: "没有需要更新的设置项。" };
+  if (count === 0) return { ok: false, error: t(language, "settingsError.empty") };
   return { ok: true, patch };
 }
 function applySettingsPatch(current, patch) {
@@ -7634,7 +9848,8 @@ function applySettingsPatch(current, patch) {
     helperBinaryPath: patch.helperBinaryPath !== void 0 ? normalizeHelperPath(patch.helperBinaryPath) : current.helperBinaryPath,
     islandScale: patch.islandScale !== void 0 && isIslandScale(patch.islandScale) ? roundIslandScale(patch.islandScale) : current.islandScale,
     sortMode: patch.sortMode !== void 0 && isSortMode(patch.sortMode) ? patch.sortMode : current.sortMode,
-    capsuleHistoryWindow: patch.capsuleHistoryWindow !== void 0 && isCapsuleHistoryWindow(patch.capsuleHistoryWindow) ? patch.capsuleHistoryWindow : current.capsuleHistoryWindow
+    capsuleHistoryWindow: patch.capsuleHistoryWindow !== void 0 && isCapsuleHistoryWindow(patch.capsuleHistoryWindow) ? patch.capsuleHistoryWindow : current.capsuleHistoryWindow,
+    language: patch.language !== void 0 && isUiLanguage(patch.language) ? patch.language : current.language
   };
 }
 
@@ -8025,9 +10240,13 @@ function botHistoryKey(item) {
   const environment = itemBotChatEnvironmentKey(item);
   return environment ? `remote\0${environment}\0${botName.toLowerCase()}` : `local\0${botName}`;
 }
+var PLACEHOLDER_BOT_CHAT_TITLES = new Set(
+  UI_LANGUAGES.map((language) => t(language, "tracker.unnamedBotChat").toLowerCase())
+);
 function isPlaceholderBotChatTitle(title, botName) {
   const trimmed = (title ?? "").trim();
   if (!trimmed) return true;
+  if (PLACEHOLDER_BOT_CHAT_TITLES.has(trimmed.toLowerCase())) return true;
   if (/^(未命名(?: ?Bot)? ?会话|新会话|new chat|untitled(?: chat)?|chat)$/i.test(trimmed)) return true;
   if (botName && trimmed.toLowerCase() === botName.trim().toLowerCase()) return true;
   return false;
@@ -8183,14 +10402,15 @@ function dedupeBotItems(agentItems, botItems, remoteItems = []) {
     return true;
   });
 }
-function describeError5(error) {
+function describeError5(error, language = "zh-CN") {
+  if (error instanceof OrcaCliError) return localizeCliError(error, language).message;
   if (error instanceof Error) return error.message;
   if (error && typeof error === "object") {
     const record = error;
     if (typeof record.message === "string" && record.message) return record.message;
     if (typeof record.code === "string") return record.code;
   }
-  return String(error ?? "未知错误");
+  return String(error ?? t(language, "panel.unknownError"));
 }
 function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -8352,6 +10572,7 @@ var AgentIslandRuntime = class {
       ...overrides.helperStopTimeoutMs !== void 0 ? { stopTimeoutMs: overrides.helperStopTimeoutMs } : {},
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.onHelperChange(reason),
       onMessage: (message) => this.onHelperMessage(message)
     };
@@ -8360,6 +10581,7 @@ var AgentIslandRuntime = class {
       host: this.host,
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.pushState(`agent:${reason}`)
     });
     this.botAvatars = overrides.avatarResolver ?? new BotAvatarStore({
@@ -8380,6 +10602,7 @@ var AgentIslandRuntime = class {
       avatars: this.botAvatars,
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.onTrackerChange("bot", reason),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
       resolveEnvironmentId: (selector) => {
@@ -8516,6 +10739,10 @@ var AgentIslandRuntime = class {
       this.orca.log(`[agent-island] ${message}`);
     } catch {
     }
+  }
+  /** Current UI language (unknown/missing values fall back to zh-CN). */
+  uiLanguage() {
+    return normalizeLanguage(this.settings.language);
   }
   getCli() {
     if (this.cli) return this.cli;
@@ -8877,60 +11104,69 @@ var AgentIslandRuntime = class {
       return;
     }
     if (!this.settings.enableNotifications) return;
+    const language = this.uiLanguage();
     const entry = transition.entry;
     const title = clipText(entry.title || entry.workspaceName || "Agent", 70);
     if (transition.enteredTerminal) {
       if (transition.state === "failed") {
         this.notify(
           `agent-terminal:${entry.id}`,
-          `Agent 失败：${title}`,
-          clipText(entry.subtitle || "任务未完成，点击 Agent Island 查看详情。", 180)
+          t(language, "notify.agentFailedTitle", { title }),
+          clipText(entry.subtitle || t(language, "notify.agentFailedBody"), 180)
         );
       } else {
         this.notify(
           `agent-terminal:${entry.id}`,
-          `Agent 完工：${title}`,
-          clipText(entry.subtitle || "任务已完成，点击 Agent Island 查看详情。", 180)
+          t(language, "notify.agentDoneTitle", { title }),
+          clipText(entry.subtitle || t(language, "notify.agentDoneBody"), 180)
         );
       }
     } else if (transition.enteredNeedsAttention) {
-      const label = transition.state === "blocked" ? "需要你确认" : "等待你输入";
+      const titleKey = transition.state === "blocked" ? "notify.agentBlockedTitle" : "notify.agentWaitingTitle";
       this.notify(
         `agent-attention:${entry.id}`,
-        `Agent ${label}：${title}`,
-        clipText(entry.subtitle || "点击 Agent Island 跳转到对应终端。", 180)
+        t(language, titleKey, { title }),
+        clipText(entry.subtitle || t(language, "notify.agentAttentionBody"), 180)
       );
     }
   }
   notifyNeedsYou(items) {
     if (!this.settings.enableNotifications) return;
+    const language = this.uiLanguage();
     for (const item of items) {
-      const bot = item.botName ? `Orca Bot「${item.botName}」` : "Orca Bot";
+      const bot = item.botName ? t(language, "notify.botName", { name: item.botName }) : t(language, "notify.botFallback");
       const number = item.itemNumber !== void 0 ? ` #${item.itemNumber}` : "";
       this.notify(
         `bot-needs-you:${item.id}`,
-        clipText(`${bot}需要你确认${number}`, 70),
-        clipText(item.question || item.title || "有待确认事项，点击 Agent Island 查看。", 180)
+        clipText(t(language, "notify.botNeedsYouTitle", { bot, number }), 70),
+        clipText(item.question || item.title || t(language, "notify.botNeedsYouBody"), 180)
       );
     }
   }
   notifyRemoteDone(items) {
     if (!this.settings.enableNotifications) return;
+    const language = this.uiLanguage();
     for (const item of items) {
       if (item.state !== "done" && item.state !== "failed") continue;
-      const server = item.hostLabel ? `（${item.hostLabel}）` : "";
-      const title = clipText(item.title || item.workspaceName || "远程 Agent", 60);
+      const server = item.hostLabel ? t(language, "notify.remoteServerSuffix", { host: item.hostLabel }) : "";
+      const title = clipText(
+        item.title || item.workspaceName || t(language, "notify.remoteAgentFallback"),
+        60
+      );
       if (item.state === "failed") {
         this.notify(
           `remote-terminal:${item.id}`,
-          `远程 Agent 失败${server}：${title}`,
-          clipText(item.subtitle || "远程任务未完成，点击 Agent Island 查看详情。", 180)
+          t(language, "notify.remoteFailedTitle", { server, title }),
+          clipText(
+            item.subtitle || t(language, "notify.remoteFailedBody"),
+            180
+          )
         );
       } else {
         this.notify(
           `remote-terminal:${item.id}`,
-          `远程 Agent 完工${server}：${title}`,
-          clipText(item.subtitle || "远程任务已完成，点击 Agent Island 查看详情。", 180)
+          t(language, "notify.remoteDoneTitle", { server, title }),
+          clipText(item.subtitle || t(language, "notify.remoteDoneBody"), 180)
         );
       }
     }
@@ -9055,10 +11291,14 @@ var AgentIslandRuntime = class {
     const helper = this.helper.getStatus();
     const botMonitor = this.botTracker.getStatus();
     const remoteMonitor = this.remoteTracker.getStatus();
+    const language = this.uiLanguage();
     const degraded = !helper.running;
     let degradedReason = null;
     if (degraded) {
-      degradedReason = helper.lastError ? `${helper.lastError.title}：${helper.lastError.message}` : `桌面悬浮岛 Helper 未运行（${helper.summary}）；状态栏、控制台与系统通知仍可用。`;
+      degradedReason = helper.lastError ? t(language, "error.degradedWithError", {
+        title: helper.lastError.title,
+        message: helper.lastError.message
+      }) : t(language, "error.degradedReason", { summary: helperSummary(helper, language) });
     }
     return {
       generatedAt: this.now(),
@@ -9107,7 +11347,8 @@ var AgentIslandRuntime = class {
         dockEdge: this.settings.dockEdge,
         monitorBot: this.settings.enableBotMonitor,
         position: this.customPosition ? { ...this.customPosition } : null,
-        scale: this.settings.islandScale
+        scale: this.settings.islandScale,
+        language: this.uiLanguage()
       });
       this.helper.setTheme(this.theme);
       this.helper.setSnapshot(snapshot);
@@ -9132,15 +11373,23 @@ var AgentIslandRuntime = class {
   }
   async updateStatusBar(state) {
     if (!this.host.has("statusBar.update")) return;
+    const language = normalizeLanguage(state.settings.language);
     const counts = state.counts;
     const parts = [];
-    if (counts.needsYou > 0) parts.push(`${counts.needsYou} 待确认`);
-    if (counts.unreadDone > 0) parts.push(`${counts.unreadDone} 完工`);
-    if (counts.working > 0) parts.push(`${counts.working} 运行中`);
-    const text = parts.length > 0 ? `Island · ${parts.join(" · ")}` : "Agent Island";
+    if (counts.needsYou > 0) {
+      parts.push(t(language, "statusBar.needsYou", { count: counts.needsYou }));
+    }
+    if (counts.unreadDone > 0) {
+      parts.push(t(language, "statusBar.done", { count: counts.unreadDone }));
+    }
+    if (counts.working > 0) {
+      parts.push(t(language, "statusBar.working", { count: counts.working }));
+    }
+    const text = parts.length > 0 ? t(language, "statusBar.text", { parts: parts.join(" · ") }) : "Agent Island";
     const tone = counts.needsYou > 0 ? "warning" : counts.unreadDone > 0 ? "success" : counts.working > 0 ? "accent" : "neutral";
-    const helperLabel = state.helper.running ? "悬浮岛运行中" : state.helper.summary;
-    const tooltip = `Agent Island · ${helperLabel}${this.islandVisible ? "" : " · 悬浮岛已关闭"} · 点击切换悬浮岛显示`;
+    const helperLabel = state.helper.running ? t(language, "statusBar.running") : helperSummary(state.helper, language);
+    const off = this.islandVisible ? "" : t(language, "statusBar.offSuffix");
+    const tooltip = t(language, "statusBar.tooltip", { helper: helperLabel, off });
     await this.host.call("statusBar.update", {
       id: STATUS_BAR_ID,
       text: clipText(text, 60),
@@ -9175,6 +11424,7 @@ var AgentIslandRuntime = class {
               return await handlers[name](input);
             } catch (error) {
               this.log(`请求 ${name} 失败：${describeError5(error)}`);
+              const language = this.uiLanguage();
               if (name === "island.getState" || name === "island.refresh") {
                 return this.getState();
               }
@@ -9183,14 +11433,21 @@ var AgentIslandRuntime = class {
                   ok: false,
                   target: null,
                   steps: [],
-                  error: { code: "action_failed", message: `操作失败：${describeError5(error)}` },
+                  error: {
+                    code: "action_failed",
+                    message: t(language, "error.actionFailed", {
+                      detail: describeError5(error, language)
+                    })
+                  },
                   state: this.getState()
                 };
                 return failure2;
               }
               const failure = {
                 ok: false,
-                error: `操作失败：${describeError5(error)}`,
+                error: t(language, "error.actionFailed", {
+                  detail: describeError5(error, language)
+                }),
                 state: this.getState()
               };
               return failure;
@@ -9243,25 +11500,32 @@ var AgentIslandRuntime = class {
   }
   async handleToggleRequest(input) {
     if (!isRecord4(input) || typeof input.visible !== "boolean") {
-      return { ok: false, error: "缺少 visible 参数。", state: this.getState() };
+      return {
+        ok: false,
+        error: t(this.uiLanguage(), "error.missingVisible"),
+        state: this.getState()
+      };
     }
     return this.setIslandVisible(input.visible);
   }
   async handleDismissRequest(input) {
+    const language = this.uiLanguage();
     let id;
     let all = false;
     if (input !== void 0 && input !== null) {
-      if (!isRecord4(input)) return { ok: false, error: "参数格式无效。", state: this.getState() };
+      if (!isRecord4(input)) {
+        return { ok: false, error: t(language, "error.invalidParams"), state: this.getState() };
+      }
       const typed = input;
       if (typed.id !== void 0) {
         if (typeof typed.id !== "string" || !typed.id.trim()) {
-          return { ok: false, error: "id 必须是非空字符串。", state: this.getState() };
+          return { ok: false, error: t(language, "error.idRequired"), state: this.getState() };
         }
         id = typed.id;
       }
       if (typed.all !== void 0) {
         if (typeof typed.all !== "boolean") {
-          return { ok: false, error: "all 必须是布尔值。", state: this.getState() };
+          return { ok: false, error: t(language, "error.allBoolean"), state: this.getState() };
         }
         all = typed.all;
       }
@@ -9285,14 +11549,14 @@ var AgentIslandRuntime = class {
         ok: false,
         target: null,
         steps: [],
-        error: { code: "invalid_params", message: "缺少条目 id。" },
+        error: { code: "invalid_params", message: t(this.uiLanguage(), "error.missingItemId") },
         state: this.getState()
       };
     }
     return this.jumpToItem(id);
   }
   async handleSettingsUpdateRequest(input) {
-    const validated = validateSettingsPatch(input);
+    const validated = validateSettingsPatch(input, this.uiLanguage());
     if (!validated.ok) {
       return { ok: false, error: validated.error, state: this.getState() };
     }
@@ -9308,12 +11572,13 @@ var AgentIslandRuntime = class {
     return { ok: true, state: this.getState() };
   }
   async handleThemeSyncRequest(input) {
+    const language = this.uiLanguage();
     if (!isRecord4(input)) {
-      return { ok: false, error: "invalid_input: 参数格式无效。", state: this.getState() };
+      return { ok: false, error: t(language, "error.invalidThemeInput"), state: this.getState() };
     }
     const mode = input.mode;
     if (mode !== "light" && mode !== "dark") {
-      return { ok: false, error: "invalid_input: mode 必须是 light 或 dark。", state: this.getState() };
+      return { ok: false, error: t(language, "error.invalidThemeMode"), state: this.getState() };
     }
     await this.persistTheme(mode);
     if (this.theme !== mode) {
@@ -9335,16 +11600,25 @@ var AgentIslandRuntime = class {
     return { ok: true, state: this.getState() };
   }
   async handleRemoteBotAvatarSetRequest(input) {
+    const language = this.uiLanguage();
     if (!isRecord4(input)) {
-      return { ok: false, error: "invalid_input: 参数格式无效。", state: this.getState() };
+      return {
+        ok: false,
+        error: t(language, "remoteBots.errorInvalidInput"),
+        state: this.getState()
+      };
     }
     const rawKey = input.key;
     if (!isValidRemoteBotAvatarKey(rawKey)) {
-      return { ok: false, error: "invalid_key: 远程 Bot 标识无效。", state: this.getState() };
+      return { ok: false, error: t(language, "remoteBots.errorInvalidKey"), state: this.getState() };
     }
     const key = rawKey;
     if (!Object.prototype.hasOwnProperty.call(input, "avatar")) {
-      return { ok: false, error: "invalid_avatar: 缺少 avatar 参数。", state: this.getState() };
+      return {
+        ok: false,
+        error: t(language, "remoteBots.errorMissingAvatar"),
+        state: this.getState()
+      };
     }
     const typed = input;
     const rawColor = typed.avatarColor;
@@ -9353,7 +11627,7 @@ var AgentIslandRuntime = class {
       if (!isAvatarBg(rawColor)) {
         return {
           ok: false,
-          error: "invalid_avatar_color: 背景色必须为 #rrggbb 格式或 null。",
+          error: t(language, "remoteBots.errorInvalidColor"),
           state: this.getState()
         };
       }
@@ -9373,14 +11647,16 @@ var AgentIslandRuntime = class {
     if (!isValidRemoteBotOverrideAvatar(rawAvatar)) {
       return {
         ok: false,
-        error: "invalid_avatar: 头像必须为合法的本地吉祥物（mascot:<ID>）。",
+        error: t(language, "remoteBots.errorInvalidMascot"),
         state: this.getState()
       };
     }
     if (!Object.prototype.hasOwnProperty.call(this.remoteBotAvatars, key) && Object.keys(this.remoteBotAvatars).length >= MAX_REMOTE_BOT_AVATAR_OVERRIDES) {
       return {
         ok: false,
-        error: `too_many_overrides: 远程 Bot 头像覆盖数量已达上限（${MAX_REMOTE_BOT_AVATAR_OVERRIDES}）。`,
+        error: t(language, "remoteBots.errorTooManyOverrides", {
+          max: MAX_REMOTE_BOT_AVATAR_OVERRIDES
+        }),
         state: this.getState()
       };
     }
@@ -9416,7 +11692,11 @@ var AgentIslandRuntime = class {
       await this.persistFlag(VISIBLE_STORAGE_KEY, true);
     }
     this.pushState("helper-download");
-    const error = status.phase === "running" ? void 0 : status.lastError ? `${status.lastError.title}：${status.lastError.message}` : "Helper 未能启动，请查看下方状态与错误指引。";
+    const language = this.uiLanguage();
+    const error = status.phase === "running" ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
+      title: status.lastError.title,
+      message: status.lastError.message
+    }) : t(language, "error.helperStartFailed");
     return {
       ok: status.phase === "running",
       ...error ? { error } : {},
@@ -9432,7 +11712,11 @@ var AgentIslandRuntime = class {
       await this.persistFlag(VISIBLE_STORAGE_KEY, true);
     }
     this.pushState("helper-restart");
-    const error = status.phase === "running" ? void 0 : status.lastError ? `${status.lastError.title}：${status.lastError.message}` : "Helper 未启动，请查看下方状态与错误指引。";
+    const language = this.uiLanguage();
+    const error = status.phase === "running" ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
+      title: status.lastError.title,
+      message: status.lastError.message
+    }) : t(language, "error.helperNotStarted");
     return {
       ok: status.phase === "running",
       ...error ? { error } : {},
@@ -9469,7 +11753,7 @@ var AgentIslandRuntime = class {
         ok: false,
         target: null,
         steps: [],
-        error: { code: "unknown_item", message: "条目不存在或已结束。" },
+        error: { code: "unknown_item", message: t(this.uiLanguage(), "error.itemNotFound") },
         state: this.getState()
       };
     }
@@ -9480,7 +11764,7 @@ var AgentIslandRuntime = class {
         ok: false,
         target: null,
         steps: [],
-        error: { code: "no_target", message: "该条目没有可跳转的目标。" },
+        error: { code: "no_target", message: t(this.uiLanguage(), "error.noTarget") },
         state: this.getState()
       };
     }
@@ -9490,13 +11774,17 @@ var AgentIslandRuntime = class {
   async runJump(target) {
     let result;
     try {
-      result = await executeJump(this.jumpDeps(), target);
+      result = await executeJump(this.jumpDeps(), target, this.uiLanguage());
     } catch (error) {
+      const language = this.uiLanguage();
       result = {
         ok: false,
         target,
         steps: [],
-        error: { code: "action_failed", message: `跳转失败：${describeError5(error)}` }
+        error: {
+          code: "action_failed",
+          message: t(language, "error.jumpFailed", { detail: describeError5(error, language) })
+        }
       };
     }
     this.pushState("jump");
@@ -9514,7 +11802,10 @@ var AgentIslandRuntime = class {
               return await handler();
             } catch (error) {
               this.log(`命令 ${id} 失败：${describeError5(error)}`);
-              return `操作失败：${describeError5(error)}`;
+              const language = this.uiLanguage();
+              return t(language, "error.actionFailed", {
+                detail: describeError5(error, language)
+              });
             }
           };
           const promise = run();
@@ -9532,26 +11823,38 @@ var AgentIslandRuntime = class {
     register("agent-island.toggle", async () => {
       const result = await this.setIslandVisible(!this.islandVisible);
       const helper = result.state.helper;
-      if (!this.islandVisible) return "Agent Island 悬浮岛已关闭（状态栏与控制台仍可用）。";
-      if (helper.running) return "Agent Island 悬浮岛已开启。";
-      return `Agent Island 已开启，但桌面悬浮岛未运行：${helper.summary}`;
+      const language = this.uiLanguage();
+      if (!this.islandVisible) return t(language, "command.toggleOff");
+      if (helper.running) return t(language, "command.toggleOn");
+      return t(language, "command.toggleOnDegraded", {
+        summary: helperSummary(helper, language)
+      });
     });
     register("agent-island.open", async () => {
       return this.openConsole();
     });
     register("agent-island.helper.restart", async () => {
       const result = await this.restartHelper();
-      if (result.ok) return "桌面悬浮岛 Helper 已重启。";
-      return `Helper 未启动：${result.error ?? result.state.helper.summary}`;
+      const language = this.uiLanguage();
+      if (result.ok) return t(language, "command.helperRestarted");
+      return t(language, "command.helperNotStarted", {
+        detail: result.error ?? helperSummary(result.state.helper, language)
+      });
     });
     register("agent-island.refresh", async () => {
       const state = await this.handleRefreshRequest();
       const { counts } = state;
-      return `Agent Island 已刷新：${counts.needsYou} 待确认，${counts.working} 运行中，${counts.unreadDone} 完工未读，${counts.total} 条目。`;
+      return t(normalizeLanguage(state.settings.language), "command.refreshed", {
+        needsYou: counts.needsYou,
+        working: counts.working,
+        unreadDone: counts.unreadDone,
+        total: counts.total
+      });
     });
   }
   async openConsole() {
     const cli = this.getCli();
+    const language = this.uiLanguage();
     let key = null;
     try {
       const plugins = await cli.listPlugins();
@@ -9562,13 +11865,15 @@ var AgentIslandRuntime = class {
     } catch (error) {
       this.log(`查找插件 key 失败：${describeError5(error)}`);
     }
-    if (!key) return "未找到已加载的 Agent Island 插件 key，请点击右侧边栏的 Agent Island 图标打开控制台。";
+    if (!key) return t(language, "command.consoleNotFound");
     try {
       await cli.openPanel(key, PANEL_ID);
-      return "已在右侧边栏打开 Agent Island 控制台。";
+      return t(language, "command.consoleOpened");
     } catch (error) {
       this.log(`打开控制台失败：${describeError5(error)}`);
-      return `无法自动打开控制台（${describeError5(error)}）；请点击右侧边栏的 Agent Island 图标。`;
+      return t(language, "command.consoleOpenFailed", {
+        detail: describeError5(error, language)
+      });
     }
   }
 };

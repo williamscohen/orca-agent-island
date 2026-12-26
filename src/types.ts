@@ -19,6 +19,16 @@ export type CapsuleHistoryWindow = '24h' | '7d' | 'all'
 /** Color scheme shared by the Orca panel and the floating-island helper. */
 export type ThemeMode = 'light' | 'dark'
 
+/** UI language shared by the panel, status bar, notifications and helper. */
+export type UiLanguage = 'en' | 'zh-CN' | 'ko' | 'ja'
+
+export const UI_LANGUAGES: readonly UiLanguage[] = ['en', 'zh-CN', 'ko', 'ja']
+export const DEFAULT_UI_LANGUAGE: UiLanguage = 'zh-CN'
+
+export function isUiLanguage(value: unknown): value is UiLanguage {
+  return typeof value === 'string' && (UI_LANGUAGES as readonly string[]).includes(value)
+}
+
 /** Release platforms the helper is built for (Phase 2/3). */
 export type HelperPlatform = 'win32-x64' | 'darwin-arm64' | 'darwin-x64'
 
@@ -114,6 +124,8 @@ export interface IslandSettings {
   sortMode: SortMode
   /** How far back read finished entries stay in the floating capsule (default `24h`). */
   capsuleHistoryWindow: CapsuleHistoryWindow
+  /** Panel, status bar, notification and helper UI language (default zh-CN). */
+  language: UiLanguage
 }
 
 export type HelperPhase =

@@ -27,7 +27,7 @@ import {
   type PanelNotice
 } from '../src/panel/render'
 import { reconcileChildOrder } from '../src/panel/reconcile'
-import type { HelperStatusView, IslandItemView, IslandStateView } from '../src/types'
+import type { HelperStatusView, IslandItemView, IslandStateView, UiLanguage } from '../src/types'
 import {
   allElements,
   byClass,
@@ -152,7 +152,8 @@ function evilState(): IslandStateView {
       helperBinaryPath: xss('helperPath'),
       islandScale: 1.15,
       sortMode: 'status-recent',
-      capsuleHistoryWindow: '24h'
+      capsuleHistoryWindow: '24h',
+      language: 'zh-CN'
     },
     customPosition: null,
     botMonitor: {
@@ -974,8 +975,8 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-elapsed-id]')")
     expect(panelMain).toContain("querySelectorAll<HTMLElement>('[data-relative-ts]')")
     expect(panelMain).toContain("el.dataset.relativeTs = nextTs")
-    expect(panelMain).toContain('el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now))')
-    expect(panelMain).toContain('el.textContent = formatRelativeTime(ts, now)')
+    expect(panelMain).toContain('el.textContent = formatElapsed(currentElapsed(item, current.generatedAt, now), language)')
+    expect(panelMain).toContain("el.textContent = formatRelativeTime(ts, now, '—', language)")
     expect(panelMain).not.toContain('root.innerHTML = renderView')
     expect(panelMain).not.toContain('renderView(')
     const panelStyles = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
@@ -2220,5 +2221,204 @@ describe('idle remote Bot preview fallback to availableMascots', () => {
     expect(byClass(unsafeMascotDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
     expect(unsafeMascot).not.toContain('<img')
     expect(unsafeMascot).not.toContain('https://')
+  })
+})
+
+describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
+  const cases: Array<{
+    lang: UiLanguage
+    pill: string
+    refresh: string
+    items: string
+    settings: string
+    helper: string
+    dismissAll: string
+    footer: string
+    aria: string
+    degraded: string
+  }> = [
+    {
+      lang: 'en',
+      pill: 'Island running',
+      refresh: 'Refresh',
+      items: 'Live overview',
+      settings: 'Island controls',
+      helper: 'Desktop floating-island helper',
+      dismissAll: 'Mark all read (1)',
+      footer: 'collects no data',
+      aria: 'Interface language',
+      degraded: 'Degraded mode'
+    },
+    {
+      lang: 'zh-CN',
+      pill: '悬浮岛运行中',
+      refresh: '刷新状态',
+      items: '实时概览',
+      settings: '悬浮岛控制',
+      helper: '桌面悬浮岛 Helper',
+      dismissAll: '全部标为已读（1）',
+      footer: '不收集任何数据',
+      aria: '界面语言',
+      degraded: '降级模式'
+    },
+    {
+      lang: 'ko',
+      pill: '플로팅 아일랜드 실행 중',
+      refresh: '상태 새로고침',
+      items: '실시간 개요',
+      settings: '플로팅 아일랜드 제어',
+      helper: '데스크톱 플로팅 아일랜드 Helper',
+      dismissAll: '모두 읽음으로 표시(1)',
+      footer: '데이터도 수집하지 않습니다',
+      aria: '인터페이스 언어',
+      degraded: '저하 모드'
+    },
+    {
+      lang: 'ja',
+      pill: 'アイランド実行中',
+      refresh: '状態を更新',
+      items: 'リアルタイム概要',
+      settings: 'フローティングアイランドの制御',
+      helper: 'デスクトップフローティングアイランドヘルパー',
+      dismissAll: 'すべて既読にする（1）',
+      footer: 'データを収集しません',
+      aria: '表示言語',
+      degraded: '縮退モード'
+    }
+  ]
+
+  for (const c of cases) {
+    it(`renders ${c.lang} labels across topbar, banner, KPIs, items, settings, helper and footer`, () => {
+      const state: IslandStateView = {
+        ...evilState(),
+        settings: { ...evilState().settings, language: c.lang }
+      }
+      const html = renderView(state, { now: NOW })
+      const doc = parseHtml(html)
+      assertSafeDom(doc, html)
+
+      const topbarSelect = byId(doc, 'topbar-language')
+      const settingsSelect = byId(doc, 'setting-language')
+      expect(topbarSelect).not.toBeNull()
+      expect(settingsSelect).not.toBeNull()
+      expect(topbarSelect!.attrs['data-setting']).toBe('language')
+      expect(settingsSelect!.attrs['data-setting']).toBe('language')
+      expect(topbarSelect!.attrs['aria-label']).toBe(c.aria)
+      expect(settingsSelect!.attrs['aria-label']).toBe(c.aria)
+      for (const select of [topbarSelect!, settingsSelect!]) {
+        const options = allElements(select).filter((el) => el.tag === 'option')
+        expect(options.map((o) => o.attrs.value)).toEqual(['en', 'zh-CN', 'ko', 'ja'])
+        expect(options.map(textOf)).toEqual(['English', '简体中文', '한국어', '日本語'])
+        expect(options.filter((o) => 'selected' in o.attrs).map((o) => o.attrs.value)).toEqual([c.lang])
+      }
+
+      expect(textOf(byClass(doc, 'pill')[0])).toBe(c.pill)
+      expect(html).toContain(c.refresh)
+      expect(html).toContain(c.items)
+      expect(html).toContain(c.settings)
+      expect(html).toContain(c.helper)
+      expect(html).toContain(c.dismissAll)
+      expect(html).toContain(c.footer)
+      expect(textOf(byClass(doc, 'banner-title')[0])).toBe(c.degraded)
+      // The old Chinese-only labels must not leak into non-Chinese renders.
+      if (c.lang !== 'zh-CN') {
+        expect(html).not.toContain('刷新状态')
+        expect(html).not.toContain('实时概览')
+        expect(html).not.toContain('悬浮岛控制')
+        expect(html).not.toContain('全部标为已读')
+      }
+    })
+  }
+
+  it('falls back to zh-CN for unknown or malformed state languages', () => {
+    for (const bad of ['fr', 'en-US', '', null, undefined, 42]) {
+      const state: IslandStateView = {
+        ...evilState(),
+        settings: { ...evilState().settings, language: bad as unknown as UiLanguage }
+      }
+      const html = renderView(state, { now: NOW })
+      const doc = parseHtml(html)
+      expect(html, String(bad)).toContain('悬浮岛运行中')
+      expect(html, String(bad)).toContain('实时概览')
+      const select = byId(doc, 'topbar-language')!
+      const selected = allElements(select)
+        .filter((el) => el.tag === 'option' && 'selected' in el.attrs)
+        .map((el) => el.attrs.value)
+      expect(selected).toEqual(['zh-CN'])
+    }
+  })
+
+  it('disables both language selectors while a language update is in flight', () => {
+    const state: IslandStateView = {
+      ...evilState(),
+      settings: { ...evilState().settings, language: 'en' }
+    }
+    const busy = parseHtml(renderView(state, { pending: new Set(['language']), now: NOW }))
+    expect('disabled' in byId(busy, 'topbar-language')!.attrs).toBe(true)
+    expect('disabled' in byId(busy, 'setting-language')!.attrs).toBe(true)
+    const idle = parseHtml(renderView(state, { pending: new Set(), now: NOW }))
+    expect('disabled' in byId(idle, 'topbar-language')!.attrs).toBe(false)
+    expect('disabled' in byId(idle, 'setting-language')!.attrs).toBe(false)
+  })
+
+  it('renders English singular counts for items, tokens and messages in rows', () => {
+    const one = botRow({
+      id: 'one',
+      title: 'One',
+      state: 'working',
+      tokens: 1,
+      messageCount: 1
+    })
+    const en: IslandStateView = {
+      ...stateWithItems([one]),
+      settings: { ...evilState().settings, language: 'en', islandScale: 0.8 }
+    }
+    const html = renderView(en, { now: NOW })
+    expect(html).toContain('1 item')
+    expect(html).toContain('1 token')
+    expect(html).toContain('1 message')
+    expect(html).not.toContain('1 items')
+    expect(html).not.toContain('1 tokens')
+    expect(html).not.toContain('1 messages')
+    const emptyEn: IslandStateView = {
+      ...stateWithItems([]),
+      settings: { ...evilState().settings, language: 'en', islandScale: 0.8 }
+    }
+    const emptyDoc = parseHtml(renderView(emptyEn, { now: NOW }))
+    expect(textOf(byClass(emptyDoc, 'card-subtitle')[0])).toBe('0 items · incl. Orca Bot')
+  })
+
+  it('localizes empty states, item badges, relative time and helper summaries', () => {
+    const en: IslandStateView = {
+      ...stateWithItems([]),
+      settings: { ...evilState().settings, language: 'en', islandScale: 0.8 },
+      botMonitor: { ...evilState().botMonitor, lastError: null, lastPolledAt: NOW - 30_000, throttled: false },
+      helper: {
+        ...evilState().helper,
+        phase: 'idle',
+        running: false,
+        manifestReady: true,
+        source: 'none',
+        customPath: '',
+        lastError: null,
+        summary: '未下载'
+      }
+    }
+    const enDoc = parseHtml(renderView(en, { now: NOW, pathDirty: true, pathDraft: 'x' }))
+    expect(textOf(byClass(enDoc, 'empty')[0])).toContain('All quiet on the island')
+    expect(textOf(byClass(enDoc, 'helper-summary')[0])).toBe('Not downloaded')
+    expect(textOf(byClass(enDoc, 'field-hint')[0])).toContain('Unsaved changes')
+
+    const ko: IslandStateView = { ...en, settings: { ...en.settings, language: 'ko' } }
+    const koDoc = parseHtml(renderView(ko, { now: NOW }))
+    expect(textOf(byClass(koDoc, 'empty')[0])).toContain('플로팅 아일랜드가 조용합니다')
+    expect(textOf(byClass(koDoc, 'helper-summary')[0])).toBe('다운로드 안 됨')
+    expect(textOf(byClass(koDoc, 'setting-hint')[0])).toContain('마스터 스위치')
+
+    const ja: IslandStateView = { ...en, settings: { ...en.settings, language: 'ja' } }
+    const jaHtml = renderView(ja, { now: NOW })
+    expect(jaHtml).toContain('アイランドは静かです')
+    expect(jaHtml).toContain('未ダウンロード')
+    expect(jaHtml).toContain('30秒前')
   })
 })

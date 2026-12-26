@@ -25,7 +25,8 @@ function baseState(patch: Partial<IslandStateView> = {}): IslandStateView {
       helperBinaryPath: '',
       islandScale: 0.8,
       sortMode: 'status-recent',
-      capsuleHistoryWindow: '24h'
+      capsuleHistoryWindow: '24h',
+      language: 'zh-CN'
     },
     islandVisible: true,
     counts: {
@@ -252,10 +253,10 @@ describe('buildPanelPushState panel push budget', () => {
     expect(pushBytes).toBeLessThan(PANEL_POST_MAX_BYTES_BUDGET)
     expect(pushBytes).toBeLessThan(256 * 1024)
     expect(JSON.stringify(state)).toBe(before)
-    // Measured on this fixture: raw=869,875 B; stage2 (catalog + mascot avatar
-    // trim)=281,021 B; final (avatars omitted)=62,514 B, all deterministic.
-    expect(rawBytes).toBe(869875)
-    expect(stage2Bytes).toBe(281021)
-    expect(pushBytes).toBe(62514)
+    // Measured on this fixture: raw=869,894 B; stage2 (catalog + mascot avatar
+    // trim)=281,040 B; final (avatars omitted)=62,533 B, all deterministic.
+    expect(rawBytes).toBe(869894)
+    expect(stage2Bytes).toBe(281040)
+    expect(pushBytes).toBe(62533)
   })
 })

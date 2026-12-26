@@ -26,8 +26,15 @@
 // Errors are classified into stable codes so the panel can show why a jump
 // did not land. Pure dependency injection keeps this unit-testable.
 
-import { isValidEnvironmentSelector, type OrcaWindowClaim, type OrcaWindowInfo } from './cli'
-import type { JumpFailure, JumpResponse, JumpTarget } from './types'
+import {
+  isValidEnvironmentSelector,
+  localizeCliError,
+  OrcaCliError,
+  type OrcaWindowClaim,
+  type OrcaWindowInfo
+} from './cli'
+import { t } from './i18n'
+import { DEFAULT_UI_LANGUAGE, type JumpFailure, type JumpResponse, type JumpTarget, type UiLanguage } from './types'
 
 export interface JumpHostMethod {
   (method: 'workspace.open', params: { workspaceId: string }): Promise<unknown>
@@ -134,7 +141,15 @@ function asErrorCode(error: unknown, fallback: string): string {
   return fallback
 }
 
-function asErrorMessage(error: unknown, fallback: string): string {
+function asErrorMessage(
+  error: unknown,
+  fallback: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
+  if (error instanceof OrcaCliError) {
+    const clean = localizeCliError(error, language).message.replace(/\s+/g, ' ').trim()
+    if (clean) return clean.length > 240 ? `${clean.slice(0, 240)}…` : clean
+  }
   if (error instanceof Error && error.message.trim()) {
     const clean = error.message.replace(/\s+/g, ' ').trim()
     return clean.length > 240 ? `${clean.slice(0, 240)}…` : clean
@@ -149,20 +164,23 @@ function asErrorMessage(error: unknown, fallback: string): string {
   return fallback
 }
 
-function describeHostFailure(code: string): string {
+export function describeHostFailure(
+  code: string,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): string {
   switch (code) {
     case 'not_permitted':
-      return 'Orca 不允许当前插件执行该跳转。'
+      return t(language, 'jump.host.not_permitted')
     case 'unknown_method':
-      return '当前 Orca 版本不支持该跳转方法。'
+      return t(language, 'jump.host.unknown_method')
     case 'capability_denied':
-      return '缺少 workspace:write 权限，无法跳转。'
+      return t(language, 'jump.host.capability_denied')
     case 'unavailable':
-      return 'Orca 暂时不可用，请稍后重试。'
+      return t(language, 'jump.host.unavailable')
     case 'timeout':
-      return 'Orca 响应超时，请重试。'
+      return t(language, 'jump.host.timeout')
     default:
-      return 'Orca 跳转调用失败。'
+      return t(language, 'jump.host.default')
   }
 }
 
@@ -234,7 +252,8 @@ async function openLocalBotChat(
   deps: JumpDeps,
   target: BotChatTarget,
   steps: Step[],
-  fail: (failure: JumpFailure) => JumpResponse
+  fail: (failure: JumpFailure) => JumpResponse,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
 ): Promise<JumpResponse> {
   try {
     await deps.openBotChat(target.chatId!, target.bot)
@@ -242,11 +261,11 @@ async function openLocalBotChat(
     return { ok: true, target, steps }
   } catch (error) {
     const code = asErrorCode(error, 'bot_chat_failed')
-    const message = asErrorMessage(error, '打开 Bot 对话失败。')
+    const message = asErrorMessage(error, t(language, 'jump.openBotChatFailed'), language)
     steps.push({ step: 'open-bot-chat', ok: false, detail: message })
     return fail({
       code: `bot_chat_failed:${code}`,
-      message: `无法打开 Bot 对话：${message}`
+      message: t(language, 'jump.openBotChatError', { message })
     })
   }
 }
@@ -255,7 +274,8 @@ async function jumpLocalBotChat(
   deps: JumpDeps,
   target: BotChatTarget,
   steps: Step[],
-  fail: (failure: JumpFailure) => JumpResponse
+  fail: (failure: JumpFailure) => JumpResponse,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
 ): Promise<JumpResponse> {
   const canList =
     typeof deps.listWindows === 'function' && typeof deps.focusWindowByKey === 'function'
@@ -265,7 +285,7 @@ async function jumpLocalBotChat(
       windows = await deps.listWindows!()
     } catch (error) {
       const code = asErrorCode(error, 'window_list_failed')
-      const message = asErrorMessage(error, '无法列出 Orca 窗口。')
+      const message = asErrorMessage(error, t(language, 'jump.windowListFailed'), language)
       safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`)
     }
     const matched = pickDeterministicWindow(
@@ -281,12 +301,12 @@ async function jumpLocalBotChat(
         focused = true
       } catch (error) {
         const code = asErrorCode(error, 'window_focus_failed')
-        const message = asErrorMessage(error, '无法聚焦 Bot 窗口。')
+        const message = asErrorMessage(error, t(language, 'jump.botWindowFocusFailed'), language)
         steps.push({ step: 'focus-bot-window', ok: false, detail: message })
         safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`)
       }
       if (focused) {
-        return openLocalBotChat(deps, target, steps, fail)
+        return openLocalBotChat(deps, target, steps, fail, language)
       }
     }
   }
@@ -297,18 +317,19 @@ async function jumpLocalBotChat(
     steps.push({ step: 'window-focus', ok: true })
   } catch (error) {
     const code = asErrorCode(error, 'window_focus_failed')
-    const message = asErrorMessage(error, '无法还原 Orca 窗口。')
+    const message = asErrorMessage(error, t(language, 'jump.windowFocusFailed'), language)
     steps.push({ step: 'window-focus', ok: false, detail: message })
     safeLog(deps, `window focus 失败：${code} ${message}`)
   }
-  return openLocalBotChat(deps, target, steps, fail)
+  return openLocalBotChat(deps, target, steps, fail, language)
 }
 
 async function jumpRemoteBotChat(
   deps: JumpDeps,
   target: BotChatTarget,
   steps: Step[],
-  fail: (failure: JumpFailure) => JumpResponse
+  fail: (failure: JumpFailure) => JumpResponse,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
 ): Promise<JumpResponse> {
   const hasNewDeps =
     typeof deps.listWindows === 'function' ||
@@ -322,7 +343,7 @@ async function jumpRemoteBotChat(
       steps.push({ step: 'open-bot-chat', ok: true })
     } catch (error) {
       const code = asErrorCode(error, 'bot_chat_failed')
-      const message = asErrorMessage(error, '打开 Bot 对话失败。')
+      const message = asErrorMessage(error, t(language, 'jump.openBotChatFailed'), language)
       steps.push({ step: 'open-bot-chat', ok: false, detail: message })
       safeLog(deps, `openBotChat 失败：${code} ${message}`)
       chatFailure = { code, message }
@@ -334,7 +355,7 @@ async function jumpRemoteBotChat(
     if (chatFailure) {
       return fail({
         code: `bot_chat_failed:${chatFailure.code}`,
-        message: `无法打开远程 Bot 对话：${chatFailure.message}`
+        message: t(language, 'jump.remoteBotChatError', { message: chatFailure.message })
       })
     }
     return { ok: true, target, steps }
@@ -348,7 +369,7 @@ async function jumpRemoteBotChat(
       windows = await deps.listWindows!()
     } catch (error) {
       const code = asErrorCode(error, 'window_list_failed')
-      const message = asErrorMessage(error, '无法列出 Orca 窗口。')
+      const message = asErrorMessage(error, t(language, 'jump.windowListFailed'), language)
       safeLog(deps, `列出 Orca 窗口失败：${code} ${message}`)
     }
     const liveWindows = windows.filter((win) => win.live !== false)
@@ -369,7 +390,7 @@ async function jumpRemoteBotChat(
         return { ok: true, target, steps }
       } catch (error) {
         const code = asErrorCode(error, 'window_focus_failed')
-        const message = asErrorMessage(error, '无法聚焦 Bot 窗口。')
+        const message = asErrorMessage(error, t(language, 'jump.botWindowFocusFailed'), language)
         steps.push({ step: 'focus-bot-window', ok: false, detail: message })
         safeLog(deps, `聚焦 Bot 窗口失败：${code} ${message}`)
       }
@@ -391,11 +412,15 @@ async function jumpRemoteBotChat(
     ) {
       try {
         await deps.focusWindowByKey!('main')
-        steps.push({ step: 'focus-bot-window', ok: true, detail: '主窗口已显示该远程 Bot 工作区' })
+        steps.push({
+          step: 'focus-bot-window',
+          ok: true,
+          detail: t(language, 'jump.remoteMainWorkspaceDetail')
+        })
         return { ok: true, target, steps }
       } catch (error) {
         const code = asErrorCode(error, 'window_focus_failed')
-        const message = asErrorMessage(error, '无法聚焦主窗口。')
+        const message = asErrorMessage(error, t(language, 'jump.mainWindowFocusFailed'), language)
         steps.push({ step: 'focus-bot-window', ok: false, detail: message })
         safeLog(deps, `聚焦主窗口失败：${code} ${message}`)
       }
@@ -411,12 +436,12 @@ async function jumpRemoteBotChat(
       return { ok: true, target, steps }
     } catch (error) {
       const code = asErrorCode(error, 'window_open_failed')
-      const message = asErrorMessage(error, '打开 Bot 窗口失败。')
+      const message = asErrorMessage(error, t(language, 'jump.openBotWindowFailed'), language)
       steps.push({ step: 'open-bot-window', ok: false, detail: message })
       safeLog(deps, `打开远程 Bot 窗口失败：${code} ${message}`)
       return fail({
         code: `remote_bot_window_failed:${code}`,
-        message: `无法打开远程 Bot 窗口：${message}`
+        message: t(language, 'jump.remoteBotWindowError', { message })
       })
     }
   }
@@ -424,14 +449,18 @@ async function jumpRemoteBotChat(
   if (chatFailure) {
     return fail({
       code: `bot_chat_failed:${chatFailure.code}`,
-      message: `无法打开远程 Bot 对话：${chatFailure.message}`
+      message: t(language, 'jump.remoteBotChatError', { message: chatFailure.message })
     })
   }
   if (canList) {
-    steps.push({ step: 'open-bot-window', ok: false, detail: '未找到该远程 Bot 的桌面窗口' })
+    steps.push({
+      step: 'open-bot-window',
+      ok: false,
+      detail: t(language, 'jump.remoteBotWindowNotFoundDetail')
+    })
     return fail({
       code: 'remote_bot_window_failed:window_not_found',
-      message: '无法打开远程 Bot 窗口：未找到该远程 Bot 的桌面窗口。'
+      message: t(language, 'jump.remoteBotWindowNotFound')
     })
   }
   return { ok: true, target, steps }
@@ -441,13 +470,17 @@ async function jumpRemoteBotChat(
  * Executes a jump for a target. Never throws: every failure is returned in
  * `error` with the steps that were attempted.
  */
-export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<JumpResponse> {
+export async function executeJump(
+  deps: JumpDeps,
+  target: JumpTarget,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
+): Promise<JumpResponse> {
   if (!isJumpTarget(target)) {
     return {
       ok: false,
       target,
       steps: [],
-      error: { code: 'invalid_target', message: '跳转目标无效，缺少终端、工作区或 Bot 会话信息。' }
+      error: { code: 'invalid_target', message: t(language, 'jump.invalidTarget') }
     }
   }
 
@@ -461,8 +494,8 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
 
   if (target.type === 'bot_chat') {
     return target.environment
-      ? jumpRemoteBotChat(deps, target, steps, fail)
-      : jumpLocalBotChat(deps, target, steps, fail)
+      ? jumpRemoteBotChat(deps, target, steps, fail, language)
+      : jumpLocalBotChat(deps, target, steps, fail, language)
   }
 
   // 1. Restore / raise Orca's main window first. A failure here is recorded but
@@ -472,7 +505,7 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
     steps.push({ step: 'window-focus', ok: true })
   } catch (error) {
     const code = asErrorCode(error, 'window_focus_failed')
-    const message = asErrorMessage(error, '无法还原 Orca 窗口。')
+    const message = asErrorMessage(error, t(language, 'jump.windowFocusFailed'), language)
     steps.push({ step: 'window-focus', ok: false, detail: message })
     safeLog(deps, `window focus 失败：${code} ${message}`)
   }
@@ -485,35 +518,39 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
     steps.push({
       step: 'remote-focus',
       ok: false,
-      detail: `远程服务器「${server}」的终端不支持从本机直接聚焦`
+      detail: t(language, 'jump.remoteFocusDetail', { server })
     })
     safeLog(deps, `远程目标无法直接聚焦：server=${server} type=${target.type}`)
     return fail({
       code: 'remote_focus_unavailable',
-      message: `无法直接聚焦远程终端：请在 Orca 中切换到远程服务器「${server}」，再手动打开对应工作区或会话。`
+      message: t(language, 'jump.remoteFocusUnavailable', { server })
     })
   }
 
   if (target.type === 'workspace') {
-    return jumpWorkspace(deps, target, target.workspaceId, steps, fail)
+    return jumpWorkspace(deps, target, target.workspaceId, steps, fail, false, language)
   }
 
   // Terminal target.
   if (!target.terminalId) {
     if (target.workspaceId) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail)
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, false, language)
     }
-    return fail({ code: 'invalid_target', message: '终端目标缺少 terminalId。' })
+    return fail({ code: 'invalid_target', message: t(language, 'jump.missingTerminalId') })
   }
 
   if (!deps.hasHost('terminal.focus')) {
-    steps.push({ step: 'terminal-focus', ok: false, detail: '当前 Orca 不提供 terminal.focus' })
+    steps.push({
+      step: 'terminal-focus',
+      ok: false,
+      detail: t(language, 'jump.noTerminalFocus')
+    })
     if (target.workspaceId && deps.hasHost('workspace.open')) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true)
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true, language)
     }
     return fail({
       code: 'host_unavailable',
-      message: '当前 Orca 版本不支持 terminal.focus，且目标没有可打开的工作区。'
+      message: t(language, 'jump.terminalFocusUnsupported')
     })
   }
 
@@ -528,26 +565,26 @@ export async function executeJump(deps: JumpDeps, target: JumpTarget): Promise<J
     steps.push({
       step: 'terminal-focus',
       ok: false,
-      detail: 'terminal.focus 未生效（可能被更新的聚焦请求覆盖）'
+      detail: t(language, 'jump.terminalFocusNotAppliedDetail')
     })
     if (target.workspaceId && deps.hasHost('workspace.open')) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true)
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true, language)
     }
     return fail({
       code: 'focus_not_applied',
-      message: 'Orca 没有聚焦目标终端，请重试或直接在 Orca 中打开。'
+      message: t(language, 'jump.focusNotApplied')
     })
   } catch (error) {
     const code = asErrorCode(error, 'action_failed')
-    const message = asErrorMessage(error, describeHostFailure(code))
+    const message = asErrorMessage(error, describeHostFailure(code, language), language)
     steps.push({ step: 'terminal-focus', ok: false, detail: message })
     safeLog(deps, `terminal.focus 失败：${code} ${message}`)
     if (target.workspaceId && deps.hasHost('workspace.open')) {
-      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true)
+      return jumpWorkspace(deps, target, target.workspaceId, steps, fail, true, language)
     }
     return fail({
       code: `host_call_failed:${code}`,
-      message: `无法聚焦终端：${message}`
+      message: t(language, 'jump.focusTerminalError', { message })
     })
   }
 }
@@ -558,26 +595,31 @@ async function jumpWorkspace(
   workspaceId: string,
   steps: Step[],
   fail: (failure: JumpFailure) => JumpResponse,
-  fallback = false
+  fallback = false,
+  language: UiLanguage = DEFAULT_UI_LANGUAGE
 ): Promise<JumpResponse> {
   if (!deps.hasHost('workspace.open')) {
     return fail({
       code: 'host_unavailable',
-      message: '当前 Orca 版本不提供 workspace.open，无法跳转到工作区。'
+      message: t(language, 'jump.noWorkspaceOpen')
     })
   }
   try {
     await deps.callHost('workspace.open', { workspaceId })
-    steps.push({ step: 'workspace-open', ok: true, ...(fallback ? { detail: '已回退到打开工作区' } : {}) })
+    steps.push({
+      step: 'workspace-open',
+      ok: true,
+      ...(fallback ? { detail: t(language, 'jump.fallbackWorkspaceDetail') } : {})
+    })
     return { ok: true, target, steps }
   } catch (error) {
     const code = asErrorCode(error, 'action_failed')
-    const message = asErrorMessage(error, describeHostFailure(code))
+    const message = asErrorMessage(error, describeHostFailure(code, language), language)
     steps.push({ step: 'workspace-open', ok: false, detail: message })
     safeLog(deps, `workspace.open 失败：${code} ${message}`)
     return fail({
       code: `host_call_failed:${code}`,
-      message: `无法打开工作区：${message}`
+      message: t(language, 'jump.openWorkspaceError', { message })
     })
   }
 }

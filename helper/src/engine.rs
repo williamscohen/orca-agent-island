@@ -1175,4 +1175,61 @@ mod tests {
         engine.set_capsule_offsets(Some(-5.0), Some(f64::NAN));
         assert!(engine.ui_script(20.0).is_none());
     }
+
+    #[test]
+    fn config_language_change_updates_the_pushed_ui_script() {
+        let mut engine = Engine::new();
+        engine.apply_worker(config(1, true, VisibilityMode::Always), 0.0);
+        engine.update_orca(false, false);
+        engine.note_webview_created(0.0);
+        engine.handle_ipc(r#"{"type":"ready"}"#, 10.0);
+        let zh = engine.ui_script(10.0).unwrap();
+        assert!(zh.contains("\"language\":\"zh-CN\""));
+        let fx = engine.apply_worker(
+            WorkerMessage::Config {
+                revision: 2,
+                config: Config {
+                    visible: true,
+                    visibility: VisibilityMode::Always,
+                    language: Some("en".into()),
+                    ..Config::default()
+                },
+            },
+            20.0,
+        );
+        assert!(fx.ui && fx.layout);
+        let en = engine.ui_script(20.0).unwrap();
+        assert!(en.contains("\"language\":\"en\""));
+        // Same config again stays cached (no duplicate script).
+        assert!(engine.ui_script(30.0).is_none());
+        engine.apply_worker(
+            WorkerMessage::Config {
+                revision: 3,
+                config: Config {
+                    visible: true,
+                    visibility: VisibilityMode::Always,
+                    language: Some("ja".into()),
+                    ..Config::default()
+                },
+            },
+            40.0,
+        );
+        let ja = engine.ui_script(40.0).unwrap();
+        assert!(ja.contains("\"language\":\"ja\""));
+        // An invalid stored value still resolves to zh-CN in the UI payload.
+        engine.apply_worker(
+            WorkerMessage::Config {
+                revision: 4,
+                config: Config {
+                    visible: true,
+                    visibility: VisibilityMode::Always,
+                    language: Some("fr".into()),
+                    ..Config::default()
+                },
+            },
+            50.0,
+        );
+        let fallback = engine.ui_script(50.0).unwrap();
+        assert!(fallback.contains("\"language\":\"zh-CN\""));
+    }
 }

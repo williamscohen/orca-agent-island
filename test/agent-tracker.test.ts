@@ -1715,3 +1715,35 @@ describe('AgentTracker events', () => {
     })
   })
 })
+
+describe('agent tracker localization fallbacks', () => {
+  it('re-localizes generic terminal-agent fallback titles live for event rows', async () => {
+    const host = new MockHost()
+    host.on('agent.listSessions', () => ({ sessions: [], truncated: false }))
+    const lang = { value: 'zh-CN' as 'zh-CN' | 'en' | 'ko' | 'ja' }
+    const tracker = new AgentTracker({
+      host: host.client(),
+      now: () => T0,
+      log: () => {},
+      getLanguage: () => lang.value
+    })
+    tracker.handleAgentEvent({
+      workspaceId: null,
+      paneKey: 'pane-fallback',
+      terminalId: 't2',
+      state: 'working',
+      receivedAt: T0
+    } as AgentStatusChangedPayload)
+    const fallbackTitle = (): string | undefined =>
+      tracker.getEntries().find((entry) => entry.id === 'agent:unknown:t2')?.title
+    expect(fallbackTitle()).toBe('终端 Agent')
+    lang.value = 'en'
+    expect(fallbackTitle()).toBe('Terminal Agent')
+    lang.value = 'ko'
+    expect(fallbackTitle()).toBe('터미널 Agent')
+    lang.value = 'ja'
+    expect(fallbackTitle()).toBe('ターミナル Agent')
+    lang.value = 'zh-CN'
+    expect(fallbackTitle()).toBe('终端 Agent')
+  })
+})

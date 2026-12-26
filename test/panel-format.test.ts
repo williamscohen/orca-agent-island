@@ -354,3 +354,76 @@ describe('remote server panel helpers', () => {
     expect(emptyWithError).not.toContain('<script>')
   })
 })
+
+describe('localized formatting (en / zh-CN / ko / ja)', () => {
+  it('formats elapsed durations per language', () => {
+    expect(formatElapsed(42_000, 'en')).toBe('42s')
+    expect(formatElapsed(192_000, 'en')).toBe('3m 12s')
+    expect(formatElapsed(7_500_000, 'en')).toBe('2h 5m')
+    expect(formatElapsed((3 * 24 + 4) * 3_600_000, 'en')).toBe('3d 4h')
+    expect(formatElapsed(42_000, 'ko')).toBe('42초')
+    expect(formatElapsed(192_000, 'ko')).toBe('3분 12초')
+    expect(formatElapsed(7_500_000, 'ko')).toBe('2시간 5분')
+    expect(formatElapsed(42_000, 'ja')).toBe('42秒')
+    expect(formatElapsed(192_000, 'ja')).toBe('3分12秒')
+    expect(formatElapsed(7_500_000, 'ja')).toBe('2時間5分')
+    expect(formatElapsed(192_000, 'fr' as never)).toBe('3 分 12 秒')
+  })
+
+  it('formats relative timestamps per language', () => {
+    const now = 1_700_000_000_000
+    expect(formatRelativeTime(now - 2_000, now, '—', 'en')).toBe('just now')
+    expect(formatRelativeTime(now - 30_000, now, '—', 'en')).toBe('30s ago')
+    expect(formatRelativeTime(now - 5 * 60_000, now, '—', 'en')).toBe('5m ago')
+    expect(formatRelativeTime(now + 120_000, now, '—', 'en')).toBe('in 2m')
+    expect(formatRelativeTime(now - 2_000, now, '—', 'ko')).toBe('방금')
+    expect(formatRelativeTime(now - 5 * 60_000, now, '—', 'ko')).toBe('5분 전')
+    expect(formatRelativeTime(now + 2 * 86_400_000, now, '—', 'ko')).toBe('2일 후')
+    expect(formatRelativeTime(now - 2_000, now, '—', 'ja')).toBe('たった今')
+    expect(formatRelativeTime(now - 3 * 3_600_000, now, '—', 'ja')).toBe('3時間前')
+    expect(formatRelativeTime(now + 5_000, now, '—', 'ja')).toBe('まもなく')
+    expect(formatRelativeTime(null, now, 'n/a', 'en')).toBe('n/a')
+  })
+
+  it('localizes state, phase, visibility, dock, source, target and platform labels', () => {
+    expect(stateLabel('working', 'en')).toBe('Working')
+    expect(stateLabel('blocked', 'ko')).toBe('확인 필요')
+    expect(stateLabel('done', 'ja')).toBe('完了')
+    expect(phaseLabel('running', 'en')).toBe('Running')
+    expect(phaseLabel('error', 'ko')).toBe('오류')
+    expect(phaseLabel('idle', 'ja')).toBe('未ダウンロード')
+    expect(VISIBILITY_LABELS['when-minimized']).toBe('仅 Orca 最小化时')
+    expect(VISIBILITY_LABELS.always).toBe('始终显示')
+    expect(DOCK_LABELS.left).toBe('左侧')
+    expect(targetLabel({ target: { type: 'terminal', terminalId: 't' } }, 'en')).toBe('Open terminal')
+    expect(targetLabel({ target: { type: 'bot_chat', bot: 'b', chatId: 'c' } }, 'ja')).toBe('Bot チャットを開く')
+    expect(platformLabel(null, 'en')).toBe('Unsupported platform')
+    expect(platformLabel('win32-x64', 'ja')).toBe('Windows x64')
+    expect(sourceLabel('custom', 'ko')).toBe('사용자 지정 경로')
+    expect(sourceLabel('cache', 'en')).toBe('Cached build (verified)')
+  })
+
+  it('escapes bot hints and keeps relative markup localized', () => {
+    const now = 1_700_000_000_000
+    const error = botHint(
+      botMonitor({ ok: false, lastError: '<img src=x onerror=alert(1)>', lastPolledAt: now - 30_000 }),
+      now,
+      'en'
+    )
+    expect(error).not.toContain('<img')
+    expect(error).toContain('Polling error: &lt;img src=x onerror=alert(1)&gt;')
+    expect(error).toContain(`<span data-relative-ts="${now - 30_000}">30s ago</span>`)
+    expect(botHint(botMonitor({ enabled: false }), now, 'ja')).toBe(
+      'オフ：orca bot リストはポーリングされません。'
+    )
+    expect(botHint(botMonitor({ lastPolledAt: null }), now, 'ko')).toBe(
+      'Bot 2개 모니터링 중 · 표시 항목 3개 · 아직 폴링하지 않음'
+    )
+    expect(botHint(botMonitor({ bots: 1, items: 1, lastPolledAt: null }), now, 'en')).toBe(
+      'Monitoring 1 bot · 1 visible item · Not polled yet'
+    )
+    expect(botHint(botMonitor({ bots: 2, items: 1, lastPolledAt: null }), now, 'en')).toBe(
+      'Monitoring 2 bots · 1 visible item · Not polled yet'
+    )
+  })
+})

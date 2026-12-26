@@ -18,6 +18,7 @@ export interface IslandSettingsUpdateInput {
   enableNotifications?: boolean
   helperBinaryPath?: string
   islandScale?: number
+  language?: IslandSettings['language']
 }
 
 export interface IslandToggleInput {

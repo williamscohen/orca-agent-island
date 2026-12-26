@@ -978,3 +978,38 @@ describe('round 2 open_bot_chat and target hardening (Issue #21)', () => {
     expect(badBot.items[0].target).toBeUndefined()
   })
 })
+
+describe('config language protocol extension (backward compatible)', () => {
+  it('round-trips optional language values while old messages without language stay valid', () => {
+    const decodedLegacy = decodeWorkerLine(JSON.stringify(CONFIG))
+    expect(decodedLegacy.ok).toBe(true)
+    if (decodedLegacy.ok) {
+      expect(decodedLegacy.message).toEqual(CONFIG)
+      expect('language' in decodedLegacy.message).toBe(false)
+    }
+    for (const language of ['en', 'zh-CN', 'ko', 'ja'] as const) {
+      const config: ConfigMessage = { ...CONFIG, language }
+      const line = encodeWorkerMessage(config)
+      expect(line).toContain(`"language":"${language}"`)
+      const decoded = decodeWorkerLine(line)
+      expect(decoded.ok, language).toBe(true)
+      if (decoded.ok) expect(decoded.message).toEqual(config)
+    }
+  })
+
+  it('falls back to zh-CN when decoding unknown or malformed language values', () => {
+    for (const bad of ['fr', 'en-US', 'ZH-CN', '', 42, true, null, {}]) {
+      const decoded = decodeWorkerLine(JSON.stringify({ ...CONFIG, language: bad }))
+      expect(decoded.ok, JSON.stringify(bad)).toBe(true)
+      if (decoded.ok && decoded.message.type === 'config') {
+        expect(decoded.message.language, JSON.stringify(bad)).toBe('zh-CN')
+      }
+    }
+  })
+
+  it('refuses to encode an invalid language value', () => {
+    expect(() =>
+      encodeWorkerMessage({ ...CONFIG, language: 'fr' as unknown as ConfigMessage['language'] })
+    ).toThrow(ProtocolError)
+  })
+})

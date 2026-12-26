@@ -149,6 +149,7 @@ Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.t
   "dockEdge": "right",
   "monitorBot": true,
   "locale": "zh-CN",
+  "language": "zh-CN",
   "position": { "x": 120.5, "y": -240 },
   "scale": 0.8
 }
@@ -161,7 +162,8 @@ Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.t
 | `visibility` | `'when-minimized' \| 'when-unfocused' \| 'always'` | 何时显示 |
 | `dockEdge` | `'left' \| 'right' \| 'top' \| 'bottom'` | 停靠边缘（左/右垂直居中，上/下水平居中；无自由坐标时按边缘居中，并作为卡片展开方向的基准） |
 | `monitorBot` | boolean | 是否启用 Bot 监控（仅展示用提示） |
-| `locale` | `'zh-CN'` | v0.1 固定中文 |
+| `locale` | `'zh-CN'` | v0.1 固定中文（兼容保留） |
+| `language` | 可选 `'en' \| 'zh-CN' \| 'ko' \| 'ja'` | 悬浮岛 UI 语言；旧 Worker 不传时保持 `zh-CN`，未知/非法值安全回退为 `zh-CN`。旧 Helper 忽略该未知字段 |
 | `position` | 可选 `{ x, y } \| null` | 自由拖拽后胶囊窗口左上角的屏幕坐标（有限数值，Worker 存储时钳制在 `[-100000, 100000]`）；缺失或 `null` 表示按 `dockEdge` 边缘居中。Rust 侧拒绝非有限/非数值坐标 |
 | `scale` | 可选 number | 悬浮岛缩放比例，`0.6..=1.3`，缺省 `0.8`；非法值在 TS/Rust 两侧均判为无效消息。Helper 用它计算胶囊、槽位、头像、徽标与悬停卡片的像素尺寸并通过 UI payload 的 `scale` + `metrics` 下发 |
 
@@ -326,9 +328,9 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 - **单行上限**：两侧都应按 256 KiB 处理；Worker 发送端本身不会生成超限行（编码时若超限会抛 `ProtocolError`，由调用方降级）。
 - **无端口**：协议仅存在于父子进程的管道上；Helper 不得自行打开监听端口，Worker 也不连接任何网络服务（唯一的网络访问是用户显式点击“下载并启用桌面悬浮岛”时从 GitHub Releases 下载 Helper）。
 - **零遥测**：协议消息只包含本机 Agent/Bot 状态，不携带机器标识、账号、路径之外的身份信息，也不向任何远端发送。
-- **Helper 输出字段**：`HelperMessage` 序列化为紧凑单行 JSON + `\n`；可选字段缺失时不输出（不输出 `null`）；Java/JSON 数值仅接受非负整数，`text` 等可选字符串若提供必须非空且满足长度上限（按 UTF-16 码元计数，与 JS `String.length` 一致）。`snapshot` 最多 200 条；`config.locale` v0.1 只接受 `zh-CN`；`config.dockEdge` 只接受 `left` / `right` / `top` / `bottom`；`config.position` 只接受有限 `x`/`y` 或 `null`；`config.scale` 只接受 `0.6..=1.3`；`avatar` 的键与 PNG/WebP data URI 按上表严格校验。
+- **Helper 输出字段**：`HelperMessage` 序列化为紧凑单行 JSON + `\n`；可选字段缺失时不输出（不输出 `null`）；Java/JSON 数值仅接受非负整数，`text` 等可选字符串若提供必须非空且满足长度上限（按 UTF-16 码元计数，与 JS `String.length` 一致）。`snapshot` 最多 200 条；`config.locale` v0.1 只接受 `zh-CN`；`config.language` 可选，仅接受 `en` / `zh-CN` / `ko` / `ja`，缺省或非法值回退为 `zh-CN`；`config.dockEdge` 只接受 `left` / `right` / `top` / `bottom`；`config.position` 只接受有限 `x`/`y` 或 `null`；`config.scale` 只接受 `0.6..=1.3`；`avatar` 的键与 PNG/WebP data URI 按上表严格校验。
 - **头像本地来源与安全**：Worker 只读扫描 `<home>/.orca/bots/*/bot.json`（最多单层 64 个目录、`lstat` 拒绝符号链接、路径包含检查、`bot.json <= 64 KiB`），mascot 资源只接受匹配 `<ID>-*.webp` 且不含 `-rim-`/`-cut-`、`<= 64 KiB`、WebP magic、非符号链接的普通文件；上传头像只接受同目录 `avatar.png`、`<= 160 KiB`、PNG magic、非符号链接的普通文件；资源目录优先级为 `process.resourcesPath` → CLI/可执行文件推导路径 → 系统安装默认路径。缓存按 `bot.json` 与资源文件的 mtime/size 失效。无效/超大/非法头像静默降级到 emoji/品牌图标/首字母，只记录不含 Bot 名称、ID 或本机路径的简短通用日志；外部/Bot 目录中的 SVG 永不读取或内嵌，内置品牌图标为两端源码内的静态常量 SVG（10 个）与构建期离线嵌入的本地 PNG data URI（35 个，≤16 KiB/个，`brand:<key>` 经既有 avatar 通道下发）。
-- **缩放与卡片侧 UI payload（Helper 内部）**：`ui.rs` 生成的状态脚本包含 `scale`、`metrics`（同一份 `ScaledMetrics` 同时用于布局窗口尺寸与 CSS 变量 `--capsule-thickness`、`--capsule-pad`、`--slot-size`、`--avatar-size`、`--badge-size`、`--card-width`、`--card-height`、`--card-gap`、`--shadow-pad` 等）、`position` 与 `cardSide`；0.8 参考比例下 `capsule_thickness=48`、`capsule_pad=8`、`slot=36`、`avatar=28`、`idle_slot=30`、`badge=13`、`shadow_pad=16`、`card_gap=6`、`card_width=card_height=286`；`shadow_pad` 固定为 16 逻辑像素而不随 `ui_scale` 缩小，内联 CSS 阴影最大传播范围（offset + blur）严格小于 16，且溢出按钮盒与 `--slot-size` 对齐。头像 data URI 不进入状态脚本，只通过独立的 `setAvatar` 脚本增量注入。
+- **缩放与卡片侧 UI payload（Helper 内部）**：`ui.rs` 生成的状态脚本包含 `scale`、`metrics`（同一份 `ScaledMetrics` 同时用于布局窗口尺寸与 CSS 变量 `--capsule-thickness`、`--capsule-pad`、`--slot-size`、`--avatar-size`、`--badge-size`、`--card-width`、`--card-height`、`--card-gap`、`--shadow-pad` 等）、`position`、`language` 与 `cardSide`；0.8 参考比例下 `capsule_thickness=48`、`capsule_pad=8`、`slot=36`、`avatar=28`、`idle_slot=30`、`badge=13`、`shadow_pad=16`、`card_gap=6`、`card_width=card_height=286`；`shadow_pad` 固定为 16 逻辑像素而不随 `ui_scale` 缩小，内联 CSS 阴影最大传播范围（offset + blur）严格小于 16，且溢出按钮盒与 `--slot-size` 对齐。头像 data URI 不进入状态脚本，只通过独立的 `setAvatar` 脚本增量注入。
 - **WebView IPC（Helper 内部，不属于 Worker⇄Helper 协议）**：Helper 页面通过 `window.ipc.postMessage` 发送 JSON 命令 `ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；命令只影响本机窗口与 Helper→Worker 消息，不接受任意脚本或 URL。页面上的胶囊任意位置（含 `.slot`）按下均可成为拖拽起点：移动 `< 4px` 仍作为点击跳转，`>= 4px` 才发送 `hover:false` + `drag_start` 并仅抑制本次拖拽后的第一个 click；拖拽状态在 `pointerup` / `pointercancel` / `blur`，或收到不同 `dockEdge`/`position` 的新状态时清除，同方向的自由拖拽不会泄漏到下一次手势。条目多于胶囊槽位时滚轮（`deltaY`/`deltaX`）调整固定高度的滚动偏移，溢出区为可点击 `<button class="overflow">`（数量或 `▲`/`全部` 动态文案），点击立即展开可滚动的完整详情卡片（同样遵守拖拽后的首击抑制）；`pointerenter` 触发悬停展开以改善非激活窗口响应。
 
 ## 7. 测试与参考实现

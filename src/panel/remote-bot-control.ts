@@ -10,6 +10,8 @@ import {
   type IslandActionResult,
   type RemoteBotSummary
 } from '../types'
+import { t } from '../i18n'
+import type { UiLanguage } from '../types'
 import { REMOTE_BOT_MASCOT_KEY_PATTERN, sanitizePanelMascots } from './render'
 
 export interface RemoteBotControlState {
@@ -182,10 +184,11 @@ export function applyRemoteBotAvatarOutcome(
 export function recordRemoteBotAvatarError(
   control: RemoteBotControlState,
   key: string,
-  message: string
+  message: string,
+  language: UiLanguage = 'zh-CN'
 ): void {
   if (!key) return
-  const text = message.trim() || '更换远程 Bot 头像失败。'
+  const text = message.trim() || t(language, 'remoteBots.errorFallback')
   control.errors.set(key, text)
 }
 

@@ -45,7 +45,8 @@ function baseState(patch: Partial<IslandStateView> = {}): IslandStateView {
       helperBinaryPath: '',
       islandScale: 0.8,
       sortMode: 'status-recent',
-      capsuleHistoryWindow: '24h'
+      capsuleHistoryWindow: '24h',
+      language: 'zh-CN'
     },
     islandVisible: true,
     counts: {

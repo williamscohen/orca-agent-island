@@ -113,7 +113,7 @@ impl SessionState {
                 self.last_config_revision = Some(revision);
                 let changed = self.config != config;
                 self.config = config;
-                if changed && !config.dock_edge.is_vertical() {
+                if changed && !self.config.dock_edge.is_vertical() {
                     // Switching to top while expanded keeps expansion; layout
                     // recomputes. Nothing else to reset here.
                 }
@@ -1014,5 +1014,39 @@ mod tests {
             with_chat,
             "{\"type\":\"open_bot_chat\",\"bot\":\"LocalBot\",\"chatId\":\"chat-1\"}\n"
         );
+    }
+
+    #[test]
+    fn config_language_defaults_to_zh_cn_and_config_changes_dirty_ui() {
+        use crate::protocol::UiLanguage;
+        let mut state = SessionState::new();
+        assert_eq!(state.config.language, None);
+        assert_eq!(state.config.ui_language(), UiLanguage::ZhCn);
+        let apply = |rev: u64, language: Option<&str>| WorkerMessage::Config {
+            revision: rev,
+            config: Config {
+                visible: true,
+                language: language.map(str::to_string),
+                ..Config::default()
+            },
+        };
+        let first = state.apply(apply(1, None));
+        assert!(first.accepted && first.ui_dirty);
+        assert_eq!(state.config.ui_language(), UiLanguage::ZhCn);
+        // Same language at a newer revision: accepted, no UI rebuild.
+        let same = state.apply(apply(2, None));
+        assert!(same.accepted && !same.ui_dirty);
+        // Switching language dirties the UI so the webview re-renders labels.
+        for (rev, raw, expected) in [
+            (3, "en", UiLanguage::En),
+            (4, "ko", UiLanguage::Ko),
+            (5, "ja", UiLanguage::Ja),
+            (6, "zh-CN", UiLanguage::ZhCn),
+        ] {
+            let result = state.apply(apply(rev, Some(raw)));
+            assert!(result.accepted && result.ui_dirty, "{raw}");
+            assert_eq!(state.config.language.as_deref(), Some(raw));
+            assert_eq!(state.config.ui_language(), expected);
+        }
     }
 }

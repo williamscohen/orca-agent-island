@@ -41,8 +41,15 @@ import {
   type BotAvatarRecord,
   type BotAvatarSnapshot
 } from './bot-avatar'
-import { createOrcaCli, isValidEnvironmentSelector, type OrcaCli } from './cli'
+import {
+  OrcaCliError,
+  createOrcaCli,
+  isValidEnvironmentSelector,
+  localizeCliError,
+  type OrcaCli
+} from './cli'
 import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
+import { helperSummary, normalizeLanguage, t } from './i18n'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
 import {
   HelperManager,
@@ -78,6 +85,7 @@ import {
 } from './settings'
 import {
   CAPSULE_HISTORY_WINDOW_MS,
+  UI_LANGUAGES,
   isAvatarBg,
   isAvatarEmoji,
   isAvatarKey,
@@ -94,7 +102,8 @@ import {
   type JumpTarget,
   type RemoteBotAvatarOverride,
   type RemoteBotSummary,
-  type ThemeMode
+  type ThemeMode,
+  type UiLanguage
 } from './types'
 
 export const STATUS_BAR_ID = 'island'
@@ -667,9 +676,14 @@ function botHistoryKey(item: IslandItemView): string | null {
     : `local\u0000${botName}`
 }
 
+const PLACEHOLDER_BOT_CHAT_TITLES = new Set(
+  UI_LANGUAGES.map((language) => t(language, 'tracker.unnamedBotChat').toLowerCase())
+)
+
 function isPlaceholderBotChatTitle(title: string | undefined, botName: string | undefined): boolean {
   const trimmed = (title ?? '').trim()
   if (!trimmed) return true
+  if (PLACEHOLDER_BOT_CHAT_TITLES.has(trimmed.toLowerCase())) return true
   if (/^(未命名(?: ?Bot)? ?会话|新会话|new chat|untitled(?: chat)?|chat)$/i.test(trimmed)) return true
   if (botName && trimmed.toLowerCase() === botName.trim().toLowerCase()) return true
   return false
@@ -929,14 +943,15 @@ export interface RuntimeOverrides {
   avatarAssetsDir?: string | string[]
 }
 
-function describeError(error: unknown): string {
+function describeError(error: unknown, language: UiLanguage = 'zh-CN'): string {
+  if (error instanceof OrcaCliError) return localizeCliError(error, language).message
   if (error instanceof Error) return error.message
   if (error && typeof error === 'object') {
     const record = error as { message?: unknown; code?: unknown }
     if (typeof record.message === 'string' && record.message) return record.message
     if (typeof record.code === 'string') return record.code
   }
-  return String(error ?? '未知错误')
+  return String(error ?? t(language, 'panel.unknownError'))
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -1137,6 +1152,7 @@ export class AgentIslandRuntime {
         : {}),
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.onHelperChange(reason),
       onMessage: (message) => this.onHelperMessage(message)
     }
@@ -1148,6 +1164,7 @@ export class AgentIslandRuntime {
       host: this.host,
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.pushState(`agent:${reason}`)
     })
 
@@ -1173,6 +1190,7 @@ export class AgentIslandRuntime {
       avatars: this.botAvatars,
       now: this.now,
       log,
+      getLanguage: () => this.uiLanguage(),
       onChange: (reason) => this.onTrackerChange('bot', reason),
       onNeedsYou: (items) => this.notifyNeedsYou(items),
       resolveEnvironmentId: (selector) => {
@@ -1347,6 +1365,11 @@ export class AgentIslandRuntime {
     } catch {
       // Logging must never throw.
     }
+  }
+
+  /** Current UI language (unknown/missing values fall back to zh-CN). */
+  private uiLanguage(): UiLanguage {
+    return normalizeLanguage(this.settings.language)
   }
 
   private getCli(): OrcaCli {
@@ -1772,62 +1795,78 @@ export class AgentIslandRuntime {
       return
     }
     if (!this.settings.enableNotifications) return
+    const language = this.uiLanguage()
     const entry = transition.entry
     const title = clipText(entry.title || entry.workspaceName || 'Agent', 70)
     if (transition.enteredTerminal) {
       if (transition.state === 'failed') {
         this.notify(
           `agent-terminal:${entry.id}`,
-          `Agent 失败：${title}`,
-          clipText(entry.subtitle || '任务未完成，点击 Agent Island 查看详情。', 180)
+          t(language, 'notify.agentFailedTitle', { title }),
+          clipText(entry.subtitle || t(language, 'notify.agentFailedBody'), 180)
         )
       } else {
         this.notify(
           `agent-terminal:${entry.id}`,
-          `Agent 完工：${title}`,
-          clipText(entry.subtitle || '任务已完成，点击 Agent Island 查看详情。', 180)
+          t(language, 'notify.agentDoneTitle', { title }),
+          clipText(entry.subtitle || t(language, 'notify.agentDoneBody'), 180)
         )
       }
     } else if (transition.enteredNeedsAttention) {
-      const label = transition.state === 'blocked' ? '需要你确认' : '等待你输入'
+      const titleKey =
+        transition.state === 'blocked' ? 'notify.agentBlockedTitle' : 'notify.agentWaitingTitle'
       this.notify(
         `agent-attention:${entry.id}`,
-        `Agent ${label}：${title}`,
-        clipText(entry.subtitle || '点击 Agent Island 跳转到对应终端。', 180)
+        t(language, titleKey, { title }),
+        clipText(entry.subtitle || t(language, 'notify.agentAttentionBody'), 180)
       )
     }
   }
 
   private notifyNeedsYou(items: IslandItemView[]): void {
     if (!this.settings.enableNotifications) return
+    const language = this.uiLanguage()
     for (const item of items) {
-      const bot = item.botName ? `Orca Bot「${item.botName}」` : 'Orca Bot'
+      const bot = item.botName
+        ? t(language, 'notify.botName', { name: item.botName })
+        : t(language, 'notify.botFallback')
       const number = item.itemNumber !== undefined ? ` #${item.itemNumber}` : ''
       this.notify(
         `bot-needs-you:${item.id}`,
-        clipText(`${bot}需要你确认${number}`, 70),
-        clipText(item.question || item.title || '有待确认事项，点击 Agent Island 查看。', 180)
+        clipText(t(language, 'notify.botNeedsYouTitle', { bot, number }), 70),
+        clipText(item.question || item.title || t(language, 'notify.botNeedsYouBody'), 180)
       )
     }
   }
 
   private notifyRemoteDone(items: IslandItemView[]): void {
     if (!this.settings.enableNotifications) return
+    const language = this.uiLanguage()
     for (const item of items) {
       if (item.state !== 'done' && item.state !== 'failed') continue
-      const server = item.hostLabel ? `（${item.hostLabel}）` : ''
-      const title = clipText(item.title || item.workspaceName || '远程 Agent', 60)
+      const server = item.hostLabel
+        ? t(language, 'notify.remoteServerSuffix', { host: item.hostLabel })
+        : ''
+      const title = clipText(
+        item.title ||
+          item.workspaceName ||
+          t(language, 'notify.remoteAgentFallback'),
+        60
+      )
       if (item.state === 'failed') {
         this.notify(
           `remote-terminal:${item.id}`,
-          `远程 Agent 失败${server}：${title}`,
-          clipText(item.subtitle || '远程任务未完成，点击 Agent Island 查看详情。', 180)
+          t(language, 'notify.remoteFailedTitle', { server, title }),
+          clipText(
+            item.subtitle || t(language, 'notify.remoteFailedBody'),
+            180
+          )
         )
       } else {
         this.notify(
           `remote-terminal:${item.id}`,
-          `远程 Agent 完工${server}：${title}`,
-          clipText(item.subtitle || '远程任务已完成，点击 Agent Island 查看详情。', 180)
+          t(language, 'notify.remoteDoneTitle', { server, title }),
+          clipText(item.subtitle || t(language, 'notify.remoteDoneBody'), 180)
         )
       }
     }
@@ -1986,12 +2025,16 @@ export class AgentIslandRuntime {
     const helper = this.helper.getStatus()
     const botMonitor = this.botTracker.getStatus()
     const remoteMonitor = this.remoteTracker.getStatus()
+    const language = this.uiLanguage()
     const degraded = !helper.running
     let degradedReason: string | null = null
     if (degraded) {
       degradedReason = helper.lastError
-        ? `${helper.lastError.title}：${helper.lastError.message}`
-        : `桌面悬浮岛 Helper 未运行（${helper.summary}）；状态栏、控制台与系统通知仍可用。`
+        ? t(language, 'error.degradedWithError', {
+            title: helper.lastError.title,
+            message: helper.lastError.message
+          })
+        : t(language, 'error.degradedReason', { summary: helperSummary(helper, language) })
     }
     return {
       generatedAt: this.now(),
@@ -2046,7 +2089,8 @@ export class AgentIslandRuntime {
         dockEdge: this.settings.dockEdge,
         monitorBot: this.settings.enableBotMonitor,
         position: this.customPosition ? { ...this.customPosition } : null,
-        scale: this.settings.islandScale
+        scale: this.settings.islandScale,
+        language: this.uiLanguage()
       })
       this.helper.setTheme(this.theme)
       this.helper.setSnapshot(snapshot)
@@ -2072,12 +2116,19 @@ export class AgentIslandRuntime {
 
   private async updateStatusBar(state: IslandStateView): Promise<void> {
     if (!this.host.has('statusBar.update')) return
+    const language = normalizeLanguage(state.settings.language)
     const counts: IslandCounts = state.counts
     const parts: string[] = []
-    if (counts.needsYou > 0) parts.push(`${counts.needsYou} 待确认`)
-    if (counts.unreadDone > 0) parts.push(`${counts.unreadDone} 完工`)
-    if (counts.working > 0) parts.push(`${counts.working} 运行中`)
-    const text = parts.length > 0 ? `Island · ${parts.join(' · ')}` : 'Agent Island'
+    if (counts.needsYou > 0) {
+      parts.push(t(language, 'statusBar.needsYou', { count: counts.needsYou }))
+    }
+    if (counts.unreadDone > 0) {
+      parts.push(t(language, 'statusBar.done', { count: counts.unreadDone }))
+    }
+    if (counts.working > 0) {
+      parts.push(t(language, 'statusBar.working', { count: counts.working }))
+    }
+    const text = parts.length > 0 ? t(language, 'statusBar.text', { parts: parts.join(' · ') }) : 'Agent Island'
     const tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' =
       counts.needsYou > 0
         ? 'warning'
@@ -2086,8 +2137,11 @@ export class AgentIslandRuntime {
           : counts.working > 0
             ? 'accent'
             : 'neutral'
-    const helperLabel = state.helper.running ? '悬浮岛运行中' : state.helper.summary
-    const tooltip = `Agent Island · ${helperLabel}${this.islandVisible ? '' : ' · 悬浮岛已关闭'} · 点击切换悬浮岛显示`
+    const helperLabel = state.helper.running
+      ? t(language, 'statusBar.running')
+      : helperSummary(state.helper, language)
+    const off = this.islandVisible ? '' : t(language, 'statusBar.offSuffix')
+    const tooltip = t(language, 'statusBar.tooltip', { helper: helperLabel, off })
     await this.host.call('statusBar.update', {
       id: STATUS_BAR_ID,
       text: clipText(text, 60),
@@ -2127,6 +2181,7 @@ export class AgentIslandRuntime {
               return await handlers[name](input)
             } catch (error) {
               this.log(`请求 ${name} 失败：${describeError(error)}`)
+              const language = this.uiLanguage()
               if (name === 'island.getState' || name === 'island.refresh') {
                 return this.getState()
               }
@@ -2135,14 +2190,21 @@ export class AgentIslandRuntime {
                   ok: false,
                   target: null,
                   steps: [],
-                  error: { code: 'action_failed', message: `操作失败：${describeError(error)}` },
+                  error: {
+                    code: 'action_failed',
+                    message: t(language, 'error.actionFailed', {
+                      detail: describeError(error, language)
+                    })
+                  },
                   state: this.getState()
                 }
                 return failure
               }
               const failure: IslandActionResult = {
                 ok: false,
-                error: `操作失败：${describeError(error)}`,
+                error: t(language, 'error.actionFailed', {
+                  detail: describeError(error, language)
+                }),
                 state: this.getState()
               }
               return failure
@@ -2202,26 +2264,33 @@ export class AgentIslandRuntime {
 
   private async handleToggleRequest(input: unknown): Promise<IslandActionResult> {
     if (!isRecord(input) || typeof (input as Partial<IslandToggleInput>).visible !== 'boolean') {
-      return { ok: false, error: '缺少 visible 参数。', state: this.getState() }
+      return {
+        ok: false,
+        error: t(this.uiLanguage(), 'error.missingVisible'),
+        state: this.getState()
+      }
     }
     return this.setIslandVisible((input as unknown as IslandToggleInput).visible)
   }
 
   private async handleDismissRequest(input: unknown): Promise<IslandActionResult> {
+    const language = this.uiLanguage()
     let id: string | undefined
     let all = false
     if (input !== undefined && input !== null) {
-      if (!isRecord(input)) return { ok: false, error: '参数格式无效。', state: this.getState() }
+      if (!isRecord(input)) {
+        return { ok: false, error: t(language, 'error.invalidParams'), state: this.getState() }
+      }
       const typed = input as IslandDismissInput
       if (typed.id !== undefined) {
         if (typeof typed.id !== 'string' || !typed.id.trim()) {
-          return { ok: false, error: 'id 必须是非空字符串。', state: this.getState() }
+          return { ok: false, error: t(language, 'error.idRequired'), state: this.getState() }
         }
         id = typed.id
       }
       if (typed.all !== undefined) {
         if (typeof typed.all !== 'boolean') {
-          return { ok: false, error: 'all 必须是布尔值。', state: this.getState() }
+          return { ok: false, error: t(language, 'error.allBoolean'), state: this.getState() }
         }
         all = typed.all
       }
@@ -2246,7 +2315,7 @@ export class AgentIslandRuntime {
         ok: false,
         target: null,
         steps: [],
-        error: { code: 'invalid_params', message: '缺少条目 id。' },
+        error: { code: 'invalid_params', message: t(this.uiLanguage(), 'error.missingItemId') },
         state: this.getState()
       }
     }
@@ -2254,7 +2323,7 @@ export class AgentIslandRuntime {
   }
 
   private async handleSettingsUpdateRequest(input: unknown): Promise<IslandActionResult> {
-    const validated = validateSettingsPatch(input)
+    const validated = validateSettingsPatch(input, this.uiLanguage())
     if (!validated.ok) {
       return { ok: false, error: validated.error, state: this.getState() }
     }
@@ -2272,12 +2341,13 @@ export class AgentIslandRuntime {
   }
 
   private async handleThemeSyncRequest(input: unknown): Promise<IslandActionResult> {
+    const language = this.uiLanguage()
     if (!isRecord(input)) {
-      return { ok: false, error: 'invalid_input: 参数格式无效。', state: this.getState() }
+      return { ok: false, error: t(language, 'error.invalidThemeInput'), state: this.getState() }
     }
     const mode = (input as Partial<IslandThemeSyncInput>).mode
     if (mode !== 'light' && mode !== 'dark') {
-      return { ok: false, error: 'invalid_input: mode 必须是 light 或 dark。', state: this.getState() }
+      return { ok: false, error: t(language, 'error.invalidThemeMode'), state: this.getState() }
     }
     await this.persistTheme(mode)
     if (this.theme !== mode) {
@@ -2303,16 +2373,25 @@ export class AgentIslandRuntime {
   }
 
   private async handleRemoteBotAvatarSetRequest(input: unknown): Promise<IslandActionResult> {
+    const language = this.uiLanguage()
     if (!isRecord(input)) {
-      return { ok: false, error: 'invalid_input: 参数格式无效。', state: this.getState() }
+      return {
+        ok: false,
+        error: t(language, 'remoteBots.errorInvalidInput'),
+        state: this.getState()
+      }
     }
     const rawKey = (input as Partial<IslandRemoteBotAvatarInput>).key
     if (!isValidRemoteBotAvatarKey(rawKey)) {
-      return { ok: false, error: 'invalid_key: 远程 Bot 标识无效。', state: this.getState() }
+      return { ok: false, error: t(language, 'remoteBots.errorInvalidKey'), state: this.getState() }
     }
     const key = rawKey
     if (!Object.prototype.hasOwnProperty.call(input, 'avatar')) {
-      return { ok: false, error: 'invalid_avatar: 缺少 avatar 参数。', state: this.getState() }
+      return {
+        ok: false,
+        error: t(language, 'remoteBots.errorMissingAvatar'),
+        state: this.getState()
+      }
     }
     const typed = input as Partial<IslandRemoteBotAvatarInput>
     const rawColor = typed.avatarColor
@@ -2321,7 +2400,7 @@ export class AgentIslandRuntime {
       if (!isAvatarBg(rawColor)) {
         return {
           ok: false,
-          error: 'invalid_avatar_color: 背景色必须为 #rrggbb 格式或 null。',
+          error: t(language, 'remoteBots.errorInvalidColor'),
           state: this.getState()
         }
       }
@@ -2341,7 +2420,7 @@ export class AgentIslandRuntime {
     if (!isValidRemoteBotOverrideAvatar(rawAvatar)) {
       return {
         ok: false,
-        error: 'invalid_avatar: 头像必须为合法的本地吉祥物（mascot:<ID>）。',
+        error: t(language, 'remoteBots.errorInvalidMascot'),
         state: this.getState()
       }
     }
@@ -2351,7 +2430,9 @@ export class AgentIslandRuntime {
     ) {
       return {
         ok: false,
-        error: `too_many_overrides: 远程 Bot 头像覆盖数量已达上限（${MAX_REMOTE_BOT_AVATAR_OVERRIDES}）。`,
+        error: t(language, 'remoteBots.errorTooManyOverrides', {
+          max: MAX_REMOTE_BOT_AVATAR_OVERRIDES
+        }),
         state: this.getState()
       }
     }
@@ -2390,12 +2471,16 @@ export class AgentIslandRuntime {
       await this.persistFlag(VISIBLE_STORAGE_KEY, true)
     }
     this.pushState('helper-download')
+    const language = this.uiLanguage()
     const error =
       status.phase === 'running'
         ? undefined
         : status.lastError
-          ? `${status.lastError.title}：${status.lastError.message}`
-          : 'Helper 未能启动，请查看下方状态与错误指引。'
+          ? t(language, 'error.degradedWithError', {
+              title: status.lastError.title,
+              message: status.lastError.message
+            })
+          : t(language, 'error.helperStartFailed')
     return {
       ok: status.phase === 'running',
       ...(error ? { error } : {}),
@@ -2412,12 +2497,16 @@ export class AgentIslandRuntime {
       await this.persistFlag(VISIBLE_STORAGE_KEY, true)
     }
     this.pushState('helper-restart')
+    const language = this.uiLanguage()
     const error =
       status.phase === 'running'
         ? undefined
         : status.lastError
-          ? `${status.lastError.title}：${status.lastError.message}`
-          : 'Helper 未启动，请查看下方状态与错误指引。'
+          ? t(language, 'error.degradedWithError', {
+              title: status.lastError.title,
+              message: status.lastError.message
+            })
+          : t(language, 'error.helperNotStarted')
     return {
       ok: status.phase === 'running',
       ...(error ? { error } : {}),
@@ -2467,7 +2556,7 @@ export class AgentIslandRuntime {
         ok: false,
         target: null,
         steps: [],
-        error: { code: 'unknown_item', message: '条目不存在或已结束。' },
+        error: { code: 'unknown_item', message: t(this.uiLanguage(), 'error.itemNotFound') },
         state: this.getState()
       }
     }
@@ -2478,7 +2567,7 @@ export class AgentIslandRuntime {
         ok: false,
         target: null,
         steps: [],
-        error: { code: 'no_target', message: '该条目没有可跳转的目标。' },
+        error: { code: 'no_target', message: t(this.uiLanguage(), 'error.noTarget') },
         state: this.getState()
       }
     }
@@ -2489,13 +2578,17 @@ export class AgentIslandRuntime {
   async runJump(target: JumpTarget): Promise<JumpResponse> {
     let result: JumpResponse
     try {
-      result = await executeJump(this.jumpDeps(), target)
+      result = await executeJump(this.jumpDeps(), target, this.uiLanguage())
     } catch (error) {
+      const language = this.uiLanguage()
       result = {
         ok: false,
         target,
         steps: [],
-        error: { code: 'action_failed', message: `跳转失败：${describeError(error)}` }
+        error: {
+          code: 'action_failed',
+          message: t(language, 'error.jumpFailed', { detail: describeError(error, language) })
+        }
       }
     }
     this.pushState('jump')
@@ -2515,7 +2608,10 @@ export class AgentIslandRuntime {
               return await handler()
             } catch (error) {
               this.log(`命令 ${id} 失败：${describeError(error)}`)
-              return `操作失败：${describeError(error)}`
+              const language = this.uiLanguage()
+              return t(language, 'error.actionFailed', {
+                detail: describeError(error, language)
+              })
             }
           }
           const promise = run()
@@ -2534,9 +2630,12 @@ export class AgentIslandRuntime {
     register('agent-island.toggle', async () => {
       const result = await this.setIslandVisible(!this.islandVisible)
       const helper = result.state.helper
-      if (!this.islandVisible) return 'Agent Island 悬浮岛已关闭（状态栏与控制台仍可用）。'
-      if (helper.running) return 'Agent Island 悬浮岛已开启。'
-      return `Agent Island 已开启，但桌面悬浮岛未运行：${helper.summary}`
+      const language = this.uiLanguage()
+      if (!this.islandVisible) return t(language, 'command.toggleOff')
+      if (helper.running) return t(language, 'command.toggleOn')
+      return t(language, 'command.toggleOnDegraded', {
+        summary: helperSummary(helper, language)
+      })
     })
 
     register('agent-island.open', async () => {
@@ -2545,19 +2644,28 @@ export class AgentIslandRuntime {
 
     register('agent-island.helper.restart', async () => {
       const result = await this.restartHelper()
-      if (result.ok) return '桌面悬浮岛 Helper 已重启。'
-      return `Helper 未启动：${result.error ?? result.state.helper.summary}`
+      const language = this.uiLanguage()
+      if (result.ok) return t(language, 'command.helperRestarted')
+      return t(language, 'command.helperNotStarted', {
+        detail: result.error ?? helperSummary(result.state.helper, language)
+      })
     })
 
     register('agent-island.refresh', async () => {
       const state = await this.handleRefreshRequest()
       const { counts } = state
-      return `Agent Island 已刷新：${counts.needsYou} 待确认，${counts.working} 运行中，${counts.unreadDone} 完工未读，${counts.total} 条目。`
+      return t(normalizeLanguage(state.settings.language), 'command.refreshed', {
+        needsYou: counts.needsYou,
+        working: counts.working,
+        unreadDone: counts.unreadDone,
+        total: counts.total
+      })
     })
   }
 
   private async openConsole(): Promise<string> {
     const cli = this.getCli()
+    const language = this.uiLanguage()
     let key: string | null = null
     try {
       const plugins = await cli.listPlugins()
@@ -2568,13 +2676,15 @@ export class AgentIslandRuntime {
     } catch (error) {
       this.log(`查找插件 key 失败：${describeError(error)}`)
     }
-    if (!key) return '未找到已加载的 Agent Island 插件 key，请点击右侧边栏的 Agent Island 图标打开控制台。'
+    if (!key) return t(language, 'command.consoleNotFound')
     try {
       await cli.openPanel(key, PANEL_ID)
-      return '已在右侧边栏打开 Agent Island 控制台。'
+      return t(language, 'command.consoleOpened')
     } catch (error) {
       this.log(`打开控制台失败：${describeError(error)}`)
-      return `无法自动打开控制台（${describeError(error)}）；请点击右侧边栏的 Agent Island 图标。`
+      return t(language, 'command.consoleOpenFailed', {
+        detail: describeError(error, language)
+      })
     }
   }
 }

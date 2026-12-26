@@ -22,6 +22,7 @@ src/ipc.rs           WebView → Rust 页内 IPC 命令解析
 src/ui.rs            build_page_html / 状态脚本转义与打包
 src/orca.rs          平台无关的 Orca 进程/窗口严格分类与多窗口聚合
 src/drag.rs          平台无关拖拽阈值、光标位移与吸附几何
+src/native_hover.rs  平台无关原生悬停状态机（进入/离开延迟、手动收起与拖拽结束抑制）
 src/ui/              index.html、styles.css、app.js
 src/platform/mod.rs  UserEvent 定义、平台名与分发
 src/platform/win.rs  Windows：tao 窗口 + wry(WebView2) + SetWinEventHook + Orca 检测
@@ -34,7 +35,7 @@ src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测
 ```bash
 cd helper
 
-cargo test --locked                # 135 个平台无关单测（当前 Windows 本地）
+cargo test --locked                # 159 个平台无关单测（当前 Windows 本地）
 cargo fmt --all -- --check
 cargo build --release --locked     # 当前平台 Release 构建
 ```
@@ -74,7 +75,7 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 ## 平台行为摘要
 
 - **Windows**（`win.rs`）：`tao` 无边框/透明/始终置顶/跳过任务栏窗口，扩展样式 `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`，子类化窗口过程拦截 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`；以 `ShowWindow(SW_SHOWNOACTIVATE)` + `SetWindowPos(... SWP_NOACTIVATE | SWP_SHOWWINDOW)` 显示，`SW_HIDE` 隐藏；布局变化时以物理像素显式调用 `webview.set_bounds`。通过 `SetWinEventHook`（前台/最小化/移动尺寸结束）加 700 ms 兜底轮询检测 Orca：仅匹配 `Orca.exe`（开发版 `electron.exe` 仅严格标题 `Orca` / `— Orca` / `- Orca` / `Orca DEV...`），排除 Helper 自身 PID 与工具窗口，聚合全部无 owner 顶层窗口；`orcaVisible = 任一匹配窗口可见且未最小化`，`orcaFocused = 前台窗口属于任一匹配窗口/进程或其根祖先 PID`（`orca.rs` 纯函数）。位置按 `MonitorFromWindow` + `GetMonitorInfoW.rcWork` + `GetDpiForWindow` 计算。拖拽为非阻塞光标跟踪（16 ms 定时器、`GetCursorPos` + `GetAsyncKeyState(VK_LBUTTON)`、30 秒超时、`SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`），拖拽期间跳过 `sync_window` 防回弹，松手后调用 `settle_free_drag` 智能定边、更新引擎停靠边缘与自由位置并上报 `dock_moved { edge, x, y }`。WebView2 `ProcessFailed` 事件接入看门狗。
-- **macOS**（`mac.rs`）：不创建 tao 窗口，使用自定义 `NSPanel`（`Borderless | NonactivatingPanel`，`setFloatingPanel`、`setBecomesKeyOnlyIfNeeded`、`setHidesOnDeactivate(false)`、`setReleasedWhenClosed(false)`、透明背景、无阴影、`NSFloatingWindowLevel`、`CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle`），应用策略 `ActivationPolicy::Accessory` 并调用 `set_dock_visibility(false)`，且在 tao delegate 运行后重新断言 `Accessory`，因此 Dock 中不会出现通用 `exec` 图标；拖拽轮询与定时器保持协作，不再饿死定时器。`wry::WebViewBuilder::build_as_child` 挂在内容 `NSView` 上。显示 `orderFrontRegardless`，隐藏 `orderOut`。Orca 检测通过 `NSWorkspace.runningApplications` / `frontmostApplication` 与 CoreGraphics `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements)`：严格匹配 bundle id `com.stablyai.orca` / `.dev` / `.local` 或精确本地化名称 `Orca` / `Orca DEV...`，排除 Helper 自身 PID 与 `orca-agent-island-helper` 身份；`orcaVisible` 要求匹配 PID 存在屏幕可见的 `layer == 0` 常规窗口（同时覆盖 `Cmd+H` 与 `Cmd+M`），`orcaFocused` 要求最前台应用为 Orca 且非 Helper（`orca.rs` 纯函数）。监听 `NSWorkspace` 激活/隐藏等通知。拖拽通过轮询 `NSEvent` 全局鼠标按键与位置实现，松手后调用 `settle_free_drag` 智能定边、更新引擎停靠边缘与自由位置并上报 `dock_moved { edge, x, y }`。屏幕工作区取 `NSScreen.visibleFrame` 并转换坐标。
+- **macOS**（`mac.rs`）：不创建 tao 窗口，使用自定义 `NSPanel`（`Borderless | NonactivatingPanel`，`setFloatingPanel`、`setBecomesKeyOnlyIfNeeded`、`setHidesOnDeactivate(false)`、`setReleasedWhenClosed(false)`、透明背景、无阴影、`NSFloatingWindowLevel`、`CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle`），应用策略 `ActivationPolicy::Accessory` 并调用 `set_dock_visibility(false)`，且在 tao delegate 运行后重新断言 `Accessory`，因此 Dock 中不会出现通用 `exec` 图标；拖拽轮询与定时器保持协作，不再饿死定时器。`wry::WebViewBuilder::build_as_child` 挂在内容 `NSView` 上。显示 `orderFrontRegardless`，隐藏 `orderOut`。Orca 检测通过 `NSWorkspace.runningApplications` / `frontmostApplication` 与 CoreGraphics `CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements)`：严格匹配 bundle id `com.stablyai.orca` / `.dev` / `.local` 或精确本地化名称 `Orca` / `Orca DEV...`，排除 Helper 自身 PID 与 `orca-agent-island-helper` 身份；`orcaVisible` 要求匹配 PID 存在屏幕可见的 `layer == 0` 常规窗口（同时覆盖 `Cmd+H` 与 `Cmd+M`），`orcaFocused` 要求最前台应用为 Orca 且非 Helper（`orca.rs` 纯函数）。监听 `NSWorkspace` 激活/隐藏与 `NSWorkspaceActiveSpaceDidChangeNotification` 通知（Space 切换立即重查 Orca 可见性），并通过 `NSNotificationCenter` 监听 `NSApplicationDidChangeScreenParametersNotification`（清空缓存 rect 并按新屏幕参数重排）。悬停由平台无关的 `native_hover::NativeHoverTracker` 驱动：macOS 每 50 ms 采样全局光标，进入 60 ms 后展开、离开 150 ms 后收起，仅在未展开且光标位于面板框内时用 `NSWindow.windowNumberAtPoint:belowWindowWithWindowNumber:` 检查顶层窗口命中（被 Spotlight/控制中心等遮挡时不隔空展开）；点击 `▲`/`+N` 的手动收起（`hover.manual`）与拖拽结束时指针仍在折叠框内都会抑制悬停直到移出再进入，WebView `pointer_press` 与物理按键按下期间暂停悬停计时。拖拽通过轮询 `NSEvent` 全局鼠标按键与位置实现，使用物理按键 latch 兼容三指拖移（无物理按键位时依赖 WebView `drag_end` IPC 或 30 s 安全超时结束；物理左键仍按下时忽略误发的 `drag_end`），松手后调用 `settle_free_drag` 智能定边、更新引擎停靠边缘与自由位置并上报 `dock_moved { edge, x, y }`。屏幕工作区取 `NSScreen.visibleFrame` 并转换坐标。
 - **其他平台**（`stub.rs`）：无窗口，仅做 stdin/stdout 协议循环与立即退出，使 Linux CI 能运行 `cargo test`。
 
 ## 布局常量（`layout.rs`）
@@ -95,7 +96,7 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 
 - 协议输入全部按不可信数据校验：未知字段忽略，非法 JSON / 未知 `type` / 字段不合法 / 超长行丢弃且不退出；不执行任何外部命令或网络请求。
 - 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`（品牌 SVG 常量除外，为静态编译内容），不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns`/外链（`ui.rs` 单测会扫描）；10 个原版 SVG 品牌图形是 `app.js` 内的静态常量（与 `src/agent-brand-data.json` 路径/颜色一致，清爽中性圆底 + `currentColor`/原版品牌色），其余 35 个原版 PNG 品牌标由 Worker 以 `brand:<key>` 键通过既有 `avatar` 消息下发，WebView 仅接受严格校验的 PNG/WebP data URI 并按 68% `object-fit: contain` 渲染；Bot 真实头像仍保持满铺 `object-fit: cover`。
-- WebView IPC 命令白名单：`ready / heartbeat / hover / drag_start / jump / dismiss / dismiss_all`；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息。
+- WebView IPC 命令白名单：`ready / heartbeat / hover / pointer_press / drag_start / drag_end / jump / dismiss / dismiss_all`；`hover` 的 `manual` 为可选布尔（缺省或非布尔按 `false`），`pointer_press` 的 `pressed` 必须为布尔值否则忽略；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息；拖拽真正启动后状态清理会补发 `drag_end`。
 - `stdin` 读到 EOF 立即退出并清理全局钩子；`shutdown` 消息使进程正常退出；WebView 心跳 2 s，8 s 无心跳或 10 s 页面未就绪触发重建（300 ms → 1000 ms 退避，最多连续 4 次后上报 `error { fatal: true }` 并退出）。
 
 ## 已知限制

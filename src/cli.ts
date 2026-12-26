@@ -319,16 +319,21 @@ function bundledCliBesideApp(execPath: string, exists: (path: string) => boolean
  * The CLI shipped inside a packaged macOS Electron app:
  * `<resources>/bin/orca`. Electron exposes `<app>/Contents/Resources` as
  * `process.resourcesPath`; helper processes reach the main bundle only through
- * `execPath`, so both probes are tried in order.
+ * `execPath`, so both probes are tried in order. `resourcesPath` is trimmed and
+ * must be absolute (inner spaces are preserved); blank or relative values are
+ * ignored, matching the `HOME` guard for macOS fallbacks.
  */
 function bundledCliBesideMacApp(
   resourcesPath: unknown,
   execPath: string,
   exists: (path: string) => boolean
 ): string | null {
-  if (typeof resourcesPath === 'string' && resourcesPath.length > 0) {
-    const candidate = posixPath.join(resourcesPath, 'bin', 'orca')
-    if (exists(candidate)) return candidate
+  if (typeof resourcesPath === 'string') {
+    const trimmedResourcesPath = resourcesPath.trim()
+    if (trimmedResourcesPath.length > 0 && posixPath.isAbsolute(trimmedResourcesPath)) {
+      const candidate = posixPath.join(trimmedResourcesPath, 'bin', 'orca')
+      if (exists(candidate)) return candidate
+    }
   }
   const match = execPath.match(/^(.+?\.app)\/Contents(?:\/|$)/)
   if (!match) return null

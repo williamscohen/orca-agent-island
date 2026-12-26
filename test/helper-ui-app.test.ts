@@ -176,7 +176,7 @@ interface BootedApp {
   setFocusOptionsSupported(supported: boolean): void
   fireInterval(ms: number): void
   fireTimeout(ms: number): void
-  pointerDown(target?: FakeElement): void
+  pointerDown(target?: FakeElement, overrides?: Record<string, unknown>): void
   pointerMove(x: number, y: number, pointerId?: number): void
   pointerUp(pointerId?: number): void
   windowEvent(type: string, event: Record<string, unknown>): void
@@ -276,7 +276,7 @@ function bootApp(): BootedApp {
   const windowEvent = (type: string, event: Record<string, unknown>): void => {
     for (const listener of [...(windowListeners.get(type) ?? [])]) listener(event)
   }
-  const pointerDown = (target: FakeElement = capsule): void => {
+  const pointerDown = (target: FakeElement = capsule, overrides: Record<string, unknown> = {}): void => {
     capsule.dispatch('pointerdown', {
       button: 0,
       pointerId: 1,
@@ -284,7 +284,8 @@ function bootApp(): BootedApp {
       clientY: 10,
       target,
       preventDefault: () => {},
-      stopPropagation: () => {}
+      stopPropagation: () => {},
+      ...overrides
     })
   }
   const pointerMove = (x: number, y: number, pointerId = 1): void => {
@@ -390,24 +391,29 @@ describe('helper app.js drag lifecycle (production script)', () => {
     app.sent.length = 0
     expect(app.sent).toEqual([])
 
-    // Pressing the capsule alone must not send hover:false before it is a drag.
+    // Pressing the capsule sends pointer_press:true to suppress native hover,
+    // but must not send hover:false before it is a drag.
     app.pointerDown()
-    expect(app.sent).toEqual([])
-    // A tiny movement below 4px still emits nothing.
+    expect(app.sent).toEqual([{ type: 'pointer_press', pressed: true }])
+    // A tiny movement below 4px still emits nothing new.
     app.pointerMove(11, 10)
-    expect(app.sent).toEqual([])
+    expect(app.sent).toEqual([{ type: 'pointer_press', pressed: true }])
     // Native state push (e.g. snapshot/visibility) while the pointer is merely
     // down must NOT clear the pending drag.
     app.applyState(makePayload(app, { expanded: false }))
     app.applyState(makePayload(app, { expanded: true }))
-    expect(app.sent).toEqual([])
+    expect(app.sent).toEqual([{ type: 'pointer_press', pressed: true }])
 
     // Crossing the threshold emits hover collapse first, then drag_start once.
     app.pointerMove(14, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
     app.pointerMove(40, 10)
     app.pointerMove(80, 30)
-    expect(app.sent).toHaveLength(2)
+    expect(app.sent).toHaveLength(3)
 
     // State pushes with the same dock edge must preserve the started drag:
     // if it were cleared, a later pointer move would emit drag_start again.
@@ -417,14 +423,24 @@ describe('helper app.js drag lifecycle (production script)', () => {
     expect(app.sent).toEqual([])
 
     // The completed drag settles on a different dock edge, which clears the
-    // drag state; further moves must not start a second drag.
+    // drag state and notifies native with pointer_press:false + drag_end;
+    // further moves must not start a second drag.
     app.applyState(makePayload(app, { expanded: false, dockEdge: 'left' }))
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+    app.sent.length = 0
     app.pointerMove(160, 50)
     expect(app.sent).toEqual([])
     // And a new press can start a fresh gesture afterward.
     app.pointerDown()
     app.pointerMove(165, 50)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
   })
 
   it('starts a drag from the drag-handle child as well as the capsule', () => {
@@ -435,7 +451,11 @@ describe('helper app.js drag lifecycle (production script)', () => {
     expect(grip).not.toBeNull()
     app.pointerDown(grip!)
     app.pointerMove(20, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
   })
 
   it('clears drag state and emits drag_end on pointerup, pointercancel and blur', () => {
@@ -444,26 +464,34 @@ describe('helper app.js drag lifecycle (production script)', () => {
       app.applyState(makePayload(app, { expanded: true }))
       app.sent.length = 0
 
-      // Pending press (< threshold): ending the gesture stops a later drag and
-      // never emits drag_end.
+      // Pending press (< threshold): ending the gesture stops a later drag,
+      // sends pointer_press:false and never emits drag_end.
       app.pointerDown()
       app.pointerMove(11, 10)
       app.windowEvent(variant, { pointerId: 1 })
       app.pointerMove(100, 100)
-      expect(app.sent, `${variant} pending`).toEqual([])
+      expect(app.sent, `${variant} pending`).toEqual([
+        { type: 'pointer_press', pressed: true },
+        { type: 'pointer_press', pressed: false }
+      ])
 
       // Started drag: ending the gesture clears it so moves do not re-fire,
-      // then notifies the native side once via drag_end.
+      // then notifies the native side once via pointer_press:false + drag_end.
+      app.sent.length = 0
       app.pointerDown()
       app.pointerMove(15, 10)
       expect(app.sent, `${variant} started`).toEqual([
+        { type: 'pointer_press', pressed: true },
         { type: 'hover', hovered: false },
         { type: 'drag_start' }
       ])
       app.sent.length = 0
       app.windowEvent(variant, { pointerId: 1 })
       app.pointerMove(120, 120)
-      expect(app.sent, `${variant} cleared`).toEqual([{ type: 'drag_end' }])
+      expect(app.sent, `${variant} cleared`).toEqual([
+        { type: 'pointer_press', pressed: false },
+        { type: 'drag_end' }
+      ])
     }
   })
 
@@ -479,12 +507,19 @@ describe('helper app.js drag lifecycle (production script)', () => {
     app.pointerUp()
     expect(captured).toEqual([])
     expect(released).toEqual([])
-    expect(app.sent).toEqual([])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'pointer_press', pressed: false }
+    ])
 
     const click = { value: false }
     slot.dispatch('click', slotEvent(click))
     expect(click.value).toBe(false)
-    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'pointer_press', pressed: false },
+      { type: 'jump', id: 'a' }
+    ])
   })
 
   it('captures the pointer only after crossing the drag threshold and releases it on every drag end path', () => {
@@ -498,11 +533,15 @@ describe('helper app.js drag lifecycle (production script)', () => {
       expect(captured).toEqual([])
       app.pointerMove(13, 10)
       expect(captured).toEqual([])
-      expect(app.sent).toEqual([])
+      expect(app.sent).toEqual([{ type: 'pointer_press', pressed: true }])
 
       app.pointerMove(14, 10)
       expect(captured, `${variant} capture`).toEqual([1])
-      expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+      expect(app.sent).toEqual([
+        { type: 'pointer_press', pressed: true },
+        { type: 'hover', hovered: false },
+        { type: 'drag_start' }
+      ])
 
       app.pointerMove(40, 10)
       expect(captured, `${variant} capture once`).toEqual([1])
@@ -510,16 +549,77 @@ describe('helper app.js drag lifecycle (production script)', () => {
       app.sent.length = 0
       app.windowEvent(variant, { pointerId: 1 })
       expect(released, `${variant} release`).toEqual([1])
-      expect(app.sent, `${variant} drag_end`).toEqual([{ type: 'drag_end' }])
+      expect(app.sent, `${variant} drag_end`).toEqual([
+        { type: 'pointer_press', pressed: false },
+        { type: 'drag_end' }
+      ])
 
       // A second drag starts from a clean capture state.
       app.sent.length = 0
       app.pointerDown()
       app.pointerMove(20, 10)
       expect(captured, `${variant} recapture`).toEqual([1, 1])
+      expect(app.sent).toEqual([
+        { type: 'pointer_press', pressed: true },
+        { type: 'hover', hovered: false },
+        { type: 'drag_start' }
+      ])
+      app.sent.length = 0
       app.pointerUp()
       expect(released, `${variant} rerelease`).toEqual([1, 1])
+      expect(app.sent).toEqual([
+        { type: 'pointer_press', pressed: false },
+        { type: 'drag_end' }
+      ])
     }
+  })
+
+  it('keeps drag_end working when releasePointerCapture throws and allows the next capture', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    const captured: number[] = []
+    let releaseCalls = 0
+    const capsule = app.capsule as FakeElement & {
+      setPointerCapture?: (pointerId: number) => void
+      releasePointerCapture?: (pointerId: number) => void
+    }
+    capsule.setPointerCapture = (pointerId: number): void => {
+      captured.push(pointerId)
+    }
+    capsule.releasePointerCapture = (): void => {
+      releaseCalls += 1
+      throw new Error('release failed')
+    }
+    app.sent.length = 0
+
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(captured).toEqual([1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
+    app.sent.length = 0
+    app.pointerUp()
+    expect(releaseCalls).toBe(1)
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+
+    // The failed release still clears captured state so the next drag captures.
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(captured).toEqual([1, 1])
+    app.sent.length = 0
+    app.pointerUp()
+    expect(releaseCalls).toBe(2)
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
   })
 
   it('tolerates setPointerCapture and releasePointerCapture exceptions', () => {
@@ -538,10 +638,92 @@ describe('helper app.js drag lifecycle (production script)', () => {
     app.sent.length = 0
     app.pointerDown()
     app.pointerMove(20, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
     app.sent.length = 0
     app.pointerUp()
-    expect(app.sent).toEqual([{ type: 'drag_end' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+  })
+
+  it('ignores secondary pointerdown events while a press is already pending', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    const { captured, released } = installCaptureSpies(app)
+    app.sent.length = 0
+
+    app.pointerDown()
+    expect(app.sent).toEqual([{ type: 'pointer_press', pressed: true }])
+    // A second pointer or a non-primary pointer must not replace the gesture.
+    app.pointerDown(app.capsule, { pointerId: 2, clientX: 80, clientY: 80 })
+    app.pointerDown(app.capsule, { pointerId: 3, isPrimary: false })
+    expect(app.sent).toEqual([{ type: 'pointer_press', pressed: true }])
+
+    // The original pointer still drives the drag and capture uses its id.
+    app.pointerMove(20, 10, 1)
+    expect(captured).toEqual([1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
+    app.sent.length = 0
+    app.pointerUp(1)
+    expect(released).toEqual([1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+  })
+
+  it('ignores non-primary pointerdown events', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    app.sent.length = 0
+    app.pointerDown(app.capsule, { isPrimary: false })
+    expect(app.sent).toEqual([])
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([])
+  })
+
+  it('emits pointer_press press/release pairs for releases and state cleanup', () => {
+    for (const action of ['pointerup', 'pointercancel', 'blur'] as const) {
+      const app = bootApp()
+      app.applyState(makePayload(app, { expanded: true }))
+      app.sent.length = 0
+      app.pointerDown()
+      expect(app.sent, `${action} press`).toEqual([{ type: 'pointer_press', pressed: true }])
+      app.windowEvent(action, { pointerId: 1 })
+      expect(app.sent, `${action} release`).toEqual([
+        { type: 'pointer_press', pressed: true },
+        { type: 'pointer_press', pressed: false }
+      ])
+      app.sent.length = 0
+      app.windowEvent(action, { pointerId: 1 })
+      expect(app.sent, `${action} second release`).toEqual([])
+    }
+
+    const app = bootApp()
+    app.applyState(makePayload(app, { dockEdge: 'right', position: { x: 10, y: 20 }, expanded: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
+    app.sent.length = 0
+    app.applyState(makePayload(app, { dockEdge: 'right', position: { x: 200, y: 240 }, expanded: true }))
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
   })
 })
 
@@ -904,17 +1086,28 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     app.pointerDown(slot)
     app.pointerMove(12, 11)
     app.pointerUp()
-    expect(app.sent).toEqual([])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'pointer_press', pressed: false }
+    ])
     const firstClick = { value: false }
     slot.dispatch('click', slotEvent(firstClick))
     expect(firstClick.value).toBe(false)
-    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'pointer_press', pressed: false },
+      { type: 'jump', id: 'a' }
+    ])
 
     // A real drag from the slot starts once, then release ends the drag.
     app.sent.length = 0
     app.pointerDown(slot)
     app.pointerMove(14, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
     app.pointerMove(90, 10)
     app.pointerUp()
     app.sent.length = 0
@@ -929,14 +1122,16 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     expect(nextClick.value).toBe(false)
     expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
 
-    // A new short press resets pending suppression without waiting for a click.
+    // A new drag resets pending suppression without waiting for a click.
     app.sent.length = 0
     app.pointerDown(slot)
     app.pointerMove(14, 10)
     app.pointerUp()
     expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
       { type: 'hover', hovered: false },
       { type: 'drag_start' },
+      { type: 'pointer_press', pressed: false },
       { type: 'drag_end' }
     ])
     app.sent.length = 0
@@ -946,7 +1141,11 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     const afterPress = { value: false }
     slot.dispatch('click', slotEvent(afterPress))
     expect(afterPress.value).toBe(false)
-    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'pointer_press', pressed: false },
+      { type: 'jump', id: 'a' }
+    ])
 
     // A click on the capsule itself (no slot action) after a drag does nothing.
     app.sent.length = 0
@@ -963,13 +1162,19 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
   it('clears a drag when coordinates settle on the same edge but not on unrelated state pushes', () => {
     const app = bootApp()
     const position = { x: 10, y: 20 }
+    const { captured, released } = installCaptureSpies(app)
     app.applyState(makePayload(app, { dockEdge: 'right', position, expanded: true }))
     app.sent.length = 0
     expect(app.sent).toEqual([])
 
     app.pointerDown()
     app.pointerMove(20, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(captured).toEqual([1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
     app.sent.length = 0
 
     // Same edge and same position pushes (hover expansion/snapshot) keep the drag.
@@ -977,18 +1182,39 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     app.applyState(makePayload(app, { dockEdge: 'right', position, expanded: true }))
     app.pointerMove(60, 30)
     expect(app.sent).toEqual([])
+    expect(released).toEqual([])
 
-    // Same edge, new position: the free drag completed and cleared the gesture.
+    // Same edge, new position: the free drag completed and cleared the gesture,
+    // releasing pointer capture and notifying native with pointer_press:false
+    // + drag_end.
     app.applyState(makePayload(app, { dockEdge: 'right', position: { x: 200, y: 240 }, expanded: true }))
+    expect(released).toEqual([1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+    app.sent.length = 0
     app.pointerMove(120, 80)
     expect(app.sent).toEqual([])
 
-    // Starting a fresh drag works and then settles with the same new edge/position.
+    // Starting a fresh drag works, captures again, then settles with the same
+    // new edge/position.
     app.pointerDown()
     app.pointerMove(30, 40)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(captured).toEqual([1, 1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
     app.sent.length = 0
     app.applyState(makePayload(app, { dockEdge: 'right', position: { x: 50, y: 60 }, expanded: true }))
+    expect(released).toEqual([1, 1])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+    app.sent.length = 0
     app.pointerMove(140, 90)
     expect(app.sent).toEqual([])
   })
@@ -1259,14 +1485,14 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     const expandClick = { value: false }
     overflow.dispatch('click', slotEvent(expandClick))
     expect(expandClick.value).toBe(true)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
 
     // After the native/Host side expands, clicking again collapses immediately.
     app.applyState(itemsPayload(app, eleven, { expanded: true, visible: true }))
     app.sent.length = 0
     const expandedOverflow = app.capsule.querySelector('.overflow')!
     expandedOverflow.dispatch('click', slotEvent({ value: false }))
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
   })
 
   it('suppresses the first overflow click after a real drag and leaves short presses clickable', () => {
@@ -1276,7 +1502,11 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     app.sent.length = 0
     app.pointerDown()
     app.pointerMove(20, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
     app.pointerUp()
     app.sent.length = 0
     const overflow = app.capsule.querySelector('.overflow')!
@@ -1286,7 +1516,7 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     expect(app.sent).toEqual([])
     // The next genuine click is no longer suppressed.
     overflow.dispatch('click', slotEvent({ value: false }))
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
   })
 
   it('scrolls through all capsule items with vertical or horizontal wheel and clamps per snapshot', () => {
@@ -1376,18 +1606,46 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     // A pending pointerenter expand timer must not fire again after the click.
     app.capsule.dispatch('pointerenter', {})
     app.capsule.querySelector('.overflow')!.dispatch('click', slotEvent({ value: false }))
-    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
     expect(() => app.fireTimeout(60)).toThrow('no timeout registered for 60ms')
-    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
 
     // A pending mouseleave collapse timer must not emit a reverse hover later.
     app.applyState(itemsPayload(app, eleven, { expanded: true, visible: true }))
     app.sent.length = 0
     app.document.documentElement.dispatch('mouseleave', {})
     app.capsule.querySelector('.overflow')!.dispatch('click', slotEvent({ value: false }))
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
     expect(() => app.fireTimeout(150)).toThrow('no timeout registered for 150ms')
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+  })
+
+  it('drops a pending leave timer once the card has already collapsed', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.document.documentElement.dispatch('mouseleave', {})
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.fireTimeout(150)
+    expect(app.sent).toEqual([])
+  })
+
+  it('cancels pending hover timers when the island becomes hidden', () => {
+    const enterApp = bootApp()
+    enterApp.applyState(makePayload(enterApp, { expanded: false, visible: true }))
+    enterApp.sent.length = 0
+    enterApp.capsule.dispatch('pointerenter', {})
+    enterApp.applyState(makePayload(enterApp, { expanded: false, visible: false }))
+    expect(() => enterApp.fireTimeout(60)).toThrow('no timeout registered for 60ms')
+    expect(enterApp.sent).toEqual([])
+
+    const leaveApp = bootApp()
+    leaveApp.applyState(makePayload(leaveApp, { expanded: true, visible: true }))
+    leaveApp.sent.length = 0
+    leaveApp.document.documentElement.dispatch('mouseleave', {})
+    leaveApp.applyState(makePayload(leaveApp, { expanded: true, visible: false }))
+    expect(() => leaveApp.fireTimeout(150)).toThrow('no timeout registered for 150ms')
+    expect(leaveApp.sent).toEqual([])
   })
 })
 
@@ -1538,8 +1796,17 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     app.sent.length = 0
     app.pointerDown()
     app.pointerMove(20, 10)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false }, { type: 'drag_start' }])
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
+    app.sent.length = 0
     app.applyState(makePayload(app, { dockEdge: 'bottom', expanded: false, visible: true }))
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
     app.sent.length = 0
     app.pointerMove(80, 30)
     expect(app.sent).toEqual([])

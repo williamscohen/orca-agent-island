@@ -373,6 +373,7 @@
   var dragStarted = false;
   var dragPointerId = null;
   var capturedPointerId = null;
+  var pointerPressSent = false;
   var dragStartX = 0;
   var dragStartY = 0;
   var dragStartEdge = null;
@@ -1158,7 +1159,7 @@
         }
         cancelHoverEnter();
         cancelHoverLeave();
-        send({ type: 'hover', hovered: !state.expanded });
+        send({ type: 'hover', hovered: !state.expanded, manual: true });
       });
       capsule.appendChild(overflow);
     }
@@ -1752,7 +1753,11 @@
       hasPosition &&
       positionKey(nextPosition) !== dragStartPosition;
     if (edgeChangedDuringDrag || positionChangedDuringDrag) {
+      var notifyEnd = dragStarted;
       clearDragState();
+      if (notifyEnd) {
+        send({ type: 'drag_end' });
+      }
     }
     state.position = nextPosition;
 
@@ -1762,6 +1767,10 @@
     state.expanded = payload.expanded === true;
     state.monitorBot = payload.monitorBot !== false;
     state.visible = payload.visible === true;
+    if (!state.visible) {
+      cancelHoverEnter();
+      cancelHoverLeave();
+    }
     state.language = normalizeLanguage(payload.language !== undefined ? payload.language : payload.locale);
     applyLanguageMeta();
     if (typeof payload.receivedAtLocal === 'number' && isFinite(payload.receivedAtLocal)) {
@@ -1824,6 +1833,9 @@
     cancelHoverLeave();
     hoverLeaveTimer = setTimeout(function () {
       hoverLeaveTimer = null;
+      if (!state.expanded) {
+        return;
+      }
       send({ type: 'hover', hovered: false });
     }, HOVER_LEAVE_DELAY_MS);
   }
@@ -1837,6 +1849,10 @@
       }
     }
     capturedPointerId = null;
+    if (pointerPressSent) {
+      pointerPressSent = false;
+      send({ type: 'pointer_press', pressed: false });
+    }
     dragging = false;
     dragStarted = false;
     dragPointerId = null;
@@ -1846,6 +1862,9 @@
 
   function beginDrag(event) {
     if (event.button !== 0) {
+      return;
+    }
+    if (dragging || event.isPrimary === false) {
       return;
     }
     event.preventDefault();
@@ -1860,6 +1879,8 @@
     dragStartPosition = positionKey(state.position);
     cancelHoverEnter();
     cancelHoverLeave();
+    pointerPressSent = true;
+    send({ type: 'pointer_press', pressed: true });
   }
 
   function continueDrag(event) {
@@ -1872,6 +1893,10 @@
     var dx = (event.clientX || 0) - dragStartX;
     var dy = (event.clientY || 0) - dragStartY;
     if (dx * dx + dy * dy >= DRAG_START_THRESHOLD_PX * DRAG_START_THRESHOLD_PX) {
+      // Refresh the baseline at the moment the press becomes a real drag so
+      // state pushes during a slow pending press cannot mask a settle.
+      dragStartEdge = state.dockEdge;
+      dragStartPosition = positionKey(state.position);
       dragStarted = true;
       suppressNextClick = true;
       if (dragPointerId !== null && typeof capsule.setPointerCapture === 'function') {

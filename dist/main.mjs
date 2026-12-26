@@ -4094,9 +4094,12 @@ function bundledCliBesideApp(execPath, exists) {
   return exists(candidate) ? candidate : null;
 }
 function bundledCliBesideMacApp(resourcesPath, execPath, exists) {
-  if (typeof resourcesPath === "string" && resourcesPath.length > 0) {
-    const candidate2 = posixPath.join(resourcesPath, "bin", "orca");
-    if (exists(candidate2)) return candidate2;
+  if (typeof resourcesPath === "string") {
+    const trimmedResourcesPath = resourcesPath.trim();
+    if (trimmedResourcesPath.length > 0 && posixPath.isAbsolute(trimmedResourcesPath)) {
+      const candidate2 = posixPath.join(trimmedResourcesPath, "bin", "orca");
+      if (exists(candidate2)) return candidate2;
+    }
   }
   const match = execPath.match(/^(.+?\.app)\/Contents(?:\/|$)/);
   if (!match) return null;

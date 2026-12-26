@@ -239,6 +239,7 @@ struct MacApp {
     drag: Option<MacDragState>,
     drag_scheduler: DragTickScheduler,
     native_hover: NativeHoverTracker,
+    webview_pointer_pressed: bool,
     _content: Retained<NSView>,
     _blocks: Vec<RcBlock<dyn Fn(NonNull<NSNotification>)>>,
     _tokens: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -335,6 +336,7 @@ impl MacApp {
             }
         } else {
             self.native_hover.reset();
+            self.webview_pointer_pressed = false;
             if self.shown {
                 self.panel.orderOut(None);
                 self.shown = false;
@@ -384,9 +386,10 @@ impl MacApp {
         } else {
             true
         };
-        if let Some(next) = self
-            .native_hover
-            .poll(now, expanded, inside_frame, topmost_hit)
+        let pointer_pressed = self.webview_pointer_pressed || NSEvent::pressedMouseButtons() != 0;
+        if let Some(next) =
+            self.native_hover
+                .poll(now, expanded, inside_frame, topmost_hit, pointer_pressed)
         {
             if self.engine.state.set_expanded(next) {
                 self.last_rect = None;
@@ -396,6 +399,7 @@ impl MacApp {
     }
 
     fn rebuild_webview(&mut self, now: f64, host: &PanelHost) {
+        self.webview_pointer_pressed = false;
         self.webview = None;
         match build_webview(host, self.proxy.clone()) {
             Ok(webview) => {
@@ -530,6 +534,16 @@ impl MacApp {
             y: Some(position.y),
         });
         self.sync_window(now);
+        self.webview_pointer_pressed = false;
+        if self.shown {
+            // The pointer is usually still over the collapsed capsule right
+            // after releasing a drag; keep hover expansion suppressed until
+            // it leaves and re-enters the frame.
+            self.native_hover
+                .note_drag_finished(self.cursor_inside_panel());
+        } else {
+            self.native_hover.reset();
+        }
     }
 
     fn handle_event(&mut self, event: UserEvent, now: f64, host: &PanelHost) {
@@ -545,7 +559,10 @@ impl MacApp {
             UserEvent::StdinEof => exit_now(),
             UserEvent::Ipc(raw) => {
                 match parse_ipc(&raw) {
-                    IpcCommand::Hover(false) => {
+                    IpcCommand::Hover {
+                        hovered: false,
+                        manual: true,
+                    } => {
                         if self.shown {
                             let inside = self.cursor_inside_panel();
                             self.native_hover.note_manual_collapse(inside);
@@ -553,7 +570,19 @@ impl MacApp {
                             self.native_hover.reset();
                         }
                     }
-                    IpcCommand::Hover(true) => {
+                    IpcCommand::Hover {
+                        hovered: false,
+                        manual: false,
+                    } => {
+                        if self.shown {
+                            // A plain DOM mouseleave must not leave a stale
+                            // suppression behind for a later hover.
+                            self.native_hover.note_manual_collapse(false);
+                        } else {
+                            self.native_hover.reset();
+                        }
+                    }
+                    IpcCommand::Hover { hovered: true, .. } => {
                         if self.shown {
                             self.native_hover.note_external_expand();
                         } else {
@@ -565,6 +594,9 @@ impl MacApp {
                 let was_expanded = self.engine.state.expanded;
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
+                if let Some(pressed) = fx.pointer_press {
+                    self.webview_pointer_pressed = pressed;
+                }
                 if fx.drag_start {
                     if was_expanded {
                         // `handle_ipc` already collapsed `expanded`; apply the
@@ -824,6 +856,7 @@ pub fn run() -> ! {
         drag: None,
         drag_scheduler: DragTickScheduler::new(),
         native_hover: NativeHoverTracker::new(),
+        webview_pointer_pressed: false,
         _content: content,
         _blocks: blocks,
         _tokens: tokens,

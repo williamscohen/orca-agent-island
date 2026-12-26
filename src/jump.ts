@@ -92,10 +92,13 @@ export function isJumpTarget(value: unknown): value is JumpTarget {
   const record = value as Record<string, unknown>
   if (!hasValidEnvironment(record.environment)) return false
   if (record.type === 'terminal') {
-    return typeof record.terminalId === 'string' && record.terminalId.trim() !== ''
+    return (
+      isBoundedTargetText(record.terminalId, 512) &&
+      (record.workspaceId === undefined || isBoundedTargetText(record.workspaceId, 512))
+    )
   }
   if (record.type === 'workspace') {
-    return typeof record.workspaceId === 'string' && record.workspaceId.trim() !== ''
+    return isBoundedTargetText(record.workspaceId, 512)
   }
   if (record.type === 'bot_chat') {
     if (!isBoundedTargetText(record.bot, 256)) return false

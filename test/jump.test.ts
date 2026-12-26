@@ -98,6 +98,32 @@ describe('isJumpTarget', () => {
     expect(isJumpTarget({ type: 'bot_chat', chatId: 'c' })).toBe(false)
     expect(isJumpTarget({ type: 'unknown', id: 'x' })).toBe(false)
   })
+
+  it('rejects control characters in terminal and workspace ids while keeping valid ids', () => {
+    expect(
+      isJumpTarget({
+        type: 'terminal',
+        terminalId: '550e8400-e29b-41d4-a716-446655440000',
+        workspaceId: '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+      })
+    ).toBe(true)
+    expect(isJumpTarget({ type: 'terminal', terminalId: 't1' })).toBe(true)
+    expect(isJumpTarget({ type: 'workspace', workspaceId: 'ws-1' })).toBe(true)
+    for (const control of ['\u0000', '\n', '\r', '\u2028', '\u2029', '\u001b', '\u007f', '\u0085']) {
+      expect(
+        isJumpTarget({ type: 'terminal', terminalId: `t${control}1` }),
+        JSON.stringify(control)
+      ).toBe(false)
+      expect(
+        isJumpTarget({ type: 'terminal', terminalId: 't1', workspaceId: `ws${control}1` }),
+        JSON.stringify(control)
+      ).toBe(false)
+      expect(
+        isJumpTarget({ type: 'workspace', workspaceId: `ws${control}1` }),
+        JSON.stringify(control)
+      ).toBe(false)
+    }
+  })
 })
 
 describe('executeJump — terminal targets', () => {

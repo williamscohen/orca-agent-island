@@ -977,6 +977,49 @@ describe('round 2 open_bot_chat and target hardening (Issue #21)', () => {
     })
     expect(badBot.items[0].target).toBeUndefined()
   })
+
+  it('rejects control characters in terminal and workspace targets and keeps valid ids', () => {
+    const baseItem = (target: JumpTarget): IslandItemView => ({ ...makeItem(1), target })
+    const validTargets: JumpTarget[] = [
+      {
+        type: 'terminal',
+        terminalId: '550e8400-e29b-41d4-a716-446655440000',
+        workspaceId: '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+      },
+      { type: 'terminal', terminalId: 't1' },
+      { type: 'workspace', workspaceId: 'ws-1' }
+    ]
+    for (const target of validTargets) {
+      const snapshot: SnapshotMessage = { ...SNAPSHOT, seq: 30, items: [baseItem(target)] }
+      expect(decodeWorkerLine(JSON.stringify(snapshot)).ok, JSON.stringify(target)).toBe(true)
+      const fitted = fitSnapshotMessage(snapshot)
+      expect(fitted.items[0].target, JSON.stringify(target)).toEqual(target)
+    }
+
+    for (const control of ['\u0000', '\n', '\r', '\u2028', '\u2029', '\u001b', '\u007f', '\u0085']) {
+      const badTargets: JumpTarget[] = [
+        { type: 'terminal', terminalId: `t${control}1` },
+        { type: 'terminal', terminalId: 't1', workspaceId: `ws${control}1` },
+        { type: 'workspace', workspaceId: `ws${control}1` }
+      ]
+      for (const target of badTargets) {
+        const snapshot: SnapshotMessage = { ...SNAPSHOT, seq: 31, items: [baseItem(target)] }
+        expect(
+          decodeWorkerLine(JSON.stringify(snapshot)).ok,
+          `decoder must reject ${JSON.stringify(target)}`
+        ).toBe(false)
+        const fitted = fitSnapshotMessage(snapshot)
+        const expected =
+          target.type === 'terminal' && target.terminalId === 't1'
+            ? { type: 'terminal', terminalId: 't1' }
+            : undefined
+        expect(
+          fitted.items[0].target,
+          `sanitizer must drop ${JSON.stringify(target)}`
+        ).toEqual(expected)
+      }
+    }
+  })
 })
 
 describe('config language protocol extension (backward compatible)', () => {

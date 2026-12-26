@@ -3444,6 +3444,51 @@ describe('remote Bot kind, snapshot target and dedupe rules (Issue #21)', () => 
     })
   })
 
+  it('drops control characters from terminal and workspace snapshot targets while keeping valid ids', () => {
+    const base: IslandItemView = {
+      id: 'agent:ws-1:t1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '普通 Agent',
+      startedAt: clock.t,
+      updatedAt: clock.t,
+      elapsedMs: 0,
+      target: { type: 'terminal', terminalId: 't1' }
+    }
+    const validTargets: IslandItemView['target'][] = [
+      {
+        type: 'terminal',
+        terminalId: '550e8400-e29b-41d4-a716-446655440000',
+        workspaceId: '7c9e6679-7425-40de-944b-e07fc1f90ae7'
+      },
+      { type: 'terminal', terminalId: 't1' },
+      { type: 'workspace', workspaceId: 'ws-1' }
+    ]
+    for (const target of validTargets) {
+      expect(toSnapshotItem({ ...base, target }).target, JSON.stringify(target)).toEqual(target)
+    }
+    for (const control of ['\u0000', '\n', '\r', '\u2028', '\u2029', '\u001b', '\u007f', '\u0085']) {
+      expect(
+        toSnapshotItem({ ...base, target: { type: 'terminal', terminalId: `t${control}1` } }).target,
+        JSON.stringify(control)
+      ).toBeUndefined()
+      expect(
+        toSnapshotItem({
+          ...base,
+          target: { type: 'terminal', terminalId: 't1', workspaceId: `ws${control}1` }
+        }).target,
+        JSON.stringify(control)
+      ).toEqual({ type: 'terminal', terminalId: 't1' })
+      expect(
+        toSnapshotItem({ ...base, target: { type: 'workspace', workspaceId: `ws${control}1` } })
+          .target,
+        JSON.stringify(control)
+      ).toBeUndefined()
+    }
+  })
+
   it('keeps the richer remote bot item and hides duplicate home rows except failed ones', () => {
     const rich = remoteBotItemRow()
     const hidden = remoteHomeRow()

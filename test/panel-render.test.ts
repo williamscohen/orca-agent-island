@@ -7,6 +7,7 @@ import {
   itemRowSignature,
   keyedItemRowSnapshots,
   normalizePanelSectionHtml,
+  panelSectionHeaderInfo,
   panelItemGroups,
   panelSectionSignature,
   planKeyedItemRows,
@@ -16,6 +17,7 @@ import {
   renderFatalNoOrca,
   renderFooter,
   renderHelper,
+  renderItems,
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
@@ -234,7 +236,6 @@ describe('panel render XSS regression (production templates)', () => {
       'notice',
       'working',
       'needsYou',
-      'total',
       'title',
       'subtitle',
       'agent',
@@ -244,7 +245,6 @@ describe('panel render XSS regression (production templates)', () => {
       'itemNumber',
       'messageCount',
       'id',
-      'phase',
       'version',
       'binaryPath',
       'manifest',
@@ -945,7 +945,7 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
 
   it('drives incremental slot updates, keyed item rows and in-place clocks from panel/main.ts', () => {
     const panelMain = readFileSync(new URL('../src/panel/main.ts', import.meta.url), 'utf8')
-    expect(panelMain).toContain('renderPanelSkeleton()')
+    expect(panelMain).toContain('renderPanelSkeleton(uiLanguage())')
     expect(panelMain).toContain('planPanelSlotUpdates')
     expect(panelMain).toContain('skipSettings: sliderDragging')
     expect(panelMain).toContain('container.innerHTML = update.html')
@@ -966,7 +966,7 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
       /reconcileChildOrder\(\s*card,\s*card\.querySelector<HTMLElement>\('\.card-header'\),\s*desiredGroups\s*\)/
     )
     expect(syncBody).toMatch(
-      /reconcileChildOrder\(\s*groupEl,\s*groupEl\.querySelector<HTMLElement>\('\.group-head'\),\s*desiredRows\s*\)/
+      /reconcileChildOrder\(\s*rowContainer,\s*rowContainer === groupEl \? groupEl\.querySelector<HTMLElement>\('\.group-head'\) : null,\s*desiredRows\s*\)/
     )
     expect(syncBody).not.toContain('anchor')
     expect(syncBody).not.toMatch(/groupEl\.insertBefore\(rowEl,\s*anchor\)/)
@@ -2294,6 +2294,8 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
         settings: { ...evilState().settings, language: c.lang }
       }
       const html = renderView(state, { now: NOW })
+      const skeletonHtml = renderPanelSkeleton(c.lang)
+      const skeletonDoc = parseHtml(skeletonHtml)
       const doc = parseHtml(html)
       assertSafeDom(doc, html)
 
@@ -2314,18 +2316,23 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
 
       expect(textOf(byClass(doc, 'pill')[0])).toBe(c.pill)
       expect(html).toContain(c.refresh)
-      expect(html).toContain(c.items)
-      expect(html).toContain(c.settings)
-      expect(html).toContain(c.helper)
+      expect(textOf(byClass(skeletonDoc, 'section-title')[0])).toBe(c.items)
+      expect(textOf(byClass(skeletonDoc, 'section-title')[1])).toBe(c.settings)
+      expect(textOf(byClass(skeletonDoc, 'section-title')[2])).toBe(c.helper)
+      // Inner cards no longer repeat the outer section title.
+      expect(byId(doc, 'settings-card') && byClass(byId(doc, 'settings-card')!, 'card-header')).toEqual([])
+      expect(byClass(byId(doc, 'helper-card')!, 'card-header')).toEqual([])
+      expect(byClass(byId(doc, 'items-card')!, 'card-title')).toEqual([])
+      expect(byClass(byId(doc, 'remote-card')!, 'card-header')).toHaveLength(1)
       expect(html).toContain(c.dismissAll)
       expect(html).toContain(c.footer)
       expect(textOf(byClass(doc, 'banner-title')[0])).toBe(c.degraded)
       // The old Chinese-only labels must not leak into non-Chinese renders.
       if (c.lang !== 'zh-CN') {
-        expect(html).not.toContain('刷新状态')
-        expect(html).not.toContain('实时概览')
-        expect(html).not.toContain('悬浮岛控制')
-        expect(html).not.toContain('全部标为已读')
+        expect(skeletonHtml + html).not.toContain('刷新状态')
+        expect(skeletonHtml + html).not.toContain('实时概览')
+        expect(skeletonHtml + html).not.toContain('悬浮岛控制')
+        expect(skeletonHtml + html).not.toContain('全部标为已读')
       }
     })
   }
@@ -2339,7 +2346,7 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
       const html = renderView(state, { now: NOW })
       const doc = parseHtml(html)
       expect(html, String(bad)).toContain('悬浮岛运行中')
-      expect(html, String(bad)).toContain('实时概览')
+      expect(renderPanelSkeleton('zh-CN'), String(bad)).toContain('实时概览')
       const select = byId(doc, 'topbar-language')!
       const selected = allElements(select)
         .filter((el) => el.tag === 'option' && 'selected' in el.attrs)
@@ -2374,7 +2381,6 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
       settings: { ...evilState().settings, language: 'en', islandScale: 0.8 }
     }
     const html = renderView(en, { now: NOW })
-    expect(html).toContain('1 item')
     expect(html).toContain('1 token')
     expect(html).toContain('1 message')
     expect(html).not.toContain('1 items')
@@ -2385,7 +2391,7 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
       settings: { ...evilState().settings, language: 'en', islandScale: 0.8 }
     }
     const emptyDoc = parseHtml(renderView(emptyEn, { now: NOW }))
-    expect(textOf(byClass(emptyDoc, 'card-subtitle')[0])).toBe('0 items · incl. Orca Bot')
+    expect(textOf(byClass(emptyDoc, 'card-subtitle')[0])).toBe('incl. Orca Bot')
   })
 
   it('localizes empty states, item badges, relative time and helper summaries', () => {
@@ -2420,5 +2426,271 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
     expect(jaHtml).toContain('アイランドは静かです')
     expect(jaHtml).toContain('未ダウンロード')
     expect(jaHtml).toContain('30秒前')
+  })
+})
+
+describe('collapsible panel sections markup and summaries', () => {
+  it('mounts three stable section wrappers around existing slots with accessible toggle buttons', () => {
+    const skeleton = renderPanelSkeleton()
+    const doc = parseHtml(skeleton)
+    assertSafeDom(doc, skeleton)
+    const sections = allElements(doc).filter((el) => el.attrs['data-section-id'] !== undefined)
+    expect(sections.map((el) => el.attrs['data-section-id'])).toEqual([
+      'overview',
+      'settings',
+      'helper'
+    ])
+    for (const id of ['overview', 'settings', 'helper']) {
+      const wrapper = byId(doc, `section-${id}`)!
+      const toggle = allElements(wrapper).find(
+        (el) => el.tag === 'button' && el.attrs['data-section-toggle'] === id
+      )!
+      expect(toggle.attrs.type).toBe('button')
+      expect(toggle.attrs['aria-controls']).toBe(`section-${id}-body`)
+      expect(toggle.attrs['aria-label']).toBeTruthy()
+      expect(byClass(wrapper, 'section-chevron').length).toBe(1)
+      expect(byClass(wrapper, 'section-title').length).toBe(1)
+      expect(byClass(wrapper, 'section-summary').length).toBe(1)
+      expect(byId(doc, `section-${id}-body`)?.attrs.class).toContain('section-body')
+    }
+    expect('hidden' in byId(doc, 'section-helper-body')!.attrs).toBe(true)
+    expect('hidden' in byId(doc, 'section-overview-body')!.attrs).toBe(false)
+    expect('hidden' in byId(doc, 'section-settings-body')!.attrs).toBe(false)
+    expect(byId(doc, 'section-overview-body')!.attrs).toBeTruthy()
+    const overviewBodyIds = allElements(byId(doc, 'section-overview-body')!)
+      .map((el) => el.attrs.id)
+      .filter(Boolean)
+    expect(overviewBodyIds).toEqual(['slot-kpis', 'slot-items'])
+    expect(allElements(byId(doc, 'section-settings-body')!).map((el) => el.attrs.id).filter(Boolean)).toEqual([
+      'slot-settings'
+    ])
+    expect(allElements(byId(doc, 'section-helper-body')!).map((el) => el.attrs.id).filter(Boolean)).toEqual([
+      'slot-helper'
+    ])
+    expect(
+      allElements(byId(doc, 'section-overview')!).find((el) => el.attrs['data-section-toggle'])!.attrs[
+        'aria-expanded'
+      ]
+    ).toBe('true')
+    expect(
+      allElements(byId(doc, 'section-helper')!).find((el) => el.attrs['data-section-toggle'])!.attrs[
+        'aria-expanded'
+      ]
+    ).toBe('false')
+  })
+
+  it('computes localized summary text and helper warning/danger tones', () => {
+    const base = stateWithItems([
+      botRow({ id: 'w1', state: 'working' }),
+      botRow({ id: 'b1', state: 'blocked' }),
+      botRow({ id: 'd1', state: 'done', unread: true })
+    ])
+    const zh = stateWithItems(base.items, {
+      counts: { ...base.counts, total: 15, needsYou: 1, working: 14, blocked: 1 },
+      settings: { ...base.settings, language: 'zh-CN', islandScale: 0.8 },
+      helper: { ...base.helper, running: true, phase: 'running', helperVersion: '0.2.1', summary: '运行中' }
+    })
+    expect(panelSectionHeaderInfo(zh, 'overview')).toMatchObject({
+      title: '实时概览',
+      summary: '15 个条目 · 待确认 1',
+      tone: 'neutral'
+    })
+    expect(panelSectionHeaderInfo(zh, 'settings')).toMatchObject({
+      summary: '已开启 · 80%'
+    })
+    expect(panelSectionHeaderInfo(zh, 'helper')).toEqual({
+      title: '桌面悬浮岛 Helper',
+      summary: '运行中 · v0.2.1',
+      tone: 'neutral'
+    })
+    expect(
+      panelSectionHeaderInfo(
+        { ...zh, islandVisible: false, settings: { ...zh.settings, islandScale: 0.93 } },
+        'settings'
+      ).summary
+    ).toBe('已关闭 · 93%')
+    expect(
+      panelSectionHeaderInfo(
+        { ...zh, settings: { ...zh.settings, islandScale: 9 } },
+        'settings'
+      ).summary
+    ).toBe('已开启 · 80%')
+
+    const stopped = {
+      ...zh,
+      degraded: true,
+      helper: { ...zh.helper, running: false, phase: 'stopped' as const, summary: '已停止' }
+    }
+    expect(panelSectionHeaderInfo(stopped, 'helper').tone).toBe('warning')
+    expect(
+      panelSectionHeaderInfo(
+        { ...stopped, helper: { ...stopped.helper, phase: 'error', lastError: null } },
+        'helper'
+      ).tone
+    ).toBe('danger')
+
+    const en = { ...zh, settings: { ...zh.settings, language: 'en' as const } }
+    expect(panelSectionHeaderInfo(en, 'overview').summary).toBe('15 items · Needs you 1')
+    expect(panelSectionHeaderInfo(en, 'settings').summary).toBe('On · 80%')
+  })
+
+  it('renders collapsible finished group with rows kept inside group-body and plain other groups', () => {
+    const readOnly = stateWithItems([
+      botRow({ id: 'done-read', state: 'done', unread: false }),
+      botRow({ id: 'fail-read', state: 'failed', unread: false })
+    ])
+    const collapsedHtml = renderItems(readOnly)
+    const doc = parseHtml(collapsedHtml)
+    assertSafeDom(doc, collapsedHtml)
+    const group = allElements(doc).find((el) => el.attrs['data-group'] === 'finished')!
+    const toggle = allElements(group).find((el) => el.attrs['data-group-toggle'] === 'finished')!
+    const body = byId(group, 'finished-group-body')!
+    expect(toggle.attrs['aria-expanded']).toBe('false')
+    expect(toggle.attrs['aria-controls']).toBe('finished-group-body')
+    expect('hidden' in body.attrs).toBe(true)
+    expect(group.attrs['data-collapsed']).toBe('true')
+    expect(byClass(group, 'item').map((el) => el.attrs['data-item-id'])).toEqual([
+      'done-read',
+      'fail-read'
+    ])
+    expect(allElements(group).filter((el) => el.attrs['data-finished-unread'] !== undefined)[0].attrs).toHaveProperty('hidden')
+    expect(panelItemGroups(readOnly).find((g) => g.key === 'finished')?.items).toHaveLength(2)
+    expect(keyedItemRowSnapshots(readOnly)).toHaveLength(2)
+
+    const unreadState = stateWithItems([
+      botRow({ id: 'done-unread', state: 'done', unread: true })
+    ])
+    const unreadDoc = parseHtml(renderItems(unreadState))
+    const unreadToggle = allElements(unreadDoc).find(
+      (el) => el.attrs['data-group-toggle'] === 'finished'
+    )!
+    expect(unreadToggle.attrs['aria-expanded']).toBe('true')
+    expect(
+      'hidden' in byId(unreadDoc, 'finished-group-body')!.attrs
+    ).toBe(false)
+    expect(textOf(allElements(unreadDoc).find((el) => el.attrs['data-finished-unread'] !== undefined)!)).toContain('1')
+
+    const manual = parseHtml(renderItems(unreadState, new Set(), { finishedExpanded: false }))
+    expect(
+      allElements(manual).find((el) => el.attrs['data-group-toggle'] === 'finished')!.attrs[
+        'aria-expanded'
+      ]
+    ).toBe('false')
+
+    const mixed = parseHtml(
+      renderItems(
+        stateWithItems([
+          botRow({ id: 'a1', state: 'blocked' }),
+          botRow({ id: 'w1', state: 'working' })
+        ])
+      )
+    )
+    for (const key of ['attention', 'working']) {
+      const plainGroup = allElements(mixed).find((el) => el.attrs['data-group'] === key)!
+      expect(allElements(plainGroup).some((el) => el.attrs['data-group-toggle'] !== undefined)).toBe(
+        false
+      )
+    }
+  })
+
+  it('renders collapsible advanced helper path form with auto-open defaults and XSS escaping', () => {
+    const clean = stateWithItems([], {
+      settings: { ...evilState().settings, helperBinaryPath: '' }
+    })
+    const cleanDoc = parseHtml(renderHelper(clean))
+    const toggle = allElements(cleanDoc).find((el) => el.attrs['data-path-toggle'] !== undefined)!
+    expect(toggle.tag).toBe('button')
+    expect(toggle.attrs['aria-expanded']).toBe('false')
+    expect(toggle.attrs['aria-controls']).toBe('helper-path-body')
+    expect('hidden' in byId(cleanDoc, 'helper-path-body')!.attrs).toBe(true)
+
+    const configured = stateWithItems([], {
+      settings: { ...evilState().settings, helperBinaryPath: xss('pathValue') }
+    })
+    const configuredHtml = renderHelper(configured)
+    const configuredDoc = parseHtml(configuredHtml)
+    assertSafeDom(configuredDoc, configuredHtml)
+    expect(configuredHtml).not.toContain('<script')
+    const openToggle = allElements(configuredDoc).find(
+      (el) => el.attrs['data-path-toggle'] !== undefined
+    )!
+    expect(openToggle.attrs['aria-expanded']).toBe('true')
+    expect('hidden' in byId(configuredDoc, 'helper-path-body')!.attrs).toBe(false)
+    expect(byId(configuredDoc, 'helper-path-input')!.attrs['aria-label']).toBe(
+      '自定义 Helper 路径（高级）'
+    )
+  })
+
+  it('includes accessible collapsible styles with chevron motion, tones and reduced-motion rules', () => {
+    const css = readFileSync(new URL('../src/panel/styles.css', import.meta.url), 'utf8')
+    expect(css).toContain('[hidden] {')
+    expect(css).toContain('display: none !important;')
+    expect(css).toContain(".section-toggle[aria-expanded='true'] .section-chevron")
+    expect(css).toContain('transform: rotate(90deg);')
+    expect(css).toContain(".panel-section[data-tone='warning']")
+    expect(css).toContain(".panel-section[data-tone='danger']")
+    expect(css).toContain('min-width: 0;')
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.section-chevron \{\s*transition: none;/
+    )
+    expect(css).not.toContain('http://')
+    expect(css).not.toContain('https://')
+  })
+})
+
+describe('single-title section layout and compact items meta bar', () => {
+  it('removes inner duplicate headers for settings and helper while keeping remote card header', () => {
+    const state = stateWithItems([
+      botRow({ id: 's1', state: 'working' })
+    ])
+    const helperDoc = parseHtml(renderHelper(state))
+    expect(byClass(helperDoc, 'card-header')).toHaveLength(0)
+    expect(textOf(byClass(helperDoc, 'helper-summary')[0]).length).toBeGreaterThan(0)
+
+    const settingsOnly = parseHtml(renderPanelSections(state)['slot-settings'])
+    const cards = byTag(settingsOnly, 'section')
+    const settingsCard = cards.find((el) => el.attrs.id === 'settings-card')!
+    const remoteCard = cards.find((el) => el.attrs.id === 'remote-card')!
+    expect(byClass(settingsCard, 'card-header')).toHaveLength(0)
+    expect(byClass(settingsCard, 'card-title')).toHaveLength(0)
+    expect(textOf(byClass(settingsCard, 'setting-label')[0])).toContain('启用悬浮岛')
+    expect(byId(settingsCard, 'toggle-island')).not.toBeNull()
+    expect(byClass(remoteCard, 'card-header')).toHaveLength(1)
+    expect(textOf(byClass(remoteCard, 'card-title')[0])).toContain('远程服务器')
+  })
+
+  it('renders lightweight items meta bar only when bot hint or unread dismiss-all action is needed', () => {
+    const withUnread = stateWithItems([
+      botRow({ id: 'u1', state: 'done', unread: true })
+    ])
+    withUnread.botMonitor = { ...withUnread.botMonitor, enabled: false }
+    const unreadDoc = parseHtml(renderItems(withUnread))
+    const itemsCard = byId(unreadDoc, 'items-card')!
+    expect(byClass(itemsCard, 'card-title')).toHaveLength(0)
+    expect(byClass(itemsCard, 'card-subtitle')).toHaveLength(0)
+    expect(byClass(itemsCard, 'items-meta-bar')).toHaveLength(1)
+    expect(
+      allElements(itemsCard).filter((el) => el.attrs['data-action'] === 'dismiss-all')
+    ).toHaveLength(1)
+
+    const quiet = stateWithItems([
+      botRow({ id: 'r1', state: 'done', unread: false })
+    ])
+    quiet.botMonitor = { ...quiet.botMonitor, enabled: false }
+    const quietHtml = renderItems(quiet)
+    const quietDoc = parseHtml(quietHtml)
+    expect(byClass(byId(quietDoc, 'items-card')!, 'items-meta-bar')).toHaveLength(0)
+    expect(allElements(byId(quietDoc, 'items-card')!).some((el) => el.attrs['data-action'] === 'dismiss-all')).toBe(false)
+    expect(quietHtml).not.toContain('items-meta-bar')
+
+    const botOnly = stateWithItems([
+      botRow({ id: 'r2', state: 'done', unread: false })
+    ])
+    botOnly.botMonitor = { ...botOnly.botMonitor, enabled: true }
+    const botDoc = parseHtml(renderItems(botOnly))
+    const botBar = byClass(byId(botDoc, 'items-card')!, 'items-meta-bar')
+    expect(botBar).toHaveLength(1)
+    expect(textOf(byClass(botBar[0], 'card-subtitle')[0])).toBe('含 Orca Bot')
+    expect(allElements(botBar[0]).some((el) => el.attrs['data-action'] === 'dismiss-all')).toBe(false)
   })
 })

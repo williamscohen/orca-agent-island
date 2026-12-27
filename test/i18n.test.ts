@@ -13,6 +13,18 @@ import {
 } from '../src/i18n'
 import { UI_LANGUAGES } from '../src/types'
 
+const SECTION_I18N_KEYS = [
+  'section.collapse',
+  'section.expand',
+  'section.overviewSummary',
+  'section.settingsSummaryOn',
+  'section.settingsSummaryOff',
+  'section.helperSummary',
+  'section.unreadSummary',
+  'section.expandHelperOnError',
+  'section.toggleAriaLabel'
+] as const
+
 describe('offline i18n dictionary completeness', () => {
   const zhKeys = Object.keys(MESSAGES['zh-CN']).sort()
 
@@ -69,7 +81,6 @@ describe('offline i18n dictionary completeness', () => {
     expect(tPlural('en', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 message')
     expect(tPlural('en', 2, 'item.messages.one', 'item.messages.other', { count: 2 })).toBe('2 messages')
     expect(tPlural('en', 1, 'item.tokens.one', 'item.tokens.other', { count: 1 })).toBe('1 token')
-    expect(tPlural('en', 1, 'items.subtitle.one', 'items.subtitle.other', { total: 1 })).toBe('1 item')
     expect(tPlural('zh-CN', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 条消息')
     expect(tPlural('ja', 1, 'item.tokens.one', 'item.tokens.other', { count: 1 })).toBe('1 トークン')
     // Missing variables stay literal instead of printing "undefined".
@@ -107,6 +118,14 @@ describe('offline i18n dictionary completeness', () => {
     expect(formatRelativeTimeIn(Number.NaN, now, 'n/a')).toBe('n/a')
     for (const lang of UI_LANGUAGES) {
       expect('status.degraded' in MESSAGES[lang]).toBe(false)
+      for (const deadKey of [
+        'settings.on',
+        'settings.off',
+        'items.subtitle.one',
+        'items.subtitle.other'
+      ]) {
+        expect(deadKey in MESSAGES[lang], `${lang}:${deadKey}`).toBe(false)
+      }
       expect(MESSAGES[lang]['statusBar.needsYou']).toContain('{count}')
     }
     expect(t('en', 'statusBar.needsYou', { count: 2 })).toBe('2 needs you')
@@ -191,6 +210,64 @@ describe('notification setting copy and fallback localization', () => {
       const hintOff = t(lang, 'settings.notificationsHintOff')
       for (const needle of checks[lang].on) expect(hintOn, `${lang}:on:${needle}`).toContain(needle)
       for (const needle of checks[lang].off) expect(hintOff, `${lang}:off:${needle}`).toContain(needle)
+    }
+  })
+})
+
+describe('collapsible section i18n completeness and aria labels', () => {
+  it('provides every section key in all four languages with aligned placeholders', () => {
+    const placeholders = (value: string): string[] =>
+      [...new Set(value.match(/\{(\w+)\}/g) ?? [])].sort()
+    for (const key of SECTION_I18N_KEYS) {
+      for (const lang of UI_LANGUAGES) {
+        const value = MESSAGES[lang][key]
+        expect(typeof value, `${lang}:${key}`).toBe('string')
+        expect(value.trim().length, `${lang}:${key}`).toBeGreaterThan(0)
+        expect(t(lang, key), `${lang}:${key} fallback`).not.toBe(key)
+        expect(placeholders(value), `${lang}:${key}`).toEqual(
+          placeholders(MESSAGES['zh-CN'][key])
+        )
+      }
+    }
+  })
+
+  it('formats natural section summaries and dynamic expand/collapse aria labels', () => {
+    expect(t('zh-CN', 'section.overviewSummary', { total: 15, needsYou: 1 })).toBe(
+      '15 个条目 · 待确认 1'
+    )
+    expect(t('en', 'section.overviewSummary', { total: 15, needsYou: 1 })).toBe(
+      '15 items · Needs you 1'
+    )
+    expect(t('ko', 'section.overviewSummary', { total: 15, needsYou: 1 })).toBe(
+      '항목 15개 · 처리 필요 1개'
+    )
+    expect(t('ja', 'section.overviewSummary', { total: 15, needsYou: 1 })).toBe(
+      '15 件 · 要対応 1 件'
+    )
+    expect(t('zh-CN', 'section.settingsSummaryOn', { percent: 80 })).toBe('已开启 · 80%')
+    expect(t('en', 'section.settingsSummaryOff', { percent: 110 })).toBe('Off · 110%')
+    expect(t('zh-CN', 'section.helperSummary', { summary: '运行中', version: '0.2.1' })).toBe(
+      '运行中 · v0.2.1'
+    )
+    for (const lang of UI_LANGUAGES) {
+      const expandLabel = t(lang, 'section.toggleAriaLabel', {
+        action: t(lang, 'section.expand'),
+        label: t(lang, 'items.title')
+      })
+      const collapseLabel = t(lang, 'section.toggleAriaLabel', {
+        action: t(lang, 'section.collapse'),
+        label: t(lang, 'items.title')
+      })
+      expect(expandLabel).toContain(t(lang, 'section.expand'))
+      expect(expandLabel).toContain(t(lang, 'items.title'))
+      expect(collapseLabel).toContain(t(lang, 'section.collapse'))
+      expect(collapseLabel).not.toContain('{')
+      expect(expandLabel).not.toContain('{')
+      for (const labelKey of ['items.title', 'settings.title', 'helper.title', 'helper.pathLabel'] as const) {
+        const label = t(lang, labelKey)
+        expect(label).not.toBe(labelKey)
+        expect(label.length).toBeGreaterThan(0)
+      }
     }
   })
 })

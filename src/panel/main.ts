@@ -28,13 +28,17 @@ import {
   dockLabel,
   formatElapsed,
   formatRelativeTime,
+  isUnreadFinished,
   parseScaleInputValue,
   visibilityLabel
 } from './format'
 import {
+  PANEL_MAIN_SECTION_IDS,
   PANEL_SLOT_IDS,
   keyedItemRowSnapshots,
+  isHelperDegradedForPanel,
   panelItemGroups,
+  panelSectionHeaderInfo,
   planKeyedItemRows,
   planPanelSlotUpdates,
   renderFatalNoOrca,
@@ -42,7 +46,9 @@ import {
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
+  sectionToggleAriaLabel,
   type KeyedItemRowSnapshot,
+  type PanelMainSectionId,
   type PanelItemGroupKey,
   type PanelSlotId
 } from './render'
@@ -117,6 +123,274 @@ function writeCachedLanguage(language: UiLanguage): void {
   } catch {
     // Best-effort only; the worker remains the source of truth.
   }
+}
+
+export const PANEL_SECTIONS_STORAGE_KEY = 'agentIslandPanelSections.v1'
+
+const SECTION_PREF_KEYS = ['overview', 'settings', 'helper', 'finished', 'advancedPath'] as const
+type SectionPrefKey = (typeof SECTION_PREF_KEYS)[number]
+export type PanelSectionPrefs = Partial<Record<SectionPrefKey, boolean>>
+
+function sanitizeSectionPrefs(value: unknown): PanelSectionPrefs {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  const record = value as Record<string, unknown>
+  const prefs: PanelSectionPrefs = {}
+  for (const key of SECTION_PREF_KEYS) {
+    if (typeof record[key] === 'boolean') prefs[key] = record[key]
+  }
+  return prefs
+}
+
+export function readPanelSectionPrefs(): PanelSectionPrefs {
+  try {
+    const raw = globalThis.localStorage?.getItem(PANEL_SECTIONS_STORAGE_KEY)
+    if (!raw) return {}
+    return sanitizeSectionPrefs(JSON.parse(raw))
+  } catch {
+    return {}
+  }
+}
+
+export function writePanelSectionPrefs(prefs: PanelSectionPrefs): void {
+  try {
+    globalThis.localStorage?.setItem(
+      PANEL_SECTIONS_STORAGE_KEY,
+      JSON.stringify(sanitizeSectionPrefs(prefs))
+    )
+  } catch {
+    // Sandboxed frames without storage fall back to memorySectionPrefs.
+  }
+}
+
+let memorySectionPrefs: PanelSectionPrefs = {}
+let sectionPrefsLoaded = false
+let collapsibleReady = false
+const sectionExpanded: Record<PanelMainSectionId, boolean> = {
+  overview: true,
+  settings: true,
+  helper: false
+}
+let finishedExpanded = false
+let advancedPathExpanded = false
+let prevHelperDegraded = false
+let prevUnreadFinished = 0
+let prevPathAutoOpen = false
+let helperAttention = false
+let collapsibleDomState: IslandStateView | null = null
+
+function loadSectionPrefs(): PanelSectionPrefs {
+  if (!sectionPrefsLoaded) {
+    memorySectionPrefs = readPanelSectionPrefs()
+    sectionPrefsLoaded = true
+  }
+  return memorySectionPrefs
+}
+
+function storeSectionPref(key: SectionPrefKey, value: boolean): void {
+  memorySectionPrefs = { ...loadSectionPrefs(), [key]: value }
+  writePanelSectionPrefs(memorySectionPrefs)
+}
+
+function unreadFinishedCount(state: IslandStateView): number {
+  return state.items.filter(isUnreadFinished).length
+}
+
+function pathAutoOpenCondition(state: IslandStateView): boolean {
+  const savedPath = state.settings.helperBinaryPath.trim()
+  const draftPath = (pathDraft ?? savedPath).trim()
+  const customPathError =
+    state.helper.lastError !== null &&
+    (state.helper.source === 'custom' || savedPath !== '')
+  return pathDirty || draftPath !== '' || customPathError
+}
+
+function initCollapsibleState(state: IslandStateView): void {
+  const prefs = loadSectionPrefs()
+  sectionExpanded.overview = prefs.overview ?? true
+  sectionExpanded.settings = prefs.settings ?? true
+  sectionExpanded.helper = prefs.helper ?? isHelperDegradedForPanel(state)
+  finishedExpanded = prefs.finished ?? unreadFinishedCount(state) > 0
+  advancedPathExpanded = prefs.advancedPath ?? pathAutoOpenCondition(state)
+  prevHelperDegraded = isHelperDegradedForPanel(state)
+  prevUnreadFinished = unreadFinishedCount(state)
+  prevPathAutoOpen = pathAutoOpenCondition(state)
+  helperAttention = false
+  collapsibleReady = true
+  collapsibleDomState = state
+}
+
+function updateCollapsibleMemory(state: IslandStateView): void {
+  collapsibleDomState = state
+  if (!collapsibleReady) {
+    initCollapsibleState(state)
+    return
+  }
+  const helperDegraded = isHelperDegradedForPanel(state)
+  if (helperDegraded && !prevHelperDegraded) {
+    sectionExpanded.helper = true
+    helperAttention = true
+  } else if (!helperDegraded) {
+    helperAttention = false
+  }
+  prevHelperDegraded = helperDegraded
+
+  const unreadNow = unreadFinishedCount(state)
+  if (unreadNow > prevUnreadFinished) finishedExpanded = true
+  prevUnreadFinished = unreadNow
+
+  const pathNow = pathAutoOpenCondition(state)
+  if (pathNow && !prevPathAutoOpen) advancedPathExpanded = true
+  prevPathAutoOpen = pathNow
+}
+
+function setTextIfChanged(el: HTMLElement | null, text: string): void {
+  if (el && el.textContent !== text) el.textContent = text
+}
+
+function applyCollapsibleDom(state: IslandStateView): void {
+  if (typeof document === 'undefined') return
+  const language = normalizeLanguage(state.settings.language)
+  for (const id of PANEL_MAIN_SECTION_IDS) {
+    const sectionEl = document.getElementById(`section-${id}`)
+    if (!sectionEl) continue
+    const expanded = sectionExpanded[id]
+    const info = panelSectionHeaderInfo(state, id)
+    const toggle = sectionEl.querySelector<HTMLButtonElement>('.section-toggle')
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(expanded))
+      toggle.setAttribute('aria-label', sectionToggleAriaLabel(language, expanded, info.title))
+    }
+    const body = sectionEl.querySelector<HTMLElement>('.section-body')
+    if (body && body.hidden !== !expanded) body.hidden = !expanded
+    sectionEl.setAttribute('data-collapsed', String(!expanded))
+    sectionEl.setAttribute('data-tone', info.tone)
+    setTextIfChanged(sectionEl.querySelector<HTMLElement>('.section-title'), info.title)
+    setTextIfChanged(sectionEl.querySelector<HTMLElement>('[data-section-summary]'), info.summary)
+    const attentionEl = sectionEl.querySelector<HTMLElement>('[data-section-attention]')
+    const showAttention = id === 'helper' && helperAttention
+    if (attentionEl) {
+      attentionEl.hidden = !showAttention
+      setTextIfChanged(attentionEl, showAttention ? t(language, 'section.expandHelperOnError') : '')
+    }
+    if (id === 'helper') sectionEl.setAttribute('data-attention', String(showAttention))
+  }
+
+  const finishedGroup = document.querySelector<HTMLElement>('.group[data-group="finished"]')
+  if (finishedGroup) {
+    const toggle = finishedGroup.querySelector<HTMLButtonElement>('[data-group-toggle]')
+    const body = finishedGroup.querySelector<HTMLElement>('.group-body')
+    const label = t(language, 'group.finished')
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(finishedExpanded))
+      toggle.setAttribute('aria-label', sectionToggleAriaLabel(language, finishedExpanded, label))
+    }
+    if (body && body.hidden !== !finishedExpanded) body.hidden = !finishedExpanded
+    finishedGroup.setAttribute('data-collapsed', String(!finishedExpanded))
+    const unread = unreadFinishedCount(state)
+    const badge = finishedGroup.querySelector<HTMLElement>('[data-finished-unread]')
+    if (badge) {
+      badge.hidden = unread === 0
+      setTextIfChanged(badge, unread > 0 ? t(language, 'section.unreadSummary', { count: unread }) : '')
+    }
+  }
+
+  const pathToggle = document.querySelector<HTMLButtonElement>('[data-path-toggle]')
+  if (pathToggle) {
+    const pathLabel = t(language, 'helper.pathLabel')
+    pathToggle.setAttribute('aria-expanded', String(advancedPathExpanded))
+    pathToggle.setAttribute(
+      'aria-label',
+      sectionToggleAriaLabel(language, advancedPathExpanded, pathLabel)
+    )
+    const body = document.getElementById('helper-path-body')
+    if (body && body.hidden !== !advancedPathExpanded) body.hidden = !advancedPathExpanded
+  }
+}
+
+/** Synchronizes collapse preferences/edges with state pushes and patches only
+ *  header attributes/text and body `hidden` in place (never rebuilds DOM). */
+export function syncCollapsibleHeaders(state: IslandStateView): void {
+  updateCollapsibleMemory(state)
+  applyCollapsibleDom(state)
+}
+
+export function togglePanelSection(id: PanelMainSectionId): void {
+  sectionExpanded[id] = !sectionExpanded[id]
+  if (id === 'helper') helperAttention = false
+  storeSectionPref(id, sectionExpanded[id])
+  const state = current ?? collapsibleDomState
+  if (state) applyCollapsibleDom(state)
+}
+
+function toggleFinishedGroup(): void {
+  finishedExpanded = !finishedExpanded
+  storeSectionPref('finished', finishedExpanded)
+  const state = current ?? collapsibleDomState
+  if (state) applyCollapsibleDom(state)
+}
+
+function toggleAdvancedPath(): void {
+  advancedPathExpanded = !advancedPathExpanded
+  storeSectionPref('advancedPath', advancedPathExpanded)
+  const state = current ?? collapsibleDomState
+  if (state) applyCollapsibleDom(state)
+}
+
+export function handleCollapsibleClick(target: HTMLElement | null): boolean {
+  if (!target || typeof target.closest !== 'function') return false
+  if (target.closest('[data-action]')) return false
+  const sectionBtn = target.closest('[data-section-toggle]') as HTMLElement | null
+  if (sectionBtn) {
+    const id = sectionBtn.getAttribute('data-section-toggle') as PanelMainSectionId | null
+    if (id && (PANEL_MAIN_SECTION_IDS as readonly string[]).includes(id)) {
+      togglePanelSection(id)
+      return true
+    }
+  }
+  if (target.closest('[data-group-toggle="finished"]')) {
+    toggleFinishedGroup()
+    return true
+  }
+  if (target.closest('[data-path-toggle]')) {
+    toggleAdvancedPath()
+    return true
+  }
+  return false
+}
+
+export function focusHelperSection(): void {
+  if (typeof document === 'undefined') return
+  const target = document.getElementById('helper-card') ?? document.getElementById('section-helper')
+  if (!target) return
+  if (!sectionExpanded.helper) {
+    sectionExpanded.helper = true
+    helperAttention = false
+    storeSectionPref('helper', true)
+    const state = current ?? collapsibleDomState
+    if (state) applyCollapsibleDom(state)
+  }
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' })
+}
+
+/** Resets module-level collapse state so tests can re-create the controller. */
+export function resetPanelCollapsibleState(): void {
+  memorySectionPrefs = {}
+  sectionPrefsLoaded = false
+  collapsibleReady = false
+  sectionExpanded.overview = true
+  sectionExpanded.settings = true
+  sectionExpanded.helper = false
+  finishedExpanded = false
+  advancedPathExpanded = false
+  prevHelperDegraded = false
+  prevUnreadFinished = 0
+  prevPathAutoOpen = false
+  helperAttention = false
+  collapsibleDomState = null
 }
 
 /** Current UI language, falling back to zh-CN before the first state arrives. */
@@ -326,10 +600,23 @@ function parsePanelElement(html: string): HTMLElement | null {
 function syncItemsHeader(card: HTMLElement, newCard: HTMLElement): void {
   const oldHeader = card.querySelector<HTMLElement>('.card-header')
   const newHeader = newCard.querySelector<HTMLElement>('.card-header')
+  if (!oldHeader && !newHeader) return
+  if (!oldHeader && newHeader) {
+    card.insertBefore(newHeader.cloneNode(true), card.firstChild)
+    return
+  }
+  if (oldHeader && !newHeader) {
+    oldHeader.remove()
+    return
+  }
   if (!oldHeader || !newHeader) return
   const oldSubtitle = oldHeader.querySelector<HTMLElement>('.card-subtitle')
   const newSubtitle = newHeader.querySelector<HTMLElement>('.card-subtitle')
-  if (oldSubtitle && newSubtitle && oldSubtitle.textContent !== newSubtitle.textContent) {
+  if (!oldSubtitle && newSubtitle) {
+    oldHeader.insertBefore(newSubtitle.cloneNode(true), oldHeader.firstChild)
+  } else if (oldSubtitle && !newSubtitle) {
+    oldSubtitle.remove()
+  } else if (oldSubtitle && newSubtitle && oldSubtitle.textContent !== newSubtitle.textContent) {
     oldSubtitle.textContent = newSubtitle.textContent
   }
   const oldButton = oldHeader.querySelector<HTMLButtonElement>('button[data-action="dismiss-all"]')
@@ -479,12 +766,17 @@ export function syncItemsSlot(
       }
       desiredRows.push(rowEl)
     }
-    const actualRows = Array.from(groupEl.querySelectorAll<HTMLElement>('.item'))
+    const rowContainer = groupEl.querySelector<HTMLElement>('.group-body') ?? groupEl
+    const actualRows = Array.from(rowContainer.querySelectorAll<HTMLElement>('.item'))
     if (
       actualRows.length !== desiredRows.length ||
       actualRows.some((el, index) => el !== desiredRows[index])
     ) {
-      reconcileChildOrder(groupEl, groupEl.querySelector<HTMLElement>('.group-head'), desiredRows)
+      reconcileChildOrder(
+        rowContainer,
+        rowContainer === groupEl ? groupEl.querySelector<HTMLElement>('.group-head') : null,
+        desiredRows
+      )
     }
   }
   keyedItemSnapshots = keyedItemRowSnapshots(state)
@@ -513,10 +805,11 @@ function render(): void {
   if (!skeletonMounted || !document.getElementById('slot-topbar')) {
     // First render mounts the fixed skeleton once; later state pushes only
     // replace the individual slot whose real content signature changed.
-    root.innerHTML = renderPanelSkeleton()
+    root.innerHTML = renderPanelSkeleton(uiLanguage())
     skeletonMounted = true
     for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot]
   }
+  updateCollapsibleMemory(current)
   const sections = renderPanelSections(current, {
     pending,
     notice,
@@ -525,7 +818,9 @@ function render(): void {
     now: Date.now(),
     remoteBotExpanded: remoteBotExpandedSet(remoteBotControl),
     remoteBotErrors: remoteBotErrorsRecord(remoteBotControl),
-    remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl)
+    remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl),
+    finishedExpanded,
+    advancedPathExpanded
   })
   const plan = planPanelSlotUpdates(sectionSignatures, sections, {
     skipSettings: sliderDragging
@@ -542,6 +837,7 @@ function render(): void {
       container.innerHTML = update.html
     }
   }
+  applyCollapsibleDom(current)
   tick()
   restoreFocus(activeId, selection)
 }
@@ -809,6 +1105,7 @@ async function resetPosition(): Promise<void> {
 
 async function savePath(): Promise<void> {
   const value = (pathDraft ?? current?.settings.helperBinaryPath ?? '').trim()
+  advancedPathExpanded = true
   await runAction('path', async () => {
     const result = await frame!.plugin.request('island.settings.update', { helperBinaryPath: value })
     adoptActionResult(result)
@@ -994,6 +1291,7 @@ function selectRemoteBotColor(key: string, color: string): void {
 function onClick(event: MouseEvent): void {
   const target = event.target as HTMLElement | null
   if (!target) return
+  if (handleCollapsibleClick(target)) return
   const actionEl = target.closest('[data-action]') as HTMLElement | null
   if (actionEl) {
     if (actionEl instanceof HTMLInputElement || actionEl instanceof HTMLSelectElement) return
@@ -1007,7 +1305,7 @@ function onClick(event: MouseEvent): void {
         dismissNotice()
         break
       case 'focus-helper':
-        document.getElementById('helper-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        focusHelperSection()
         break
       case 'retry-connect':
         void connect()

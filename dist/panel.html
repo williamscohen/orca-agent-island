@@ -62,6 +62,10 @@ html.light {
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html,
 body {
   margin: 0;
@@ -658,6 +662,225 @@ html.light .brand-mark {
   display: none;
 }
 
+/* ---------- collapsible sections ---------- */
+
+.panel-section,
+.section-body,
+.section-header {
+  min-width: 0;
+}
+
+.section-header {
+  margin: 0 0 8px;
+  padding: 0;
+  background: var(--orca-card, var(--ai-card-f));
+  color: var(--orca-card-foreground, var(--ai-fg-f));
+  border: 1px solid var(--orca-border, var(--ai-border-f));
+  border-radius: var(--orca-radius, 10px);
+  box-shadow: var(--ai-shadow);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.panel-section[data-collapsed='true'] .section-header {
+  margin-bottom: 0;
+}
+
+.section-header:hover {
+  border-color: color-mix(in srgb, var(--orca-primary, var(--ai-primary-f)) 35%, var(--orca-border, var(--ai-border-f)));
+}
+
+.section-toggle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 11px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.section-toggle:focus-visible,
+.group-toggle:focus-visible,
+.path-form-toggle:focus-visible {
+  outline: 2px solid var(--orca-ring, var(--orca-primary, var(--ai-primary-f)));
+  outline-offset: 1px;
+}
+
+.section-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  transition: transform 0.16s ease;
+}
+
+.section-toggle[aria-expanded='true'] .section-chevron,
+.group-toggle[aria-expanded='true'] .section-chevron,
+.path-form-toggle[aria-expanded='true'] .section-chevron {
+  transform: rotate(90deg);
+}
+
+.section-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  flex: none;
+}
+
+.section-summary {
+  flex: 0 1 auto;
+  margin-left: auto;
+  min-width: 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--orca-muted, var(--ai-muted-f));
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  font-size: 11px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.section-attention {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ai-danger);
+  background: var(--ai-danger-bg);
+  overflow-wrap: anywhere;
+}
+
+.panel-section[data-tone='warning'] .section-header {
+  border-color: color-mix(in srgb, var(--ai-warning) 36%, transparent);
+}
+
+.panel-section[data-tone='warning'] .section-title,
+.panel-section[data-tone='warning'] .section-summary {
+  color: var(--ai-warning);
+}
+
+.panel-section[data-tone='warning'] .section-summary {
+  background: var(--ai-warning-bg);
+}
+
+.panel-section[data-tone='danger'] .section-header {
+  border-color: color-mix(in srgb, var(--ai-danger) 40%, transparent);
+}
+
+.panel-section[data-tone='danger'] .section-title,
+.panel-section[data-tone='danger'] .section-summary {
+  color: var(--ai-danger);
+}
+
+.panel-section[data-tone='danger'] .section-summary {
+  background: var(--ai-danger-bg);
+}
+
+.panel-section[data-attention='true'] .section-header {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--ai-warning) 28%, transparent),
+    var(--ai-shadow);
+}
+
+.section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.panel-section #settings-card + #remote-card {
+  margin-top: 12px;
+}
+
+#items-card .items-meta-bar {
+  margin-bottom: 6px;
+  flex-wrap: nowrap;
+}
+
+.items-meta-note {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.items-meta-bar .btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.group-head-collapsible {
+  padding: 0;
+}
+
+.group-toggle,
+.path-form-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.group-toggle {
+  padding: 3px 4px;
+}
+
+.group-toggle:hover,
+.path-form-toggle:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+
+.group-toggle .section-chevron {
+  margin-left: -2px;
+}
+
+.group-toggle .item-dot {
+  margin-top: 0;
+}
+
+.group-unread-badge {
+  margin-left: auto;
+}
+
+.group-body,
+.path-form-body {
+  min-width: 0;
+}
+
+.path-form-head {
+  min-width: 0;
+}
+
+.path-form-toggle {
+  padding: 3px 4px;
+  margin: 0 0 4px;
+  color: var(--orca-foreground, var(--ai-fg-f));
+}
+
+.path-form-toggle .field-label {
+  margin-bottom: 0;
+}
+
 .item-dot {
   width: 8px;
   height: 8px;
@@ -1219,6 +1442,10 @@ html.light .brand-mark {
     animation: none;
   }
 
+  .section-chevron {
+    transition: none;
+  }
+
   * {
     transition: none !important;
   }
@@ -1264,6 +1491,14 @@ html.light .brand-mark {
 
   .card {
     padding: 12px 12px;
+  }
+
+  .section-toggle {
+    padding: 8px 9px;
+  }
+
+  .section-summary {
+    margin-left: 0;
   }
 
   .item {
@@ -1548,7 +1783,7 @@ html.light .brand-mark {
     "group.finished": "完工与失败",
     "items.empty": "岛上很安静：暂无正在运行、待确认或已完工的 Agent / Bot 条目。",
     "items.title": "实时概览",
-    "items.subtitleBot": " · 含 Orca Bot",
+    "items.subtitleBot": "含 Orca Bot",
     "items.dismissAll": "全部标为已读（{count}）",
     "settings.title": "悬浮岛控制",
     "sortMode.status-recent": "按状态与最近活跃",
@@ -1557,8 +1792,6 @@ html.light .brand-mark {
     "history.24h": "最近 24 小时",
     "history.7d": "最近 7 天",
     "history.all": "全部历史",
-    "settings.on": "已开启",
-    "settings.off": "已关闭",
     "settings.enableIsland": "启用悬浮岛",
     "settings.enableIslandHintOn": "总开关已开启；Helper 运行时按显示时机自动显隐。",
     "settings.enableIslandHintOff": "已关闭：不显示桌面悬浮窗，状态栏、控制台与系统通知仍可用。",
@@ -1622,6 +1855,15 @@ html.light .brand-mark {
     "helper.restart": "重启 Helper",
     "helper.redetect": "重新检测 / 启动 Helper",
     "helper.pathLabel": "自定义 Helper 路径（高级）",
+    "section.collapse": "收起",
+    "section.expand": "展开",
+    "section.overviewSummary": "{total} 个条目 · 待确认 {needsYou}",
+    "section.settingsSummaryOn": "已开启 · {percent}%",
+    "section.settingsSummaryOff": "已关闭 · {percent}%",
+    "section.helperSummary": "{summary} · v{version}",
+    "section.unreadSummary": "{count} 条未读",
+    "section.expandHelperOnError": "Helper 出现异常，已展开详情",
+    "section.toggleAriaLabel": "{action}{label}",
     "helper.pathPlaceholder": "例如 C:\\Tools\\orca-agent-island-helper.exe 或 /usr/local/bin/orca-agent-island-helper",
     "helper.savePath": "保存路径",
     "helper.clear": "清除",
@@ -1908,8 +2150,6 @@ html.light .brand-mark {
     "item.tokens.other": "{count} tokens",
     "item.messages.one": "{count} 条消息",
     "item.messages.other": "{count} 条消息",
-    "items.subtitle.one": "{total} 个条目",
-    "items.subtitle.other": "{total} 个条目",
     "bot.monitored.bots.one": "已监控 {bots} 个 Bot",
     "bot.monitored.bots.other": "已监控 {bots} 个 Bot",
     "bot.monitored.items.one": "{items} 条可见事项",
@@ -2008,7 +2248,7 @@ html.light .brand-mark {
     "group.finished": "Done & failed",
     "items.empty": "All quiet on the island: no working, blocked or finished Agent / Bot items yet.",
     "items.title": "Live overview",
-    "items.subtitleBot": " · incl. Orca Bot",
+    "items.subtitleBot": "incl. Orca Bot",
     "items.dismissAll": "Mark all read ({count})",
     "settings.title": "Island controls",
     "sortMode.status-recent": "Status & recent activity",
@@ -2017,8 +2257,6 @@ html.light .brand-mark {
     "history.24h": "Last 24 hours",
     "history.7d": "Last 7 days",
     "history.all": "All history",
-    "settings.on": "On",
-    "settings.off": "Off",
     "settings.enableIsland": "Enable floating island",
     "settings.enableIslandHintOn": "Master switch is on; while the helper runs the island follows the visibility mode.",
     "settings.enableIslandHintOff": "Off: no floating window is shown; the status bar, console and system notifications still work.",
@@ -2082,6 +2320,15 @@ html.light .brand-mark {
     "helper.restart": "Restart helper",
     "helper.redetect": "Re-detect / start helper",
     "helper.pathLabel": "Custom helper path (advanced)",
+    "section.collapse": "Collapse",
+    "section.expand": "Expand",
+    "section.overviewSummary": "{total} items · Needs you {needsYou}",
+    "section.settingsSummaryOn": "On · {percent}%",
+    "section.settingsSummaryOff": "Off · {percent}%",
+    "section.helperSummary": "{summary} · v{version}",
+    "section.unreadSummary": "{count} unread",
+    "section.expandHelperOnError": "Helper error details expanded",
+    "section.toggleAriaLabel": "{action} {label}",
     "helper.pathPlaceholder": "e.g. C:\\Tools\\orca-agent-island-helper.exe or /usr/local/bin/orca-agent-island-helper",
     "helper.savePath": "Save path",
     "helper.clear": "Clear",
@@ -2368,8 +2615,6 @@ html.light .brand-mark {
     "item.tokens.other": "{count} tokens",
     "item.messages.one": "{count} message",
     "item.messages.other": "{count} messages",
-    "items.subtitle.one": "{total} item",
-    "items.subtitle.other": "{total} items",
     "bot.monitored.bots.one": "Monitoring {bots} bot",
     "bot.monitored.bots.other": "Monitoring {bots} bots",
     "bot.monitored.items.one": "{items} visible item",
@@ -2468,7 +2713,7 @@ html.light .brand-mark {
     "group.finished": "완료 및 실패",
     "items.empty": "플로팅 아일랜드가 조용합니다. 현재 실행 중이거나 확인이 필요하거나 완료된 Agent / Bot 항목이 없습니다.",
     "items.title": "실시간 개요",
-    "items.subtitleBot": " · Orca Bot 포함",
+    "items.subtitleBot": "Orca Bot 포함",
     "items.dismissAll": "모두 읽음으로 표시({count})",
     "settings.title": "플로팅 아일랜드 제어",
     "sortMode.status-recent": "상태 및 최근 활동순",
@@ -2477,8 +2722,6 @@ html.light .brand-mark {
     "history.24h": "최근 24시간",
     "history.7d": "최근 7일",
     "history.all": "전체 기록",
-    "settings.on": "켜짐",
-    "settings.off": "꺼짐",
     "settings.enableIsland": "플로팅 아일랜드 사용",
     "settings.enableIslandHintOn": "마스터 스위치가 켜져 있습니다. Helper 실행 중에는 표시 시점에 따라 자동으로 표시/숨김됩니다.",
     "settings.enableIslandHintOff": "꺼짐: 데스크톱 플로팅 창을 표시하지 않습니다. 상태 표시줄, 콘솔 및 시스템 알림은 계속 사용할 수 있습니다.",
@@ -2542,6 +2785,15 @@ html.light .brand-mark {
     "helper.restart": "Helper 재시작",
     "helper.redetect": "다시 감지 / Helper 시작",
     "helper.pathLabel": "사용자 지정 Helper 경로(고급)",
+    "section.collapse": "접기",
+    "section.expand": "펼치기",
+    "section.overviewSummary": "항목 {total}개 · 처리 필요 {needsYou}개",
+    "section.settingsSummaryOn": "켜짐 · {percent}%",
+    "section.settingsSummaryOff": "꺼짐 · {percent}%",
+    "section.helperSummary": "{summary} · v{version}",
+    "section.unreadSummary": "읽지 않음 {count}개",
+    "section.expandHelperOnError": "Helper 오류 세부 정보가 펼쳐졌습니다",
+    "section.toggleAriaLabel": "{label} {action}",
     "helper.pathPlaceholder": "예: C:\\Tools\\orca-agent-island-helper.exe 또는 /usr/local/bin/orca-agent-island-helper",
     "helper.savePath": "경로 저장",
     "helper.clear": "지우기",
@@ -2828,8 +3080,6 @@ html.light .brand-mark {
     "item.tokens.other": "{count} 토큰",
     "item.messages.one": "메시지 {count}개",
     "item.messages.other": "메시지 {count}개",
-    "items.subtitle.one": "{total}개 항목",
-    "items.subtitle.other": "{total}개 항목",
     "bot.monitored.bots.one": "Bot {bots}개 모니터링 중",
     "bot.monitored.bots.other": "Bot {bots}개 모니터링 중",
     "bot.monitored.items.one": "표시 항목 {items}개",
@@ -2928,7 +3178,7 @@ html.light .brand-mark {
     "group.finished": "完了と失敗",
     "items.empty": "アイランドは静かです：実行中・要確認・完了済みの Agent / Bot 項目はありません。",
     "items.title": "リアルタイム概要",
-    "items.subtitleBot": " · Orca Bot 含む",
+    "items.subtitleBot": "Orca Bot 含む",
     "items.dismissAll": "すべて既読にする（{count}）",
     "settings.title": "フローティングアイランドの制御",
     "sortMode.status-recent": "ステータスと最近のアクティビティ順",
@@ -2937,8 +3187,6 @@ html.light .brand-mark {
     "history.24h": "直近 24 時間",
     "history.7d": "直近 7 日",
     "history.all": "すべての履歴",
-    "settings.on": "オン",
-    "settings.off": "オフ",
     "settings.enableIsland": "フローティングアイランドを有効化",
     "settings.enableIslandHintOn": "マスタースイッチはオンです。ヘルパー実行中は表示タイミングに従って自動で表示・非表示になります。",
     "settings.enableIslandHintOff": "オフ：デスクトップのフローティングウィンドウを表示しません。ステータスバー、コンソール、システム通知は引き続き利用できます。",
@@ -3002,6 +3250,15 @@ html.light .brand-mark {
     "helper.restart": "ヘルパーを再起動",
     "helper.redetect": "再検出 / ヘルパーを起動",
     "helper.pathLabel": "カスタムヘルパーパス（詳細設定）",
+    "section.collapse": "折りたたむ",
+    "section.expand": "展開",
+    "section.overviewSummary": "{total} 件 · 要対応 {needsYou} 件",
+    "section.settingsSummaryOn": "オン · {percent}%",
+    "section.settingsSummaryOff": "オフ · {percent}%",
+    "section.helperSummary": "{summary} · v{version}",
+    "section.unreadSummary": "未読 {count} 件",
+    "section.expandHelperOnError": "ヘルパーのエラー詳細を展開しました",
+    "section.toggleAriaLabel": "{label} {action}",
     "helper.pathPlaceholder": "例：C:\\Tools\\orca-agent-island-helper.exe または /usr/local/bin/orca-agent-island-helper",
     "helper.savePath": "パスを保存",
     "helper.clear": "クリア",
@@ -3288,8 +3545,6 @@ html.light .brand-mark {
     "item.tokens.other": "{count} トークン",
     "item.messages.one": "{count} 件のメッセージ",
     "item.messages.other": "{count} 件のメッセージ",
-    "items.subtitle.one": "{total} 件",
-    "items.subtitle.other": "{total} 件",
     "bot.monitored.bots.one": "Bot {bots} 件を監視中",
     "bot.monitored.bots.other": "Bot {bots} 件を監視中",
     "bot.monitored.items.one": "表示項目 {items} 件",
@@ -3629,24 +3884,6 @@ html.light .brand-mark {
   function phaseLabel(phase, language = "zh-CN") {
     const label = phaseLabelIn(phase, language);
     return label || phase;
-  }
-  function phaseTone(phase) {
-    switch (phase) {
-      case "running":
-        return "success";
-      case "ready":
-      case "starting":
-      case "downloading":
-      case "verifying":
-        return "accent";
-      case "error":
-        return "danger";
-      case "stopped":
-        return "warning";
-      case "idle":
-      default:
-        return "neutral";
-    }
   }
   function parseScaleInputValue(raw, fallback = DEFAULT_ISLAND_SCALE) {
     const trimmed = raw.trim();
@@ -4152,6 +4389,51 @@ html.light .brand-mark {
   }
 
   // src/panel/render.ts
+  var PANEL_MAIN_SECTION_IDS = ["overview", "settings", "helper"];
+  var CHEVRON_SVG = '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5"/></svg>';
+  function sectionToggleAriaLabel(language, expanded, label) {
+    return t(language, "section.toggleAriaLabel", {
+      action: t(language, expanded ? "section.collapse" : "section.expand"),
+      label
+    });
+  }
+  function helperPanelTone(state) {
+    const h = state.helper;
+    if (h.phase === "error" || !h.supported) return "danger";
+    const busy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
+    if (state.degraded || !h.running && !busy) return "warning";
+    return "neutral";
+  }
+  function isHelperDegradedForPanel(state) {
+    return helperPanelTone(state) !== "neutral";
+  }
+  function panelSectionHeaderInfo(state, id) {
+    const language = languageOf(state);
+    if (id === "overview") {
+      return {
+        title: t(language, "items.title"),
+        summary: t(language, "section.overviewSummary", {
+          total: state.counts.total,
+          needsYou: state.counts.needsYou
+        }),
+        tone: "neutral"
+      };
+    }
+    if (id === "settings") {
+      const rawScale = state.settings.islandScale;
+      const scale = typeof rawScale === "number" && Number.isFinite(rawScale) && rawScale >= MIN_ISLAND_SCALE && rawScale <= MAX_ISLAND_SCALE ? rawScale : DEFAULT_ISLAND_SCALE;
+      return {
+        title: t(language, "settings.title"),
+        summary: t(language, state.islandVisible ? "section.settingsSummaryOn" : "section.settingsSummaryOff", {
+          percent: Math.round(scale * 100)
+        }),
+        tone: "neutral"
+      };
+    }
+    const base = helperSummary(state.helper, language);
+    const summary = state.helper.helperVersion ? t(language, "section.helperSummary", { summary: base, version: state.helper.helperVersion }) : base;
+    return { title: t(language, "helper.title"), summary, tone: helperPanelTone(state) };
+  }
   var EMPTY_PENDING = /* @__PURE__ */ new Set();
   function languageOf(state) {
     return normalizeLanguage(state.settings?.language);
@@ -4447,24 +4729,52 @@ html.light .brand-mark {
       }
     ];
   }
-  function renderGroup(title, tone, items, state, groupKey) {
+  function renderGroup(title, tone, items, state, groupKey, finishedExpanded2) {
     if (items.length === 0) return "";
+    const rowsHtml = items.map((item) => renderItem(item, state)).join("");
+    if (groupKey === "finished") {
+      const language = languageOf(state);
+      const unreadCount = items.filter(isUnreadFinished).length;
+      const expanded = finishedExpanded2 ?? unreadCount > 0;
+      const label = t(language, "group.finished");
+      return `<div class="group group-collapsible" data-group="finished" data-collapsed="${!expanded}">
+    <div class="group-head group-head-collapsible">
+      <button type="button" class="group-toggle" data-group-toggle="finished" aria-expanded="${expanded}" aria-controls="finished-group-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, expanded, label))}">
+        <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+        <span class="item-dot" data-tone="${escapeHtml(tone)}"></span>
+        <span class="group-title">${escapeHtml(label)}</span>
+        <span class="group-count">${escapeHtml(items.length)}</span>
+        <span class="badge group-unread-badge" data-tone="success" data-finished-unread${unreadCount > 0 ? "" : " hidden"}>${escapeHtml(t(language, "section.unreadSummary", { count: unreadCount }))}</span>
+      </button>
+    </div>
+    <div class="group-body" id="finished-group-body"${expanded ? "" : " hidden"}>${rowsHtml}</div>
+  </div>`;
+    }
     return `<div class="group"${groupKey ? ` data-group="${groupKey}"` : ""}>
     <div class="group-head"><span class="item-dot" data-tone="${tone}"></span>${escapeHtml(title)}<span class="group-count">${escapeHtml(items.length)}</span></div>
-    ${items.map((item) => renderItem(item, state)).join("")}
+    ${rowsHtml}
   </div>`;
   }
-  function renderItems(state, pending2 = EMPTY_PENDING) {
+  function renderItems(state, pending2 = EMPTY_PENDING, options = {}) {
     const language = languageOf(state);
     const groups = panelItemGroups(state);
     const unreadTotal = state.items.filter(isUnreadFinished).length;
-    const subtitle = `${tPlural(language, state.counts.total, "items.subtitle.one", "items.subtitle.other", { total: state.counts.total })}${state.botMonitor.enabled ? t(language, "items.subtitleBot") : ""}`;
-    const body = state.items.length === 0 ? `<div class="empty">${escapeHtml(t(language, "items.empty"))}</div>` : groups.map((group) => renderGroup(group.title, group.tone, group.items, state, group.key)).join("");
+    const showMetaBar = state.botMonitor.enabled || unreadTotal > 0;
+    const body = state.items.length === 0 ? `<div class="empty">${escapeHtml(t(language, "items.empty"))}</div>` : groups.map(
+      (group) => renderGroup(
+        group.title,
+        group.tone,
+        group.items,
+        state,
+        group.key,
+        group.key === "finished" ? options.finishedExpanded : void 0
+      )
+    ).join("");
     return `<section class="card" id="items-card">
-    <div class="card-header">
-      <div class="card-title">${icon("list", 14)}${escapeHtml(t(language, "items.title"))} <span class="card-subtitle">${escapeHtml(subtitle)}</span></div>
+    ${showMetaBar ? `<div class="card-header items-meta-bar">
+      ${state.botMonitor.enabled ? `<span class="card-subtitle items-meta-note">${escapeHtml(t(language, "items.subtitleBot"))}</span>` : ""}
       ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending2.has("dismiss-all") ? "disabled" : ""}>${escapeHtml(t(language, "items.dismissAll", { count: unreadTotal }))}</button>` : ""}
-    </div>
+    </div>` : ""}
     ${body}
   </section>`;
   }
@@ -4567,10 +4877,6 @@ html.light .brand-mark {
     const scaleIsDefault = scalePct === Math.round(DEFAULT_ISLAND_SCALE * 100);
     const positionResetPending = pending2.has("position-reset");
     return `<section class="card" id="settings-card">
-    <div class="card-header">
-      <div class="card-title">${icon("settings", 14)}${escapeHtml(t(language, "settings.title"))}</div>
-      <span class="pill" data-tone="${state.islandVisible ? "accent" : "neutral"}"><span class="pill-dot"></span>${escapeHtml(state.islandVisible ? t(language, "settings.on") : t(language, "settings.off"))}</span>
-    </div>
     <div class="setting-row">
       <div class="setting-text">
         <div class="setting-label">${escapeHtml(t(language, "settings.enableIsland"))}</div>
@@ -4701,11 +5007,9 @@ html.light .brand-mark {
     const downloadDisabled = downloadPending || pathPending || !h.supported;
     const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported;
     const pathHint = `${t(language, "helper.pathHint")}${pathDirty2 ? t(language, "helper.pathDirty") : ""}`;
+    const pathExpanded = options.pathExpanded ?? (pathDirty2 || pathValue.trim() !== "");
+    const pathLabel = t(language, "helper.pathLabel");
     return `<section class="card" id="helper-card">
-    <div class="card-header">
-      <div class="card-title">${icon("shield", 14)}${escapeHtml(t(language, "helper.title"))}</div>
-      <span class="badge" data-tone="${phaseTone(h.phase)}">${escapeHtml(phaseLabel(h.phase, language))}</span>
-    </div>
     <div class="helper-status-line">
       <span class="helper-summary">${escapeHtml(helperSummary(h, language))}</span>
       ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${escapeHtml(h.pid)}</span>` : ""}
@@ -4726,13 +5030,20 @@ html.light .brand-mark {
       <button class="btn" type="button" data-action="helper-restart" ${restartDisabled ? "disabled" : ""}>${icon("restart", 14)}${escapeHtml(restartPending ? t(language, "helper.processing") : h.running ? t(language, "helper.restart") : t(language, "helper.redetect"))}</button>
     </div>
     <div class="path-form">
-      <label class="field-label" for="helper-path-input">${escapeHtml(t(language, "helper.pathLabel"))}</label>
-      <div class="path-row">
-        <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="${escapeHtml(t(language, "helper.pathPlaceholder"))}" value="${escapeHtml(pathValue)}" ${pathPending ? "disabled" : ""}>
-        <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? "disabled" : ""}>${escapeHtml(t(language, "helper.savePath"))}</button>
-        ${pathValue.trim() !== "" ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? "disabled" : ""}>${escapeHtml(t(language, "helper.clear"))}</button>` : ""}
+      <div class="path-form-head">
+        <button type="button" class="path-form-toggle" data-path-toggle="true" aria-expanded="${pathExpanded}" aria-controls="helper-path-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, pathExpanded, pathLabel))}">
+          <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+          <span class="field-label">${escapeHtml(pathLabel)}</span>
+        </button>
       </div>
-      <div class="field-hint">${escapeHtml(pathHint)}</div>
+      <div class="path-form-body" id="helper-path-body"${pathExpanded ? "" : " hidden"}>
+        <div class="path-row">
+          <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(pathLabel)}" placeholder="${escapeHtml(t(language, "helper.pathPlaceholder"))}" value="${escapeHtml(pathValue)}" ${pathPending ? "disabled" : ""}>
+          <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? "disabled" : ""}>${escapeHtml(t(language, "helper.savePath"))}</button>
+          ${pathValue.trim() !== "" ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? "disabled" : ""}>${escapeHtml(t(language, "helper.clear"))}</button>` : ""}
+        </div>
+        <div class="field-hint">${escapeHtml(pathHint)}</div>
+      </div>
     </div>
     <div class="hint-box"><strong>${escapeHtml(t(language, "helper.degradedStrong"))}</strong>${escapeHtml(t(language, "helper.degradedText"))}</div>
   </section>`;
@@ -4885,19 +5196,34 @@ html.light .brand-mark {
   var PANEL_FOOTER_HTML = `<div class="footer-note">${escapeHtml(
     t("zh-CN", "footer.privacy")
   )}</div>`;
-  function renderPanelSkeleton() {
+  function renderSectionShell(id, expanded, bodyHtml, language) {
+    const info = id === "overview" ? t(language, "items.title") : id === "settings" ? t(language, "settings.title") : t(language, "helper.title");
+    return `<section class="panel-section" id="section-${id}" data-section-id="${id}" data-collapsed="${!expanded}" data-tone="neutral">
+      <h2 class="section-header">
+        <button type="button" class="section-toggle" data-section-toggle="${id}" aria-expanded="${expanded}" aria-controls="section-${id}-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, expanded, info))}">
+          <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+          <span class="section-title">${escapeHtml(info)}</span>
+          <span class="section-summary" data-section-summary="${id}"></span>
+          <span class="section-attention" data-section-attention="${id}" hidden></span>
+        </button>
+      </h2>
+      <div id="section-${id}-body" class="section-body"${expanded ? "" : " hidden"}>
+        ${bodyHtml}
+      </div>
+    </section>`;
+  }
+  function renderPanelSkeleton(language = DEFAULT_UI_LANGUAGE) {
     return `<div id="panel-skeleton">
     <div id="slot-topbar"></div>
     <div id="slot-notice"></div>
     <div id="slot-banner"></div>
     <div class="layout">
       <div class="col">
-        <div id="slot-kpis"></div>
-        <div id="slot-items"></div>
+        ${renderSectionShell("overview", true, '<div id="slot-kpis"></div>\n        <div id="slot-items"></div>', language)}
       </div>
       <div class="col">
-        <div id="slot-settings"></div>
-        <div id="slot-helper"></div>
+        ${renderSectionShell("settings", true, '<div id="slot-settings"></div>', language)}
+        ${renderSectionShell("helper", false, '<div id="slot-helper"></div>', language)}
       </div>
     </div>
     <div id="slot-footer"></div>
@@ -4925,9 +5251,14 @@ html.light .brand-mark {
       "slot-notice": renderNotice(notice2, language),
       "slot-banner": state.degraded ? renderBanner(language) : "",
       "slot-kpis": renderKpis(state),
-      "slot-items": renderItems(state, pending2),
+      "slot-items": renderItems(state, pending2, { finishedExpanded: context.finishedExpanded }),
       "slot-settings": `${renderSettings(state, { pending: pending2, pathDirty: pathDirty2, now })}${renderRemoteServers(state, remoteOptions)}`,
-      "slot-helper": renderHelper(state, { pending: pending2, pathDraft: pathDraft2, pathDirty: pathDirty2 }),
+      "slot-helper": renderHelper(state, {
+        pending: pending2,
+        pathDraft: pathDraft2,
+        pathDirty: pathDirty2,
+        pathExpanded: context.advancedPathExpanded
+      }),
       "slot-footer": renderFooter(language)
     };
   }
@@ -5389,6 +5720,238 @@ html.light .brand-mark {
     } catch {
     }
   }
+  var PANEL_SECTIONS_STORAGE_KEY = "agentIslandPanelSections.v1";
+  var SECTION_PREF_KEYS = ["overview", "settings", "helper", "finished", "advancedPath"];
+  function sanitizeSectionPrefs(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const record = value;
+    const prefs = {};
+    for (const key of SECTION_PREF_KEYS) {
+      if (typeof record[key] === "boolean") prefs[key] = record[key];
+    }
+    return prefs;
+  }
+  function readPanelSectionPrefs() {
+    try {
+      const raw = globalThis.localStorage?.getItem(PANEL_SECTIONS_STORAGE_KEY);
+      if (!raw) return {};
+      return sanitizeSectionPrefs(JSON.parse(raw));
+    } catch {
+      return {};
+    }
+  }
+  function writePanelSectionPrefs(prefs) {
+    try {
+      globalThis.localStorage?.setItem(
+        PANEL_SECTIONS_STORAGE_KEY,
+        JSON.stringify(sanitizeSectionPrefs(prefs))
+      );
+    } catch {
+    }
+  }
+  var memorySectionPrefs = {};
+  var sectionPrefsLoaded = false;
+  var collapsibleReady = false;
+  var sectionExpanded = {
+    overview: true,
+    settings: true,
+    helper: false
+  };
+  var finishedExpanded = false;
+  var advancedPathExpanded = false;
+  var prevHelperDegraded = false;
+  var prevUnreadFinished = 0;
+  var prevPathAutoOpen = false;
+  var helperAttention = false;
+  var collapsibleDomState = null;
+  function loadSectionPrefs() {
+    if (!sectionPrefsLoaded) {
+      memorySectionPrefs = readPanelSectionPrefs();
+      sectionPrefsLoaded = true;
+    }
+    return memorySectionPrefs;
+  }
+  function storeSectionPref(key, value) {
+    memorySectionPrefs = { ...loadSectionPrefs(), [key]: value };
+    writePanelSectionPrefs(memorySectionPrefs);
+  }
+  function unreadFinishedCount(state) {
+    return state.items.filter(isUnreadFinished).length;
+  }
+  function pathAutoOpenCondition(state) {
+    const savedPath = state.settings.helperBinaryPath.trim();
+    const draftPath = (pathDraft ?? savedPath).trim();
+    const customPathError = state.helper.lastError !== null && (state.helper.source === "custom" || savedPath !== "");
+    return pathDirty || draftPath !== "" || customPathError;
+  }
+  function initCollapsibleState(state) {
+    const prefs = loadSectionPrefs();
+    sectionExpanded.overview = prefs.overview ?? true;
+    sectionExpanded.settings = prefs.settings ?? true;
+    sectionExpanded.helper = prefs.helper ?? isHelperDegradedForPanel(state);
+    finishedExpanded = prefs.finished ?? unreadFinishedCount(state) > 0;
+    advancedPathExpanded = prefs.advancedPath ?? pathAutoOpenCondition(state);
+    prevHelperDegraded = isHelperDegradedForPanel(state);
+    prevUnreadFinished = unreadFinishedCount(state);
+    prevPathAutoOpen = pathAutoOpenCondition(state);
+    helperAttention = false;
+    collapsibleReady = true;
+    collapsibleDomState = state;
+  }
+  function updateCollapsibleMemory(state) {
+    collapsibleDomState = state;
+    if (!collapsibleReady) {
+      initCollapsibleState(state);
+      return;
+    }
+    const helperDegraded = isHelperDegradedForPanel(state);
+    if (helperDegraded && !prevHelperDegraded) {
+      sectionExpanded.helper = true;
+      helperAttention = true;
+    } else if (!helperDegraded) {
+      helperAttention = false;
+    }
+    prevHelperDegraded = helperDegraded;
+    const unreadNow = unreadFinishedCount(state);
+    if (unreadNow > prevUnreadFinished) finishedExpanded = true;
+    prevUnreadFinished = unreadNow;
+    const pathNow = pathAutoOpenCondition(state);
+    if (pathNow && !prevPathAutoOpen) advancedPathExpanded = true;
+    prevPathAutoOpen = pathNow;
+  }
+  function setTextIfChanged(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+  function applyCollapsibleDom(state) {
+    if (typeof document === "undefined") return;
+    const language = normalizeLanguage(state.settings.language);
+    for (const id of PANEL_MAIN_SECTION_IDS) {
+      const sectionEl = document.getElementById(`section-${id}`);
+      if (!sectionEl) continue;
+      const expanded = sectionExpanded[id];
+      const info = panelSectionHeaderInfo(state, id);
+      const toggle = sectionEl.querySelector(".section-toggle");
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", String(expanded));
+        toggle.setAttribute("aria-label", sectionToggleAriaLabel(language, expanded, info.title));
+      }
+      const body = sectionEl.querySelector(".section-body");
+      if (body && body.hidden !== !expanded) body.hidden = !expanded;
+      sectionEl.setAttribute("data-collapsed", String(!expanded));
+      sectionEl.setAttribute("data-tone", info.tone);
+      setTextIfChanged(sectionEl.querySelector(".section-title"), info.title);
+      setTextIfChanged(sectionEl.querySelector("[data-section-summary]"), info.summary);
+      const attentionEl = sectionEl.querySelector("[data-section-attention]");
+      const showAttention = id === "helper" && helperAttention;
+      if (attentionEl) {
+        attentionEl.hidden = !showAttention;
+        setTextIfChanged(attentionEl, showAttention ? t(language, "section.expandHelperOnError") : "");
+      }
+      if (id === "helper") sectionEl.setAttribute("data-attention", String(showAttention));
+    }
+    const finishedGroup = document.querySelector('.group[data-group="finished"]');
+    if (finishedGroup) {
+      const toggle = finishedGroup.querySelector("[data-group-toggle]");
+      const body = finishedGroup.querySelector(".group-body");
+      const label = t(language, "group.finished");
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", String(finishedExpanded));
+        toggle.setAttribute("aria-label", sectionToggleAriaLabel(language, finishedExpanded, label));
+      }
+      if (body && body.hidden !== !finishedExpanded) body.hidden = !finishedExpanded;
+      finishedGroup.setAttribute("data-collapsed", String(!finishedExpanded));
+      const unread = unreadFinishedCount(state);
+      const badge = finishedGroup.querySelector("[data-finished-unread]");
+      if (badge) {
+        badge.hidden = unread === 0;
+        setTextIfChanged(badge, unread > 0 ? t(language, "section.unreadSummary", { count: unread }) : "");
+      }
+    }
+    const pathToggle = document.querySelector("[data-path-toggle]");
+    if (pathToggle) {
+      const pathLabel = t(language, "helper.pathLabel");
+      pathToggle.setAttribute("aria-expanded", String(advancedPathExpanded));
+      pathToggle.setAttribute(
+        "aria-label",
+        sectionToggleAriaLabel(language, advancedPathExpanded, pathLabel)
+      );
+      const body = document.getElementById("helper-path-body");
+      if (body && body.hidden !== !advancedPathExpanded) body.hidden = !advancedPathExpanded;
+    }
+  }
+  function syncCollapsibleHeaders(state) {
+    updateCollapsibleMemory(state);
+    applyCollapsibleDom(state);
+  }
+  function togglePanelSection(id) {
+    sectionExpanded[id] = !sectionExpanded[id];
+    if (id === "helper") helperAttention = false;
+    storeSectionPref(id, sectionExpanded[id]);
+    const state = current ?? collapsibleDomState;
+    if (state) applyCollapsibleDom(state);
+  }
+  function toggleFinishedGroup() {
+    finishedExpanded = !finishedExpanded;
+    storeSectionPref("finished", finishedExpanded);
+    const state = current ?? collapsibleDomState;
+    if (state) applyCollapsibleDom(state);
+  }
+  function toggleAdvancedPath() {
+    advancedPathExpanded = !advancedPathExpanded;
+    storeSectionPref("advancedPath", advancedPathExpanded);
+    const state = current ?? collapsibleDomState;
+    if (state) applyCollapsibleDom(state);
+  }
+  function handleCollapsibleClick(target) {
+    if (!target || typeof target.closest !== "function") return false;
+    if (target.closest("[data-action]")) return false;
+    const sectionBtn = target.closest("[data-section-toggle]");
+    if (sectionBtn) {
+      const id = sectionBtn.getAttribute("data-section-toggle");
+      if (id && PANEL_MAIN_SECTION_IDS.includes(id)) {
+        togglePanelSection(id);
+        return true;
+      }
+    }
+    if (target.closest('[data-group-toggle="finished"]')) {
+      toggleFinishedGroup();
+      return true;
+    }
+    if (target.closest("[data-path-toggle]")) {
+      toggleAdvancedPath();
+      return true;
+    }
+    return false;
+  }
+  function focusHelperSection() {
+    if (typeof document === "undefined") return;
+    const target = document.getElementById("helper-card") ?? document.getElementById("section-helper");
+    if (!target) return;
+    if (!sectionExpanded.helper) {
+      sectionExpanded.helper = true;
+      helperAttention = false;
+      storeSectionPref("helper", true);
+      const state = current ?? collapsibleDomState;
+      if (state) applyCollapsibleDom(state);
+    }
+    const reducedMotion = typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+  }
+  function resetPanelCollapsibleState() {
+    memorySectionPrefs = {};
+    sectionPrefsLoaded = false;
+    collapsibleReady = false;
+    sectionExpanded.overview = true;
+    sectionExpanded.settings = true;
+    sectionExpanded.helper = false;
+    finishedExpanded = false;
+    advancedPathExpanded = false;
+    prevHelperDegraded = false;
+    prevUnreadFinished = 0;
+    prevPathAutoOpen = false;
+    helperAttention = false;
+    collapsibleDomState = null;
+  }
   function uiLanguage() {
     return normalizeLanguage(current?.settings.language ?? readCachedLanguage());
   }
@@ -5534,10 +6097,23 @@ html.light .brand-mark {
   function syncItemsHeader(card, newCard) {
     const oldHeader = card.querySelector(".card-header");
     const newHeader = newCard.querySelector(".card-header");
+    if (!oldHeader && !newHeader) return;
+    if (!oldHeader && newHeader) {
+      card.insertBefore(newHeader.cloneNode(true), card.firstChild);
+      return;
+    }
+    if (oldHeader && !newHeader) {
+      oldHeader.remove();
+      return;
+    }
     if (!oldHeader || !newHeader) return;
     const oldSubtitle = oldHeader.querySelector(".card-subtitle");
     const newSubtitle = newHeader.querySelector(".card-subtitle");
-    if (oldSubtitle && newSubtitle && oldSubtitle.textContent !== newSubtitle.textContent) {
+    if (!oldSubtitle && newSubtitle) {
+      oldHeader.insertBefore(newSubtitle.cloneNode(true), oldHeader.firstChild);
+    } else if (oldSubtitle && !newSubtitle) {
+      oldSubtitle.remove();
+    } else if (oldSubtitle && newSubtitle && oldSubtitle.textContent !== newSubtitle.textContent) {
       oldSubtitle.textContent = newSubtitle.textContent;
     }
     const oldButton = oldHeader.querySelector('button[data-action="dismiss-all"]');
@@ -5661,9 +6237,14 @@ html.light .brand-mark {
         }
         desiredRows.push(rowEl);
       }
-      const actualRows = Array.from(groupEl.querySelectorAll(".item"));
+      const rowContainer = groupEl.querySelector(".group-body") ?? groupEl;
+      const actualRows = Array.from(rowContainer.querySelectorAll(".item"));
       if (actualRows.length !== desiredRows.length || actualRows.some((el, index) => el !== desiredRows[index])) {
-        reconcileChildOrder(groupEl, groupEl.querySelector(".group-head"), desiredRows);
+        reconcileChildOrder(
+          rowContainer,
+          rowContainer === groupEl ? groupEl.querySelector(".group-head") : null,
+          desiredRows
+        );
       }
     }
     keyedItemSnapshots = keyedItemRowSnapshots(state);
@@ -5686,10 +6267,11 @@ html.light .brand-mark {
       return;
     }
     if (!skeletonMounted || !document.getElementById("slot-topbar")) {
-      root.innerHTML = renderPanelSkeleton();
+      root.innerHTML = renderPanelSkeleton(uiLanguage());
       skeletonMounted = true;
       for (const slot of PANEL_SLOT_IDS) delete sectionSignatures[slot];
     }
+    updateCollapsibleMemory(current);
     const sections = renderPanelSections(current, {
       pending,
       notice,
@@ -5698,7 +6280,9 @@ html.light .brand-mark {
       now: Date.now(),
       remoteBotExpanded: remoteBotExpandedSet(remoteBotControl),
       remoteBotErrors: remoteBotErrorsRecord(remoteBotControl),
-      remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl)
+      remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl),
+      finishedExpanded,
+      advancedPathExpanded
     });
     const plan = planPanelSlotUpdates(sectionSignatures, sections, {
       skipSettings: sliderDragging
@@ -5715,6 +6299,7 @@ html.light .brand-mark {
         container.innerHTML = update.html;
       }
     }
+    applyCollapsibleDom(current);
     tick();
     restoreFocus(activeId, selection);
   }
@@ -5942,6 +6527,7 @@ html.light .brand-mark {
   }
   async function savePath() {
     const value = (pathDraft ?? current?.settings.helperBinaryPath ?? "").trim();
+    advancedPathExpanded = true;
     await runAction("path", async () => {
       const result = await frame.plugin.request("island.settings.update", { helperBinaryPath: value });
       adoptActionResult(result);
@@ -6104,6 +6690,7 @@ html.light .brand-mark {
   function onClick(event) {
     const target = event.target;
     if (!target) return;
+    if (handleCollapsibleClick(target)) return;
     const actionEl = target.closest("[data-action]");
     if (actionEl) {
       if (actionEl instanceof HTMLInputElement || actionEl instanceof HTMLSelectElement) return;
@@ -6117,7 +6704,7 @@ html.light .brand-mark {
           dismissNotice();
           break;
         case "focus-helper":
-          document.getElementById("helper-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          focusHelperSection();
           break;
         case "retry-connect":
           void connect();

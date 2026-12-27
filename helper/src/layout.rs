@@ -327,6 +327,9 @@ pub struct Placement {
     pub capsule_y: f64,
     pub capsule_width: f64,
     pub capsule_height: f64,
+    /// Visual card rectangle relative to the window's top-left (logical px).
+    pub card_x: f64,
+    pub card_y: f64,
     /// Optional cross-axis offset (logical px, >= 0) from the expanded content
     /// box start to the capsule when a free window is clamped inside the work
     /// area; keeps the capsule at its collapsed screen position.
@@ -694,6 +697,9 @@ pub fn place_detailed(
     if let Some(offset_y) = capsule_offset_y {
         cap_y = metrics.pad_top as f64 + offset_y;
     }
+    let inner_w = f64::from(width) - f64::from(pads.horizontal());
+    let inner_h = f64::from(height) - f64::from(pads.vertical());
+    let (card_x, card_y, _, _) = card_rect_logical(edge, &metrics, card_side, inner_w, inner_h);
     Placement {
         rect: PixelRect {
             x: x as i32,
@@ -706,8 +712,209 @@ pub fn place_detailed(
         capsule_y: cap_y,
         capsule_width: cap_w,
         capsule_height: cap_h,
+        card_x,
+        card_y,
         capsule_offset_x,
         capsule_offset_y,
+        pads,
+    }
+}
+
+/// Visual card rectangle relative to the window's top-left in logical px for
+/// an expanded placement (`inner_w` / `inner_h` are the content size after
+/// subtracting outer pads).
+pub fn card_rect_logical(
+    edge: DockEdge,
+    metrics: &ScaledMetrics,
+    card_side: CardSide,
+    inner_w: f64,
+    inner_h: f64,
+) -> (f64, f64, f64, f64) {
+    let side = normalized_card_side(edge, card_side);
+    let pad_left = metrics.pad_left as f64;
+    let pad_top = metrics.pad_top as f64;
+    let thickness = metrics.capsule_thickness as f64;
+    let gap = metrics.card_gap as f64;
+    let card_w = metrics.card_width as f64;
+    let card_h = metrics.card_height as f64;
+    match side {
+        CardSide::Left => (pad_left, pad_top + (inner_h - card_h) / 2.0, card_w, card_h),
+        CardSide::Right => (
+            pad_left + thickness + gap,
+            pad_top + (inner_h - card_h) / 2.0,
+            card_w,
+            card_h,
+        ),
+        CardSide::Top => (pad_left + (inner_w - card_w) / 2.0, pad_top, card_w, card_h),
+        CardSide::Bottom => (
+            pad_left + (inner_w - card_w) / 2.0,
+            pad_top + thickness + gap,
+            card_w,
+            card_h,
+        ),
+    }
+}
+
+/// Expanded card slot inside `placement.rect` (logical px).
+pub fn placement_card_rect(
+    placement: &Placement,
+    _edge: DockEdge,
+    ui_scale: f64,
+) -> (f64, f64, f64, f64) {
+    let metrics = ScaledMetrics::for_scale(ui_scale).with_pads(placement.pads);
+    (
+        placement.card_x,
+        placement.card_y,
+        f64::from(metrics.card_width),
+        f64::from(metrics.card_height),
+    )
+}
+
+/// Conservative toast box in logical px for fixed-canvas anchor math (real CSS
+/// toast is ~46x19px; extra room absorbs the 3px toast-in translateY offset).
+pub const FIXED_TOAST_W: f64 = 64.0;
+pub const FIXED_TOAST_H: f64 = 24.0;
+
+fn rect_overlap_area(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> f64 {
+    let w = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
+    let h = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
+    if w > 0.0 && h > 0.0 {
+        w * h
+    } else {
+        0.0
+    }
+}
+
+/// Toast top-left inside the fixed canvas (logical px). Every candidate is
+/// clamped into `placement.rect` so the toast is never clipped by the window;
+/// preference avoids covering the capsule and card header, then card body.
+pub fn toast_anchor(placement: &Placement, edge: DockEdge, ui_scale: f64) -> (f64, f64) {
+    let (card_x, card_y, card_w, card_h) = placement_card_rect(placement, edge, ui_scale);
+    let cap = (
+        placement.capsule_x,
+        placement.capsule_y,
+        placement.capsule_width,
+        placement.capsule_height,
+    );
+    let card = (card_x, card_y, card_w, card_h);
+    let header = (card_x, card_y, card_w, 44.0_f64.min(card_h));
+    let rw = f64::from(placement.rect.width);
+    let rh = f64::from(placement.rect.height);
+    let gap = f64::from(ScaledMetrics::for_scale(ui_scale).card_gap);
+    let cap_mid_x = cap.0 + (cap.2 - FIXED_TOAST_W) / 2.0;
+    let cap_mid_y = cap.1 + (cap.3 - FIXED_TOAST_H) / 2.0;
+    let candidates = [
+        (cap_mid_x, cap.1 + cap.3 + gap),
+        (cap_mid_x, cap.1 - gap - FIXED_TOAST_H),
+        (cap.0 + cap.2 + gap, cap_mid_y),
+        (cap.0 - gap - FIXED_TOAST_W, cap_mid_y),
+        (cap_mid_x, card.1 - gap - FIXED_TOAST_H),
+        (cap_mid_x, card.1 + card.3 + gap),
+        (card.0 + card.2 + gap, cap_mid_y),
+        (card.0 - gap - FIXED_TOAST_W, cap_mid_y),
+    ];
+    let mut best: Option<(f64, f64, f64)> = None;
+    for (idx, (x, y)) in candidates.into_iter().enumerate() {
+        let tx = clamp_free_axis(x, 0.0, rw, FIXED_TOAST_W);
+        let ty = clamp_free_axis(y, 0.0, rh, FIXED_TOAST_H);
+        let t = (tx, ty, FIXED_TOAST_W, FIXED_TOAST_H);
+        let ov_cap = rect_overlap_area(t, cap);
+        let ov_header = rect_overlap_area(t, header);
+        let ov_card = rect_overlap_area(t, card);
+        let score = ov_cap * 1_000_000.0 + ov_header * 100_000.0 + ov_card + idx as f64 * 0.001;
+        if best.map_or(true, |(best_score, _, _)| score < best_score) {
+            best = Some((score, tx, ty));
+        }
+    }
+    let (_, tx, ty) = best.expect("non-empty toast candidates");
+    (tx, ty)
+}
+
+/// Fixed-canvas placement for the zero-resize macOS panel. Ignores hover
+/// `expanded` state: the capsule stays at the collapsed screen rectangle, the
+/// card sits `card_gap` away along `card_side` (flipped to the roomier side if
+/// the preferred side would leave `work` while the other side fits) with its
+/// cross axis clamped into `work`, and one shared `rect` encloses both slots
+/// plus outer `pads`.
+pub fn place_fixed_canvas(
+    edge: DockEdge,
+    item_count: usize,
+    work: WorkArea,
+    dpi_scale: f64,
+    ui_scale: f64,
+    position: Option<CustomPosition>,
+) -> Placement {
+    let collapsed = place_detailed(edge, false, item_count, work, dpi_scale, ui_scale, position);
+    let pads = collapsed.pads;
+    let metrics = ScaledMetrics::for_scale(ui_scale).with_pads(pads);
+    let target_cap_x = f64::from(collapsed.rect.x) + collapsed.capsule_x;
+    let target_cap_y = f64::from(collapsed.rect.y) + collapsed.capsule_y;
+    let cap_w = collapsed.capsule_width;
+    let cap_h = collapsed.capsule_height;
+    let card_w = f64::from(metrics.card_width);
+    let card_h = f64::from(metrics.card_height);
+    let gap = f64::from(metrics.card_gap);
+    let preferred_side = collapsed.card_side;
+    let alternative_side = match (edge.is_vertical(), preferred_side) {
+        (true, CardSide::Left) => CardSide::Right,
+        (true, _) => CardSide::Left,
+        (false, CardSide::Top) => CardSide::Bottom,
+        (false, _) => CardSide::Top,
+    };
+    let main_clearance = |side: CardSide| match side {
+        CardSide::Left => target_cap_x - work.x - gap - card_w,
+        CardSide::Right => work.right() - (target_cap_x + cap_w) - gap - card_w,
+        CardSide::Top => target_cap_y - work.y - gap - card_h,
+        CardSide::Bottom => work.bottom() - (target_cap_y + cap_h) - gap - card_h,
+    };
+    let card_side = if main_clearance(preferred_side) >= 0.0
+        || main_clearance(preferred_side) >= main_clearance(alternative_side)
+    {
+        preferred_side
+    } else {
+        alternative_side
+    };
+    let cross_x = (target_cap_x + (cap_w - card_w) / 2.0).round();
+    let cross_y = (target_cap_y + (cap_h - card_h) / 2.0).round();
+    let (card_sx, card_sy) = match card_side {
+        CardSide::Left => (
+            target_cap_x - gap - card_w,
+            clamp_free_axis(cross_y, work.y, work.height, card_h),
+        ),
+        CardSide::Right => (
+            target_cap_x + cap_w + gap,
+            clamp_free_axis(cross_y, work.y, work.height, card_h),
+        ),
+        CardSide::Top => (
+            clamp_free_axis(cross_x, work.x, work.width, card_w),
+            target_cap_y - gap - card_h,
+        ),
+        CardSide::Bottom => (
+            clamp_free_axis(cross_x, work.x, work.width, card_w),
+            target_cap_y + cap_h + gap,
+        ),
+    };
+    let min_x = target_cap_x.min(card_sx) - f64::from(pads.left);
+    let min_y = target_cap_y.min(card_sy) - f64::from(pads.top);
+    let max_x = (target_cap_x + cap_w).max(card_sx + card_w) + f64::from(pads.right);
+    let max_y = (target_cap_y + cap_h).max(card_sy + card_h) + f64::from(pads.bottom);
+    let rect = PixelRect {
+        x: min_x.round() as i32,
+        y: min_y.round() as i32,
+        width: (max_x - min_x).ceil().max(1.0) as u32,
+        height: (max_y - min_y).ceil().max(1.0) as u32,
+    };
+    Placement {
+        card_x: card_sx - f64::from(rect.x),
+        card_y: card_sy - f64::from(rect.y),
+        capsule_x: target_cap_x - f64::from(rect.x),
+        capsule_y: target_cap_y - f64::from(rect.y),
+        capsule_width: cap_w,
+        capsule_height: cap_h,
+        capsule_offset_x: None,
+        capsule_offset_y: None,
+        rect,
+        card_side,
         pads,
     }
 }
@@ -2762,6 +2969,415 @@ mod tests {
         ];
         for (edge, pos, item_count, ui_scale) in cases {
             assert_stable(edge, pos, item_count, ui_scale);
+        }
+    }
+
+    #[test]
+    fn expanded_card_slot_matches_card_screen_and_keeps_gap() {
+        let w = work(0.0, 0.0, 1920.0, 1040.0);
+        for edge in [
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Top,
+            DockEdge::Bottom,
+        ] {
+            for ui_scale in [0.6, 0.8, 1.0, 1.3] {
+                for item_count in [0usize, 2, 8, 12] {
+                    for pos in [
+                        None,
+                        Some(CustomPosition { x: 0.0, y: 0.0 }),
+                        Some(CustomPosition {
+                            x: w.right() - 200.0,
+                            y: 300.0,
+                        }),
+                        Some(CustomPosition {
+                            x: 900.0,
+                            y: w.bottom() - 120.0,
+                        }),
+                    ] {
+                        let expanded =
+                            place_detailed(edge, true, item_count, w, 1.0, ui_scale, pos);
+                        let (x, y, cw, ch) = placement_card_rect(&expanded, edge, ui_scale);
+                        let expected = card_screen(&expanded, edge, item_count, ui_scale, 1.0);
+                        assert!((x - (expected.0 - f64::from(expanded.rect.x))).abs() < 1e-6);
+                        assert!((y - (expected.1 - f64::from(expanded.rect.y))).abs() < 1e-6);
+                        assert_eq!((cw, ch), (expected.2, expected.3));
+
+                        // Local card rect keeps the exact configured gap to the
+                        // capsule in `card_side`'s direction (offsets apply on
+                        // the cross axis only, so main-axis gap never changes).
+                        let cap_x = expanded.capsule_x;
+                        let cap_y = expanded.capsule_y;
+                        let gap = f64::from(ScaledMetrics::for_scale(ui_scale).card_gap);
+                        match expanded.card_side {
+                            CardSide::Left => {
+                                assert!(((x + cw + gap) - cap_x).abs() < 1e-6);
+                            }
+                            CardSide::Right => {
+                                assert!(((cap_x + expanded.capsule_width + gap) - x).abs() < 1e-6);
+                            }
+                            CardSide::Top => {
+                                assert!(((y + ch + gap) - cap_y).abs() < 1e-6);
+                            }
+                            CardSide::Bottom => {
+                                assert!(((cap_y + expanded.capsule_height + gap) - y).abs() < 1e-6);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_expanded_canvas_capsule_screen_position_matches_collapsed_capsule() {
+        let work_areas = [
+            work(0.0, 0.0, 1920.0, 1040.0),
+            work(-1440.0, 80.0, 1440.0, 880.0),
+            work(100.0, 50.0, 800.0, 640.0),
+        ];
+        for w in work_areas {
+            for edge in [
+                DockEdge::Left,
+                DockEdge::Right,
+                DockEdge::Top,
+                DockEdge::Bottom,
+            ] {
+                for ui_scale in [0.6, 0.8, 1.0, 1.3] {
+                    for item_count in [0usize, 1, 4, 8, 9, 17] {
+                        let positions = [
+                            None,
+                            Some(CustomPosition { x: w.x, y: w.y }),
+                            Some(CustomPosition {
+                                x: w.right() - 1.0,
+                                y: w.bottom() - 1.0,
+                            }),
+                            Some(CustomPosition {
+                                x: w.x + w.width * 0.5,
+                                y: w.y + w.height * 0.5,
+                            }),
+                            Some(CustomPosition {
+                                x: w.x + 12.0,
+                                y: w.bottom() - 40.0,
+                            }),
+                        ];
+                        for pos in positions {
+                            let collapsed =
+                                place_detailed(edge, false, item_count, w, 1.0, ui_scale, pos);
+                            let expanded =
+                                place_fixed_canvas(edge, item_count, w, 1.0, ui_scale, pos);
+                            // Fixed canvas renders the capsule at its fixed local slot
+                            // inside `expanded.rect`; its screen origin equals the
+                            // collapsed capsule's screen origin within 1 px.
+                            let fixed_screen = (
+                                f64::from(expanded.rect.x) + expanded.capsule_x,
+                                f64::from(expanded.rect.y) + expanded.capsule_y,
+                            );
+                            let c0 = capsule_screen(&collapsed, 1.0);
+                            assert!(
+                                (fixed_screen.0 - c0.0).abs() < 1e-6
+                                    && (fixed_screen.1 - c0.1).abs() < 1e-6,
+                                "fixed-canvas capsule drift edge {edge:?} scale {ui_scale} count {item_count} pos {pos:?}: {fixed_screen:?} vs collapsed {c0:?}"
+                            );
+                            assert_eq!(expanded.capsule_width, collapsed.capsule_width);
+                            assert_eq!(expanded.capsule_height, collapsed.capsule_height);
+                            assert_eq!(expanded.capsule_offset_x, None);
+                            assert_eq!(expanded.capsule_offset_y, None);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn assert_fixed_canvas_invariants(
+        w: WorkArea,
+        edge: DockEdge,
+        item_count: usize,
+        ui_scale: f64,
+        pos: Option<CustomPosition>,
+    ) {
+        let collapsed = place_detailed(edge, false, item_count, w, 1.0, ui_scale, pos);
+        let canvas = place_fixed_canvas(edge, item_count, w, 1.0, ui_scale, pos);
+        let (cap_sx, cap_sy, cap_w, cap_h) = (
+            f64::from(canvas.rect.x) + canvas.capsule_x,
+            f64::from(canvas.rect.y) + canvas.capsule_y,
+            canvas.capsule_width,
+            canvas.capsule_height,
+        );
+        let (c0x, c0y, c0w, c0h) = capsule_screen(&collapsed, 1.0);
+        assert!(
+            (cap_sx - c0x).abs() < 1e-6
+                && (cap_sy - c0y).abs() < 1e-6
+                && (cap_w - c0w).abs() < 1e-6
+                && (cap_h - c0h).abs() < 1e-6,
+            "capsule drift edge {edge:?} scale {ui_scale} count {item_count} pos {pos:?}: ({cap_sx},{cap_sy}) vs ({c0x},{c0y})"
+        );
+        assert_eq!(canvas.capsule_offset_x, None);
+        assert_eq!(canvas.capsule_offset_y, None);
+
+        let (cx, cy, cw, ch) = placement_card_rect(&canvas, edge, ui_scale);
+        assert_eq!((cx, cy), (canvas.card_x, canvas.card_y));
+        let card_sx = f64::from(canvas.rect.x) + cx;
+        let card_sy = f64::from(canvas.rect.y) + cy;
+
+        let gap = f64::from(ScaledMetrics::for_scale(ui_scale).card_gap);
+        match canvas.card_side {
+            CardSide::Left => {
+                assert!((card_sx + cw + gap - cap_sx).abs() < 1e-6, "gap Left");
+                assert!(card_sx + cw < cap_sx);
+            }
+            CardSide::Right => {
+                assert!((cap_sx + cap_w + gap - card_sx).abs() < 1e-6, "gap Right");
+                assert!(card_sx > cap_sx + cap_w);
+            }
+            CardSide::Top => {
+                assert!((card_sy + ch + gap - cap_sy).abs() < 1e-6, "gap Top");
+                assert!(card_sy + ch < cap_sy);
+            }
+            CardSide::Bottom => {
+                assert!((cap_sy + cap_h + gap - card_sy).abs() < 1e-6, "gap Bottom");
+                assert!(card_sy > cap_sy + cap_h);
+            }
+        }
+
+        // Work fits the card beside the pinned capsule on this main axis (or
+        // fits on neither side, in which case card_gap separation wins).
+        let chosen_fits = match canvas.card_side {
+            CardSide::Left => cap_sx - w.x - gap - cw >= -1e-6,
+            CardSide::Right => w.right() - (cap_sx + cap_w) - gap - cw >= -1e-6,
+            CardSide::Top => cap_sy - w.y - gap - ch >= -1e-6,
+            CardSide::Bottom => w.bottom() - (cap_sy + cap_h) - gap - ch >= -1e-6,
+        };
+        let alt_side = match (edge.is_vertical(), canvas.card_side) {
+            (true, CardSide::Left) => CardSide::Right,
+            (true, _) => CardSide::Left,
+            (false, CardSide::Top) => CardSide::Bottom,
+            (false, _) => CardSide::Top,
+        };
+        let alt_fits = match alt_side {
+            CardSide::Left => cap_sx - w.x - gap - cw >= -1e-6,
+            CardSide::Right => w.right() - (cap_sx + cap_w) - gap - cw >= -1e-6,
+            CardSide::Top => cap_sy - w.y - gap - ch >= -1e-6,
+            CardSide::Bottom => w.bottom() - (cap_sy + cap_h) - gap - ch >= -1e-6,
+        };
+        assert!(
+            !alt_fits || chosen_fits,
+            "preferred side overflows work while alternative fits: side {:?} alt {:?} edge {edge:?} pos {pos:?}",
+            canvas.card_side,
+            alt_side
+        );
+        if chosen_fits {
+            assert!(
+                card_sx >= w.x - 1e-6
+                    && card_sy >= w.y - 1e-6
+                    && card_sx + cw <= w.right() + 1e-6
+                    && card_sy + ch <= w.bottom() + 1e-6,
+                "card out of work edge {edge:?} side {:?} scale {ui_scale} count {item_count} pos {pos:?}: card ({card_sx},{card_sy},{cw},{ch}) work ({},{},{},{})",
+                canvas.card_side,
+                w.x,
+                w.y,
+                w.width,
+                w.height
+            );
+        }
+
+        let rx = f64::from(canvas.rect.x);
+        let ry = f64::from(canvas.rect.y);
+        let rr = rx + f64::from(canvas.rect.width);
+        let rb = ry + f64::from(canvas.rect.height);
+        assert!(
+            cap_sx >= rx && cap_sy >= ry && cap_sx + cap_w <= rr && cap_sy + cap_h <= rb,
+            "capsule outside canvas.rect: cap ({cap_sx},{cap_sy},{cap_w},{cap_h}) canvas ({rx},{ry},{},{})",
+            canvas.rect.width,
+            canvas.rect.height
+        );
+        assert!(
+            card_sx >= rx && card_sy >= ry && card_sx + cw <= rr && card_sy + ch <= rb,
+            "card outside canvas.rect: card ({card_sx},{card_sy},{cw},{ch}) canvas ({rx},{ry},{},{})",
+            canvas.rect.width,
+            canvas.rect.height
+        );
+        assert!(cx >= 0.0 && cy >= 0.0 && canvas.capsule_x >= 0.0 && canvas.capsule_y >= 0.0);
+    }
+
+    #[test]
+    fn fixed_canvas_keeps_card_in_work_and_inside_canvas_across_free_and_drag_landings() {
+        let work_areas = [
+            work(0.0, 30.0, 1440.0, 860.0),
+            work(-1440.0, 0.0, 1440.0, 900.0),
+            work(100.0, 50.0, 800.0, 640.0),
+            work(0.0, 0.0, 1920.0, 1040.0),
+        ];
+        for w in work_areas {
+            for edge in [
+                DockEdge::Left,
+                DockEdge::Right,
+                DockEdge::Top,
+                DockEdge::Bottom,
+            ] {
+                for ui_scale in [0.6, 0.8, 1.0, 1.3] {
+                    for item_count in [0usize, 1, 4, 8, 9, 17] {
+                        for pos in [
+                            None,
+                            Some(CustomPosition { x: w.x, y: w.y }),
+                            Some(CustomPosition {
+                                x: w.right() - 1.0,
+                                y: w.y,
+                            }),
+                            Some(CustomPosition {
+                                x: w.x,
+                                y: w.bottom() - 1.0,
+                            }),
+                            Some(CustomPosition {
+                                x: w.right() - 1.0,
+                                y: w.bottom() - 1.0,
+                            }),
+                            Some(CustomPosition {
+                                x: w.x + w.width * 0.25,
+                                y: w.y + w.height * 0.75,
+                            }),
+                        ] {
+                            assert_fixed_canvas_invariants(w, edge, item_count, ui_scale, pos);
+                        }
+
+                        // Real settle_free_drag landings, including releases
+                        // past the screen edges that snap or reorient.
+                        for current_edge in [
+                            DockEdge::Left,
+                            DockEdge::Right,
+                            DockEdge::Top,
+                            DockEdge::Bottom,
+                        ] {
+                            for ix in 0..=10 {
+                                for iy in 0..=10 {
+                                    let cap_cx = w.x - 40.0 + (w.width + 80.0) * (ix as f64 / 10.0);
+                                    let cap_cy =
+                                        w.y - 40.0 + (w.height + 80.0) * (iy as f64 / 10.0);
+                                    let metrics = ScaledMetrics::for_scale(ui_scale);
+                                    let (cap_w, cap_h) = if current_edge.is_vertical() {
+                                        (
+                                            f64::from(metrics.capsule_thickness),
+                                            metrics.capsule_long_length(item_count),
+                                        )
+                                    } else {
+                                        (
+                                            metrics.capsule_long_length(item_count),
+                                            f64::from(metrics.capsule_thickness),
+                                        )
+                                    };
+                                    let pads = if (ix + iy) % 2 == 0 {
+                                        EdgePads::uniform(metrics.shadow_pad)
+                                    } else {
+                                        EdgePads::for_edge(current_edge, metrics.shadow_pad)
+                                    };
+                                    let cap_left = cap_cx - cap_w / 2.0;
+                                    let cap_top = cap_cy - cap_h / 2.0;
+                                    let released = PixelRect {
+                                        x: (cap_left - f64::from(pads.left)).round() as i32,
+                                        y: (cap_top - f64::from(pads.top)).round() as i32,
+                                        width: (cap_w + f64::from(pads.left + pads.right)).round()
+                                            as u32,
+                                        height: (cap_h + f64::from(pads.top + pads.bottom)).round()
+                                            as u32,
+                                    };
+                                    let (new_edge, new_pos) = settle_free_drag(
+                                        released,
+                                        w,
+                                        1.0,
+                                        current_edge,
+                                        item_count,
+                                        ui_scale,
+                                        pads,
+                                    );
+                                    assert_fixed_canvas_invariants(
+                                        w,
+                                        new_edge,
+                                        item_count,
+                                        ui_scale,
+                                        Some(new_pos),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_canvas_toast_anchor_stays_inside_window_for_four_docked_edges() {
+        let w = work(0.0, 30.0, 1440.0, 860.0);
+        for edge in [
+            DockEdge::Left,
+            DockEdge::Right,
+            DockEdge::Top,
+            DockEdge::Bottom,
+        ] {
+            for ui_scale in [0.6, 0.8, 1.0, 1.3] {
+                for item_count in [0usize, 1, 3, 8, 17] {
+                    let canvas = place_fixed_canvas(edge, item_count, w, 1.0, ui_scale, None);
+                    let (tx, ty) = toast_anchor(&canvas, edge, ui_scale);
+                    let rw = f64::from(canvas.rect.width);
+                    let rh = f64::from(canvas.rect.height);
+                    assert!(
+                        tx >= 0.0 && ty >= 0.0 && tx + FIXED_TOAST_W <= rw && ty + FIXED_TOAST_H <= rh,
+                        "toast outside window edge {edge:?} scale {ui_scale} count {item_count}: toast ({tx},{ty}) size ({FIXED_TOAST_W},{FIXED_TOAST_H}) window ({rw},{rh})"
+                    );
+                    let t = (tx, ty, FIXED_TOAST_W, FIXED_TOAST_H);
+                    let cap = (
+                        canvas.capsule_x,
+                        canvas.capsule_y,
+                        canvas.capsule_width,
+                        canvas.capsule_height,
+                    );
+                    assert_eq!(
+                        rect_overlap_area(t, cap),
+                        0.0,
+                        "toast overlaps capsule on docked edge {edge:?} scale {ui_scale} count {item_count}"
+                    );
+                    let (_, card_y, _, card_h) = placement_card_rect(&canvas, edge, ui_scale);
+                    let header = (
+                        canvas.card_x,
+                        card_y,
+                        ScaledMetrics::for_scale(ui_scale).card_width as f64,
+                        44.0_f64.min(card_h),
+                    );
+                    assert_eq!(
+                        rect_overlap_area(t, header),
+                        0.0,
+                        "toast overlaps card header on docked edge {edge:?} scale {ui_scale} count {item_count}"
+                    );
+
+                    // Free positions (including flush corners) must never clip
+                    // the toast outside the fixed window either.
+                    for (px, py) in [
+                        (w.x, w.y),
+                        (w.right() - 1.0, w.y),
+                        (w.x, w.bottom() - 1.0),
+                        (w.right() - 1.0, w.bottom() - 1.0),
+                        (w.x + w.width * 0.5, w.y + w.height * 0.5),
+                    ] {
+                        let free_canvas = place_fixed_canvas(
+                            edge,
+                            item_count,
+                            w,
+                            1.0,
+                            ui_scale,
+                            Some(CustomPosition { x: px, y: py }),
+                        );
+                        let (fx, fy) = toast_anchor(&free_canvas, edge, ui_scale);
+                        assert!(
+                            fx >= 0.0
+                                && fy >= 0.0
+                                && fx + FIXED_TOAST_W <= f64::from(free_canvas.rect.width)
+                                && fy + FIXED_TOAST_H <= f64::from(free_canvas.rect.height),
+                            "free-position toast outside window edge {edge:?} pos ({px},{py})"
+                        );
+                    }
+                }
+            }
         }
     }
 }

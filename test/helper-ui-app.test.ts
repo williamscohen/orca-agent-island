@@ -24,6 +24,7 @@ class FakeElement {
   readonly tagName: string
   className = ''
   hidden = false
+  inert = false
   title = ''
   type = ''
   tabIndex = 0
@@ -117,6 +118,13 @@ class FakeElement {
     }
   }
 
+  blur(): void {
+    this.focused = false
+    if (this.host && this.host.activeElement === this) {
+      this.host.activeElement = null
+    }
+  }
+
   contains(node: FakeElement): boolean {
     if (node === this) return true
     return this.children.some((child) => child.contains(node))
@@ -157,6 +165,8 @@ interface BootedApp {
     __agentIsland: {
       applyState(payload: unknown): void
       setAvatar(key: string, dataUri: string): boolean
+      setPhase(phaseName: string): void
+      setSlots(leftCss: string, topCss: string, cardLeftCss: string, cardTopCss: string, capsuleWCss?: string, capsuleHCss?: string, toastLeftCss?: string, toastTopCss?: string): void
       messages: Record<string, Record<string, string>>
       t(key: string, vars?: Record<string, unknown>): string
     }
@@ -181,9 +191,11 @@ interface BootedApp {
   pointerUp(pointerId?: number): void
   windowEvent(type: string, event: Record<string, unknown>): void
   applyState(payload: Record<string, unknown>): void
+  flushAnimationFrame(): void
+  setReducedMotion(matches: boolean): void
 }
 
-function bootApp(): BootedApp {
+function bootApp(options: { matchMedia?: boolean; reducedMotion?: boolean } = {}): BootedApp {
   const source = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/app.js'), 'utf8')
   const docHost: FakeDocumentHost = {
     activeElement: null,
@@ -230,6 +242,7 @@ function bootApp(): BootedApp {
   const sent: Record<string, unknown>[] = []
   const windowListeners = new Map<string, Listener[]>()
   const clock = { now: 1_700_000_000_000 }
+  const animationFrames: Array<(time: number) => void> = []
   const intervals: { id: number; ms: number; fn: () => void }[] = []
   const timeouts = new Map<number, { fn: () => void; ms: number }>()
   let nextTimer = 1
@@ -249,6 +262,24 @@ function bootApp(): BootedApp {
       list.push(listener)
       windowListeners.set(type, list)
     }
+  }
+  windowObj.requestAnimationFrame = (callback: (time: number) => void): number => {
+    animationFrames.push(callback)
+    return animationFrames.length
+  }
+  let reducedMotionMatches = options.reducedMotion === true
+  const mediaListeners: Array<(event: { matches: boolean }) => void> = []
+  if (options.matchMedia) {
+    windowObj.matchMedia = (query: string): Record<string, unknown> => ({
+      get matches(): boolean {
+        return reducedMotionMatches
+      },
+      media: query,
+      addEventListener(_type: string, listener: (event: { matches: boolean }) => void): void {
+        mediaListeners.push(listener)
+      },
+      removeEventListener(): void {}
+    })
   }
   const sandbox: Record<string, unknown> = {
     window: windowObj,
@@ -297,6 +328,14 @@ function bootApp(): BootedApp {
   const applyState = (payload: Record<string, unknown>): void => {
     appWindow.__agentIsland.applyState(payload)
   }
+  const flushAnimationFrame = (): void => {
+    const batch = animationFrames.splice(0, animationFrames.length)
+    for (const callback of batch) callback(clock.now)
+  }
+  const setReducedMotion = (matches: boolean): void => {
+    reducedMotionMatches = matches
+    for (const listener of [...mediaListeners]) listener({ matches })
+  }
   const fireInterval = (ms: number): void => {
     const timer = intervals.find((entry) => entry.ms === ms)
     if (!timer) throw new Error(`no interval registered for ${ms}ms`)
@@ -330,7 +369,9 @@ function bootApp(): BootedApp {
     pointerMove,
     pointerUp,
     windowEvent,
-    applyState
+    applyState,
+    flushAnimationFrame,
+    setReducedMotion
   }
 }
 
@@ -2628,5 +2669,358 @@ describe('helper index.html static markup', () => {
     expect(html).toContain('id="capsule"')
     expect(html).toContain('aria-label="Agent Island"')
     expect(html).toContain('<div id="toast" class="toast" hidden></div>')
+  })
+
+  it('leaves #shell without hardcoded data-phase or data-native-phase for non-macOS', () => {
+    const html = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/index.html'), 'utf8')
+    const shellTag = html.match(/<div[^>]*id="shell"[^>]*>/)?.[0] ?? ''
+    expect(shellTag).not.toBe('')
+    expect(shellTag).not.toContain('data-phase')
+    expect(html.match(/<html[^>]*>/)?.[0] ?? '').not.toContain('data-native-phase')
+  })
+})
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+function collectCssRules(css: string): Array<{ selector: string; body: string }> {
+  const clean = stripCssComments(css)
+  const rules: Array<{ selector: string; body: string }> = []
+  const pattern = /([^{}]+)\{([^{}]*)\}/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(clean)) !== null) {
+    for (const selector of match[1].split(',').map((part) => part.trim())) {
+      if (selector) rules.push({ selector, body: match[2] })
+    }
+  }
+  return rules
+}
+
+describe('question bubble outer/inner line-clamp contract', () => {
+  it('renders full title on .row-question and full text in unique .row-question-text child', () => {
+    const app = bootApp()
+    const question = '请确认发布策略 Should we ship v2.4 before Friday 18:00 to all 外部通道？参考构建号 BV1xx411c7mD 与回滚预案 Rollback Plan 含特殊符号 <tag> & "引号"。'
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: {
+        type: 'snapshot',
+        seq: 1,
+        generatedAt: app.clock.now,
+        items: [makeItem('needs-q', { state: 'blocked', question })]
+      }
+    }))
+    const bubble = app.card.querySelector('.row-question')
+    expect(bubble).not.toBeNull()
+    expect(bubble!.title).toBe(question)
+    expect(bubble!.children).toHaveLength(1)
+    const inner = bubble!.children[0]
+    expect(inner.className).toBe('row-question-text')
+    expect(inner.textContent).toBe(question)
+  })
+
+  it('keeps line-clamp only on padding-free .row-question-text and never on .row-question', () => {
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    const rules = collectCssRules(css)
+    const outerRules = rules.filter((rule) => rule.selector === '.row-question')
+    const innerRules = rules.filter((rule) => rule.selector === '.row-question-text')
+    expect(outerRules.length).toBeGreaterThan(0)
+    expect(innerRules.length).toBeGreaterThan(0)
+    for (const rule of outerRules) {
+      expect(rule.body).not.toContain('line-clamp')
+      expect(rule.body).not.toContain('-webkit-box')
+    }
+    for (const rule of innerRules) {
+      expect(rule.body).toContain('line-height: 15px')
+      expect(rule.body).toContain('overflow-wrap: anywhere')
+      expect(rule.body).toContain('-webkit-line-clamp: 3')
+      expect(rule.body).not.toMatch(/(^|[\s;])padding[\s-]*:/)
+    }
+  })
+})
+
+describe('native fixed-canvas phase and platform CSS isolation', () => {
+  it('applies setPhase/setSlots without animation_ready IPC and never rebuilds capsule on expanded-only flips', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    expect(app.sent.filter((msg) => msg.type === 'animation_ready')).toEqual([])
+
+    app.sent.length = 0
+    const capsuleNodes = app.capsule.children.slice()
+    app.window.__agentIsland.setSlots('1px', '2px', '3px', '4px')
+    app.window.__agentIsland.setPhase('expanded-stable')
+    app.applyState(makePayload(app, { expanded: false }))
+    app.window.__agentIsland.setPhase('collapsed-stable')
+    expect(app.sent.filter((msg) => msg.type === 'animation_ready')).toEqual([])
+    expect(app.sent.filter((msg) => msg.type === 'hover')).toEqual([])
+    expect(app.shell.getAttribute('data-phase')).toBe('collapsed-stable')
+    expect(app.document.documentElement.getAttribute('data-native-phase')).toBe('1')
+    expect(app.shell.style['--capsule-left']).toBe('1px')
+    expect(app.shell.style['--capsule-top']).toBe('2px')
+    expect(app.shell.style['--card-left']).toBe('3px')
+    expect(app.shell.style['--card-top']).toBe('4px')
+    expect(app.capsule.children.length).toBe(capsuleNodes.length)
+    for (let i = 0; i < capsuleNodes.length; i += 1) {
+      expect(app.capsule.children[i]).toBe(capsuleNodes[i])
+    }
+  })
+
+  it('scopes every phase rule to html[data-native-phase="1"] and keeps baseline rules untouched', () => {
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    const rules = collectCssRules(css)
+    const scopePrefix = 'html[data-native-phase="1"]'
+    for (const rule of rules) {
+      if (rule.selector.includes('data-phase') || rule.selector.includes('data-native-phase')) {
+        expect(rule.selector.startsWith(scopePrefix), `unscoped phase selector: ${rule.selector}`).toBe(true)
+      }
+    }
+    const unscopedShell = rules.filter((rule) => rule.selector === '.shell')
+    expect(unscopedShell.length).toBe(1)
+    for (const rule of unscopedShell) {
+      expect(rule.body).not.toMatch(/opacity\s*:/)
+      expect(rule.body).not.toMatch(/transition\s*:/)
+    }
+    const unscopedCard = rules.filter((rule) => rule.selector === '.card')
+    expect(unscopedCard).toHaveLength(1)
+    for (const rule of unscopedCard) {
+      expect(rule.body).not.toMatch(/position\s*:/)
+      expect(rule.body).not.toMatch(/opacity\s*:/)
+    }
+    const unscopedHidden = rules.filter((rule) => rule.selector === '.card[hidden]')
+    expect(unscopedHidden).toHaveLength(1)
+    expect(unscopedHidden[0].body).toContain('display: none')
+    expect(unscopedHidden[0].body).not.toContain('display: flex')
+    const unscopedCapsule = rules.filter((rule) => rule.selector === '.capsule')
+    for (const rule of unscopedCapsule) {
+      expect(rule.body).toContain('position: relative')
+      expect(rule.body).not.toContain('--capsule-left')
+    }
+    // Reduced-motion rules never alter unscoped shell/card outside macOS scope.
+    const reducedBlocks = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/g) ?? []
+    expect(reducedBlocks.length).toBeGreaterThan(0)
+    for (const block of reducedBlocks) {
+      if (block.includes('.shell')) {
+        expect(block).toContain('html[data-native-phase="1"] .shell')
+        expect(block).not.toMatch(/^\s*\.shell/m)
+      }
+    }
+  })
+
+  it('keeps Windows/default DOM behavior on applyState without native phase calls', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    expect(app.shell.hidden).toBe(false)
+    expect(app.shell.getAttribute('data-phase')).toBeNull()
+    expect(app.document.documentElement.getAttribute('data-native-phase')).toBeNull()
+    expect(app.card.hidden).toBe(false)
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    expect(app.shell.hidden).toBe(false)
+    expect(app.shell.getAttribute('data-phase')).toBeNull()
+    expect(app.card.hidden).toBe(true)
+    expect(app.shell.style['--capsule-left']).toBeUndefined()
+  })
+
+  it('anchors macOS toast to native safe-window slot variables without touching baseline .toast rules', () => {
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    const rules = collectCssRules(css)
+    const scopedToast = rules.filter((rule) => rule.selector === 'html[data-native-phase="1"] .shell .toast')
+    expect(scopedToast).toHaveLength(1)
+    expect(scopedToast[0].body).toContain('left: var(--toast-left')
+    expect(scopedToast[0].body).toContain('top: var(--toast-top')
+    expect(scopedToast[0].body).toContain('right: auto')
+    expect(scopedToast[0].body).toContain('bottom: auto')
+    expect(scopedToast[0].body).toContain('transform: none')
+    for (const rule of rules) {
+      if ((rule.body.includes('--toast-left') || rule.body.includes('--toast-top')) && rule.selector.includes('.toast')) {
+        expect(rule.selector.startsWith('html[data-native-phase="1"]')).toBe(true)
+      }
+    }
+    const baseToast = rules.filter((rule) => rule.selector === '.toast')
+    expect(baseToast).toHaveLength(1)
+    expect(baseToast[0].body).not.toContain('--toast-left')
+    const leftEdgeToast = rules.filter((rule) => rule.selector.includes('.shell[data-edge="left"] .toast'))
+    expect(leftEdgeToast.length).toBeGreaterThan(0)
+    for (const rule of leftEdgeToast) {
+      expect(rule.body).toContain('left: 50%')
+    }
+
+    const app = bootApp()
+    app.window.__agentIsland.setSlots('10px', '20px', '70px', '30px', '48px', '124px', '36px', '78px')
+    expect(app.shell.style['--capsule-left']).toBe('10px')
+    expect(app.shell.style['--capsule-w']).toBe('48px')
+    expect(app.shell.style['--capsule-h']).toBe('124px')
+    expect(app.shell.style['--toast-left']).toBe('36px')
+    expect(app.shell.style['--toast-top']).toBe('78px')
+    app.window.__agentIsland.setSlots('1px', '2px', '3px', '4px')
+    expect(app.shell.style['--capsule-left']).toBe('1px')
+    expect(app.shell.style['--capsule-w']).toBe('48px')
+    expect(app.shell.style['--capsule-h']).toBe('124px')
+    expect(app.shell.style['--toast-left']).toBe('36px')
+    expect(app.shell.style['--toast-top']).toBe('78px')
+  })
+})
+
+describe('capsule render signature completeness on shared UI', () => {
+  const snapshotPayload = (app: BootedApp, items: Array<Record<string, unknown>>, seq: number, expanded = true) =>
+    makePayload(app, {
+      expanded,
+      snapshot: { type: 'snapshot', seq, generatedAt: app.clock.now, items }
+    })
+
+  it('updates avatarEmoji glyph when only emoji changes on Windows/default and native phase', () => {
+    for (const nativePhase of [false, true]) {
+      const app = bootApp()
+      if (nativePhase) app.window.__agentIsland.setPhase('collapsed-stable')
+      const item = (emoji: string): Record<string, unknown> =>
+        makeItem('emoji-1', { kind: 'bot', source: 'bot_item', botName: 'EmojiBot', avatarEmoji: emoji })
+      app.applyState(snapshotPayload(app, [item('🚀')], 1))
+      const slotBefore = app.capsule.querySelector('.slot')!
+      expect(slotBefore.querySelector('.avatar-glyph')?.textContent).toBe('🚀')
+      app.applyState(snapshotPayload(app, [item('🎉')], 2))
+      const slotAfter = app.capsule.querySelector('.slot')!
+      expect(slotAfter.querySelector('.avatar-glyph')?.textContent).toBe('🎉')
+      expect(slotAfter).not.toBe(slotBefore)
+      if (!nativePhase) {
+        expect(app.document.documentElement.getAttribute('data-native-phase')).toBeNull()
+      }
+    }
+  })
+
+  it('switches img src immediately when avatarKey moves between two cached keys', () => {
+    const app = bootApp()
+    expect(app.window.__agentIsland.setAvatar('custom:a', SAFE_PNG_URI)).toBe(true)
+    expect(app.window.__agentIsland.setAvatar('custom:b', SAFE_WEBP_URI)).toBe(true)
+    const item = (key: string): Record<string, unknown> =>
+      makeItem('key-1', { kind: 'bot', source: 'bot_item', botName: 'ImgBot', avatarKey: key })
+    app.applyState(snapshotPayload(app, [item('custom:a')], 1))
+    expect(app.capsule.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    app.applyState(snapshotPayload(app, [item('custom:b')], 2))
+    expect(app.capsule.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_WEBP_URI)
+    app.applyState(snapshotPayload(app, [item('custom:a')], 3))
+    expect(app.capsule.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+  })
+
+  it('updates fallback mode when kind changes and background when avatarBg changes', () => {
+    const app = bootApp()
+    const base = { kind: 'agent', agent: 'zzcustomcli', title: 'Same Title' }
+    app.applyState(snapshotPayload(app, [makeItem('kind-1', base)], 1))
+    const initialSlot = app.capsule.querySelector('.slot')!
+    const initialAvatar = initialSlot.querySelector('.avatar')!
+    expect(initialAvatar.className).not.toContain('avatar-bot-fallback')
+    expect(initialSlot.querySelector('.avatar-glyph')?.innerHTML).not.toContain('bot-fallback-icon')
+
+    app.applyState(snapshotPayload(app, [makeItem('kind-1', { ...base, kind: 'bot' })], 2))
+    const botSlot = app.capsule.querySelector('.slot')!
+    const botAvatar = botSlot.querySelector('.avatar')!
+    expect(botAvatar.className).toContain('avatar-bot-fallback')
+    expect(botSlot.querySelector('.avatar-glyph')?.innerHTML).toContain('bot-fallback-icon')
+
+    expect(app.window.__agentIsland.setAvatar('custom:bg', SAFE_PNG_URI)).toBe(true)
+    const withBg = (bg: string): Record<string, unknown> =>
+      makeItem('bg-1', { kind: 'bot', source: 'bot_item', botName: 'BgBot', avatarKey: 'custom:bg', avatarBg: bg, state: 'working' })
+    app.applyState(snapshotPayload(app, [withBg('#112233')], 3))
+    expect(app.capsule.querySelector('.slot')!.querySelector('.avatar')?.style.backgroundColor).toBe('#112233')
+    app.applyState(snapshotPayload(app, [withBg('#445566')], 4))
+    expect(app.capsule.querySelector('.slot')!.querySelector('.avatar')?.style.backgroundColor).toBe('#445566')
+  })
+
+  it('has no colon or pipe delimiter collisions in capsule slot labels', () => {
+    const app = bootApp()
+    const item = (agent: string, title: string, seq: number): Record<string, unknown> =>
+      makeItem('delim-1', { kind: 'agent', agent, title, state: 'working', unread: false })
+    app.applyState(snapshotPayload(app, [item('A:B', 'C|D', 1)], 1))
+    const before = app.capsule.querySelector('.slot')!
+    expect(before.getAttribute('aria-label')).toBe('A:B · C|D')
+    expect(before.title).toBe('A:B · C|D')
+
+    app.applyState(snapshotPayload(app, [item('A:B|C', 'D', 2)], 2))
+    const after = app.capsule.querySelector('.slot')!
+    expect(after.getAttribute('aria-label')).toBe('A:B|C · D')
+    expect(after.title).toBe('A:B|C · D')
+    expect(after).not.toBe(before)
+
+    app.applyState(snapshotPayload(app, [item('A', 'B:C|D', 3)], 3))
+    const third = app.capsule.querySelector('.slot')!
+    expect(third.getAttribute('aria-label')).toBe('A · B:C|D')
+  })
+
+  it('keeps identical slot node references when only expanded toggles', () => {
+    const app = bootApp()
+    const item = makeItem('stable-1', {
+      kind: 'bot',
+      source: 'bot_item',
+      botName: 'StableBot',
+      avatarEmoji: '🚀',
+      avatarBg: '#112233'
+    })
+    app.applyState(snapshotPayload(app, [item], 1, true))
+    const nodes = app.capsule.children.slice()
+    app.applyState(snapshotPayload(app, [item], 2, false))
+    app.applyState(snapshotPayload(app, [item], 3, true))
+    expect(app.capsule.children.length).toBe(nodes.length)
+    for (let i = 0; i < nodes.length; i += 1) {
+      expect(app.capsule.children[i]).toBe(nodes[i])
+    }
+  })
+})
+
+describe('native phase interaction contracts (inert, overflow, reduced motion)', () => {
+  it('sets card.inert and blurs focused descendants on collapse without removing card DOM', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true }))
+    expect(app.card.inert).toBe(false)
+    expect(app.card.getAttribute('aria-hidden')).toBe('false')
+    const row = app.card.querySelector('.row')!
+    expect(row).not.toBeNull()
+    row.focus()
+    expect(app.document.activeElement).toBe(row)
+
+    app.applyState(makePayload(app, { expanded: false }))
+    expect(app.card.inert).toBe(true)
+    expect(app.card.getAttribute('aria-hidden')).toBe('true')
+    expect(app.document.activeElement).toBeNull()
+    expect(row.focused).toBe(false)
+    expect(app.card.hidden).toBe(true)
+
+    app.applyState(makePayload(app, { expanded: true }))
+    expect(app.card.inert).toBe(false)
+    expect(app.card.hidden).toBe(false)
+  })
+
+  it('sends hover expand intent when overflow is clicked during Collapsing', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 11 }, (_, i) => makeItem(`ov-${i}`))
+    app.applyState(makePayload(app, {
+      expanded: true,
+      snapshot: { type: 'snapshot', seq: 1, generatedAt: app.clock.now, items }
+    }))
+    app.window.__agentIsland.setPhase('collapsing')
+    app.sent.length = 0
+    app.capsule.querySelector('.overflow')!.dispatch('click', {
+      preventDefault(): void {},
+      stopPropagation(): void {}
+    })
+    expect(app.sent).toContainEqual({ type: 'hover', hovered: true, manual: true })
+
+    app.window.__agentIsland.setPhase('expanded-stable')
+    app.sent.length = 0
+    app.capsule.querySelector('.overflow')!.dispatch('click', {
+      preventDefault(): void {},
+      stopPropagation(): void {}
+    })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+  })
+
+  it('reports prefers-reduced-motion on startup and change when matchMedia exists', () => {
+    const plain = bootApp()
+    expect(plain.sent.some((msg) => msg.type === 'reduced_motion')).toBe(false)
+
+    const app = bootApp({ matchMedia: true, reducedMotion: false })
+    expect(app.sent[0]).toEqual({ type: 'reduced_motion', reduced: false })
+    expect(app.sent[1]).toEqual({ type: 'ready' })
+    app.setReducedMotion(true)
+    expect(app.sent[app.sent.length - 1]).toEqual({ type: 'reduced_motion', reduced: true })
+    app.setReducedMotion(false)
+    expect(app.sent[app.sent.length - 1]).toEqual({ type: 'reduced_motion', reduced: false })
   })
 })

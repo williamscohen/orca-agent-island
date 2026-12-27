@@ -9,6 +9,7 @@
 pub mod drag;
 pub mod engine;
 pub mod ipc;
+pub mod island_phase;
 pub mod layout;
 pub mod native_hover;
 pub mod orca;

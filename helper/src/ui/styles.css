@@ -794,11 +794,15 @@ body {
   background: var(--amber-soft);
   color: var(--text);
   font-size: 11px;
-  line-height: 1.42;
+}
+
+.row-question-text {
+  line-height: 15px;
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -904,5 +908,111 @@ body {
   .badge,
   .idle i {
     animation: none !important;
+  }
+}
+
+/* macOS-only fixed-canvas composited phase layer. Enabled exclusively by the
+   macOS native backend via setPhase; default (Windows) CSS stays v0.2.2. */
+html[data-native-phase="1"] .shell {
+  transition: opacity 120ms ease-in-out;
+  will-change: opacity;
+}
+
+html[data-native-phase="1"] .shell .capsule {
+  position: absolute;
+  left: var(--capsule-left, 0px);
+  top: var(--capsule-top, 0px);
+  margin: 0;
+}
+
+html[data-native-phase="1"] .shell .card {
+  position: absolute;
+  left: var(--card-left, 0px);
+  top: var(--card-top, 0px);
+  margin: 0;
+  opacity: 0;
+  transform: scale(0.985);
+  transform-origin: center;
+  pointer-events: none;
+  will-change: opacity, transform;
+  transition: opacity 140ms ease-in, transform 140ms ease-in;
+}
+
+html[data-native-phase="1"] .shell .card[hidden] {
+  display: flex;
+}
+
+html[data-native-phase="1"] .shell .toast {
+  left: var(--toast-left, 0px);
+  top: var(--toast-top, 0px);
+  right: auto;
+  bottom: auto;
+  transform: none;
+}
+
+html[data-native-phase="1"] .shell[data-phase="hidden"] {
+  opacity: 0;
+  transition: none;
+  pointer-events: none;
+}
+
+html[data-native-phase="1"] .shell[data-phase="hidden"] .card {
+  opacity: 0;
+  transition: none;
+}
+
+html[data-native-phase="1"] .shell[data-phase="showing"] {
+  opacity: 1;
+  pointer-events: none;
+}
+
+html[data-native-phase="1"] .shell[data-phase="showing"] .card {
+  opacity: 0;
+  transition: none;
+}
+
+html[data-native-phase="1"] .shell[data-phase="collapsed-stable"] {
+  opacity: 1;
+}
+
+html[data-native-phase="1"] .shell[data-phase="collapsed-stable"] .card {
+  opacity: 0;
+  transform: scale(0.985);
+  transition: none;
+}
+
+html[data-native-phase="1"] .shell[data-phase="expanding"],
+html[data-native-phase="1"] .shell[data-phase="expanded-stable"] {
+  opacity: 1;
+}
+
+html[data-native-phase="1"] .shell[data-phase="expanding"] .card,
+html[data-native-phase="1"] .shell[data-phase="expanded-stable"] .card {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+
+html[data-native-phase="1"] .shell[data-phase="collapsing"] {
+  opacity: 1;
+}
+
+html[data-native-phase="1"] .shell[data-phase="collapsing"] .card {
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: none;
+  transition: opacity 140ms ease-in, transform 140ms ease-in;
+}
+
+html[data-native-phase="1"] .shell[data-phase="hiding"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-native-phase="1"] .shell,
+  html[data-native-phase="1"] .shell .card {
+    transition-duration: 0ms !important;
   }
 }

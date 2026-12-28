@@ -1,6 +1,6 @@
 # orca-agent-island-helper
 
-Agent Island 的原生桌面悬浮岛 Helper（Rust 2021，crate 版本 `0.2.1`，最低 Rust 1.92）。它由插件 Worker 以子进程方式启动，通过 `stdin/stdout` 的 NDJSON 协议（见 [`../docs/protocol.md`](../docs/protocol.md)）接收快照、配置与主题，用系统 WebView 渲染无边框、透明、始终置顶、不抢焦点的悬浮胶囊与悬停卡片。
+Agent Island 的原生桌面悬浮岛 Helper（Rust 2021，crate 版本 `0.2.3`，最低 Rust 1.92）。它由插件 Worker 以子进程方式启动，通过 `stdin/stdout` 的 NDJSON 协议（见 [`../docs/protocol.md`](../docs/protocol.md)）接收快照、配置与主题，用系统 WebView 渲染无边框、透明、始终置顶、不抢焦点的悬浮胶囊与悬停卡片。
 
 - **不打包 Chromium**：Windows 使用系统 WebView2，macOS 使用 WKWebView。
 - **零网络**：不监听端口、不发起请求；UI 资源在编译期经 `include_str!` 内嵌，页面本身也无外链。

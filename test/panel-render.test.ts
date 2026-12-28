@@ -1576,7 +1576,7 @@ describe('panel brand mark', () => {
     expect(allElements(marks[0]).some((el) => el.tag === 'path')).toBe(false)
 
     expect(textOf(byClass(doc, 'brand-title')[0])).toBe('Agent Island')
-    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.2')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.3')
     expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
     expect(allElements(doc).some((el) => el.attrs['data-action'] === 'refresh')).toBe(true)
 
@@ -2489,7 +2489,7 @@ describe('collapsible panel sections markup and summaries', () => {
     const zh = stateWithItems(base.items, {
       counts: { ...base.counts, total: 15, needsYou: 1, working: 14, blocked: 1 },
       settings: { ...base.settings, language: 'zh-CN', islandScale: 0.8 },
-      helper: { ...base.helper, running: true, phase: 'running', helperVersion: '0.2.1', summary: '运行中' }
+      helper: { ...base.helper, running: true, phase: 'running', helperVersion: '0.2.3', summary: '运行中' }
     })
     expect(panelSectionHeaderInfo(zh, 'overview')).toMatchObject({
       title: '实时概览',
@@ -2501,7 +2501,7 @@ describe('collapsible panel sections markup and summaries', () => {
     })
     expect(panelSectionHeaderInfo(zh, 'helper')).toEqual({
       title: '桌面悬浮岛 Helper',
-      summary: '运行中 · v0.2.1',
+      summary: '运行中 · v0.2.3',
       tone: 'neutral'
     })
     expect(

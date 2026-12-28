@@ -404,7 +404,7 @@ function makeHelper(overrides: Partial<HelperStatusView> = {}): HelperStatusView
     phase: 'running',
     platform: 'darwin-arm64',
     supported: true,
-    version: '0.2.1',
+    version: '0.2.3',
     binaryPath: '/Applications/Agent Island Helper',
     source: 'cache',
     cached: true,
@@ -414,7 +414,7 @@ function makeHelper(overrides: Partial<HelperStatusView> = {}): HelperStatusView
     running: true,
     pid: 4242,
     readyAt: 1_700_000_000_000,
-    helperVersion: '0.2.1',
+    helperVersion: '0.2.3',
     lastError: null,
     summary: '运行中',
     ...overrides
@@ -475,7 +475,7 @@ function makeState(
     degradedReason: null,
     protocolVersion: 1,
     platform: 'darwin-arm64',
-    helperVersion: '0.2.1',
+    helperVersion: '0.2.3',
     customPosition: null,
     ...overrides
   }
@@ -599,7 +599,7 @@ describe('1. defaults, persistence whitelist and storage exception fallback', ()
     expect(sectionState('helper')).toMatchObject({ expanded: false, hidden: true })
     expect(sectionState('overview').summary.textContent).toBe('2 个条目 · 待确认 0')
     expect(sectionState('settings').summary.textContent).toBe('已开启 · 80%')
-    expect(sectionState('helper').summary.textContent).toBe('运行中 · v0.2.1')
+    expect(sectionState('helper').summary.textContent).toBe('运行中 · v0.2.3')
     expect(sectionState('helper').toggle.getAttribute('aria-label')).toContain('展开')
   })
 
@@ -699,7 +699,7 @@ describe('2-3. state push preservation, focus/slider stability and local-only to
       islandVisible: false,
       generatedAt: initial.generatedAt + 120_000,
       settings: { ...initial.settings, islandScale: 0.95 },
-      helper: makeHelper({ helperVersion: '0.2.2' })
+      helper: makeHelper({ helperVersion: '0.2.4' })
     })
     pushState(pushed)
 
@@ -711,7 +711,7 @@ describe('2-3. state push preservation, focus/slider stability and local-only to
     // Summaries still refresh in place on collapsed sections.
     expect(sectionState('overview').summary.textContent).toBe('15 个条目 · 待确认 1')
     expect(sectionState('settings').summary.textContent).toBe('已关闭 · 95%')
-    expect(sectionState('helper').summary.textContent).toContain('v0.2.2')
+    expect(sectionState('helper').summary.textContent).toContain('v0.2.4')
 
     // Restoring expansion reveals fresh item content.
     togglePanelSection('overview')

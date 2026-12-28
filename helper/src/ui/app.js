@@ -366,6 +366,7 @@
 
   var seenItems = null;
   var toastTimer = null;
+  var lastCapsuleSignature = null;
   var hoverEnterTimer = null;
   var hoverLeaveTimer = null;
   var elapsedTimer = null;
@@ -1115,6 +1116,37 @@
   }
 
   function renderCapsule(items) {
+    var count = items.length;
+    var offset = clampCapsuleOffset(count);
+    var shown = items.slice(offset, offset + MAX_CAPSULE_ITEMS);
+    // Capsule signature intentionally excludes `expanded` so hover expand or
+    // collapse never clears/rebuilds `#capsule` and never repaints its GPU layer.
+    // JSON.stringify avoids delimiter collisions and covers every field read by
+    // buildSlot / avatarMode / paintAvatar on both macOS and Windows.
+    var sigParts = [state.language, count, offset];
+    for (var s = 0; s < shown.length; s += 1) {
+      var it = shown[s];
+      sigParts.push([
+        it.id,
+        it.kind,
+        it.state,
+        it.unread === true,
+        it.agent,
+        it.botName,
+        it.workspaceName,
+        it.avatarKey,
+        it.avatarBg,
+        it.avatarEmoji,
+        displayName(it),
+        taskTitle(it)
+      ]);
+    }
+    var sig = JSON.stringify(sigParts);
+    if (sig === lastCapsuleSignature) {
+      return;
+    }
+    lastCapsuleSignature = sig;
+
     capsule.textContent = '';
 
     var grip = el('div', 'drag-handle');
@@ -1132,7 +1164,6 @@
     }
 
     clampCapsuleOffset(items.length);
-    var shown = items.slice(capsuleScrollOffset, capsuleScrollOffset + MAX_CAPSULE_ITEMS);
     for (var i = 0; i < shown.length; i += 1) {
       capsule.appendChild(buildSlot(shown[i]));
     }
@@ -1159,7 +1190,11 @@
         }
         cancelHoverEnter();
         cancelHoverLeave();
-        send({ type: 'hover', hovered: !state.expanded, manual: true });
+        if (shell.getAttribute('data-phase') === 'collapsing') {
+          send({ type: 'hover', hovered: true, manual: true });
+        } else {
+          send({ type: 'hover', hovered: !state.expanded, manual: true });
+        }
       });
       capsule.appendChild(overflow);
     }
@@ -1222,7 +1257,10 @@
 
     var question = textOr(item.question, '');
     if (question && (isNeedsYou(item) || item.kind === 'bot')) {
-      body.appendChild(el('div', 'row-question', question));
+      var questionBubble = el('div', 'row-question');
+      questionBubble.title = question;
+      questionBubble.appendChild(el('div', 'row-question-text', question));
+      body.appendChild(questionBubble);
     }
 
     var metaParts = [];
@@ -1665,12 +1703,23 @@
 
     renderCapsule(items);
 
+    // Keep the card mounted for compositing. The `hidden` boolean preserves
+    // scroll-memory / state checks; native phase CSS controls visual hiding,
+    // while aria-hidden and inert handle accessibility and focus isolation.
+    card.setAttribute('aria-hidden', state.expanded ? 'false' : 'true');
+    card.inert = !state.expanded;
+    if (!state.expanded && document.activeElement) {
+      var active = document.activeElement;
+      if (active === card || (typeof card.contains === 'function' && card.contains(active))) {
+        if (typeof active.blur === 'function') {
+          active.blur();
+        }
+      }
+    }
     if (state.expanded) {
       card.hidden = false;
       renderCard(snapshot, items);
     } else {
-      // Keep the card DOM while collapsed so re-expanding reuses the same
-      // `.card-list` nodes; remember the hover scroll offset to restore.
       if (!card.hidden && cardParts.list) {
         var top = readScrollTop(cardParts.list);
         if (top !== null) {
@@ -1975,13 +2024,68 @@
   window.__agentIsland = {
     applyState: applyState,
     setAvatar: setAvatar,
+    setPhase: setPhase,
+    setSlots: setSlots,
     messages: MESSAGES,
     t: t
   };
 
+  function setPhase(phaseName) {
+    if (typeof phaseName !== 'string' || !phaseName) {
+      return;
+    }
+    document.documentElement.setAttribute('data-native-phase', '1');
+    shell.setAttribute('data-phase', phaseName);
+  }
+
+  function setSlots(leftCss, topCss, cardLeftCss, cardTopCss, capsuleWCss, capsuleHCss, toastLeftCss, toastTopCss) {
+    if (
+      typeof leftCss !== 'string' ||
+      typeof topCss !== 'string' ||
+      typeof cardLeftCss !== 'string' ||
+      typeof cardTopCss !== 'string'
+    ) {
+      return;
+    }
+    setCssVar('--capsule-left', leftCss);
+    setCssVar('--capsule-top', topCss);
+    setCssVar('--card-left', cardLeftCss);
+    setCssVar('--card-top', cardTopCss);
+    if (typeof capsuleWCss === 'string') {
+      setCssVar('--capsule-w', capsuleWCss);
+    }
+    if (typeof capsuleHCss === 'string') {
+      setCssVar('--capsule-h', capsuleHCss);
+    }
+    if (typeof toastLeftCss === 'string') {
+      setCssVar('--toast-left', toastLeftCss);
+    }
+    if (typeof toastTopCss === 'string') {
+      setCssVar('--toast-top', toastTopCss);
+    }
+  }
+
+  function reportReducedMotion() {
+    if (typeof window.matchMedia !== 'function') {
+      return;
+    }
+    var query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    send({ type: 'reduced_motion', reduced: !!query.matches });
+    var onChange = function (event) {
+      var reduced = event && typeof event.matches === 'boolean' ? event.matches : query.matches;
+      send({ type: 'reduced_motion', reduced: !!reduced });
+    };
+    if (typeof query.addEventListener === 'function') {
+      query.addEventListener('change', onChange);
+    } else if (typeof query.addListener === 'function') {
+      query.addListener(onChange);
+    }
+  }
+
   applyLanguageMeta();
   bindEvents();
   startTimers();
+  reportReducedMotion();
   send({ type: 'ready' });
 
   /* Keep the unused helper referenced for older webviews without String.length quirks. */

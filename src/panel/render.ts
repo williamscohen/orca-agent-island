@@ -41,7 +41,6 @@ import {
   formatTokens,
   isUnreadFinished,
   phaseLabel,
-  phaseTone,
   platformLabel,
   remoteHint,
   remoteServerStateLabel,
@@ -73,6 +72,87 @@ export interface PanelRenderContext {
   remoteBotErrors?: Readonly<Record<string, string>>
   /** Locally selected mascot keys (kept for color clicks before state refresh). */
   remoteBotSelectedMascots?: Readonly<Record<string, string>>
+  finishedExpanded?: boolean
+  advancedPathExpanded?: boolean
+}
+
+export const PANEL_MAIN_SECTION_IDS = ['overview', 'settings', 'helper'] as const
+
+export type PanelMainSectionId = (typeof PANEL_MAIN_SECTION_IDS)[number]
+
+const CHEVRON_SVG =
+  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8L6 12.5"/></svg>'
+
+export function sectionToggleAriaLabel(
+  language: UiLanguage,
+  expanded: boolean,
+  label: string
+): string {
+  return t(language, 'section.toggleAriaLabel', {
+    action: t(language, expanded ? 'section.collapse' : 'section.expand'),
+    label
+  })
+}
+
+export function helperPanelTone(state: IslandStateView): 'neutral' | 'warning' | 'danger' {
+  // Only genuine failures use the danger tone. Normal lifecycle states
+  // (downloading/verifying/starting, an intentionally stopped/idle helper, or
+  // a ready-but-not-running helper) stay neutral even though `state.degraded`
+  // is true whenever the helper is not running.
+  return isHelperErrorForPanel(state) ? 'danger' : 'neutral'
+}
+
+/** True only for genuine Helper failures that warrant auto-expanding the
+ *  Helper section once and showing the `section.expandHelperOnError` badge.
+ *  Busy lifecycle phases and a cleanly stopped/idle/ready helper are not
+ *  errors. Unsupported platforms are always treated as an error. */
+export function isHelperErrorForPanel(state: IslandStateView): boolean {
+  const h = state.helper
+  if (!h.supported) return true
+  if (h.phase === 'error') return true
+  const busy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
+  // Defensive: a fatal `lastError` recorded outside a busy lifecycle phase
+  // (the helper manager clears it before entering busy phases) is an error.
+  return !busy && !h.running && h.lastError !== null
+}
+
+export function panelSectionHeaderInfo(
+  state: IslandStateView,
+  id: PanelMainSectionId
+): { title: string; summary: string; tone: 'neutral' | 'warning' | 'danger' } {
+  const language = languageOf(state)
+  if (id === 'overview') {
+    return {
+      title: t(language, 'items.title'),
+      summary: t(language, 'section.overviewSummary', {
+        total: state.counts.total,
+        needsYou: state.counts.needsYou
+      }),
+      tone: 'neutral'
+    }
+  }
+  if (id === 'settings') {
+    const rawScale = state.settings.islandScale
+    const scale =
+      typeof rawScale === 'number' &&
+      Number.isFinite(rawScale) &&
+      rawScale >= MIN_ISLAND_SCALE &&
+      rawScale <= MAX_ISLAND_SCALE
+        ? rawScale
+        : DEFAULT_ISLAND_SCALE
+    return {
+      title: t(language, 'settings.title'),
+      summary: t(language, state.islandVisible ? 'section.settingsSummaryOn' : 'section.settingsSummaryOff', {
+        percent: Math.round(scale * 100)
+      }),
+      tone: 'neutral'
+    }
+  }
+  const base = helperSummary(state.helper, language)
+  const summary = state.helper.helperVersion
+    ? t(language, 'section.helperSummary', { summary: base, version: state.helper.helperVersion })
+    : base
+  return { title: t(language, 'helper.title'), summary, tone: helperPanelTone(state) }
 }
 
 const EMPTY_PENDING: ReadonlySet<string> = new Set()
@@ -514,33 +594,68 @@ export function renderGroup(
   tone: string,
   items: IslandItemView[],
   state: IslandStateView,
-  groupKey?: PanelItemGroupKey
+  groupKey?: PanelItemGroupKey,
+  finishedExpanded?: boolean
 ): string {
   if (items.length === 0) return ''
+  const rowsHtml = items.map((item) => renderItem(item, state)).join('')
+  if (groupKey === 'finished') {
+    const language = languageOf(state)
+    const unreadCount = items.filter(isUnreadFinished).length
+    const expanded = finishedExpanded ?? unreadCount > 0
+    const label = t(language, 'group.finished')
+    return `<div class="group group-collapsible" data-group="finished" data-collapsed="${!expanded}">
+    <div class="group-head group-head-collapsible">
+      <button type="button" class="group-toggle" data-group-toggle="finished" aria-expanded="${expanded}" aria-controls="finished-group-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, expanded, label))}">
+        <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+        <span class="item-dot" data-tone="${escapeHtml(tone)}"></span>
+        <span class="group-title">${escapeHtml(label)}</span>
+        <span class="group-count">${escapeHtml(items.length)}</span>
+        <span class="badge group-unread-badge" data-tone="success" data-finished-unread${unreadCount > 0 ? '' : ' hidden'}>${escapeHtml(t(language, 'section.unreadSummary', { count: unreadCount }))}</span>
+      </button>
+    </div>
+    <div class="group-body" id="finished-group-body"${expanded ? '' : ' hidden'}>${rowsHtml}</div>
+  </div>`
+  }
   return `<div class="group"${groupKey ? ` data-group="${groupKey}"` : ''}>
     <div class="group-head"><span class="item-dot" data-tone="${tone}"></span>${escapeHtml(title)}<span class="group-count">${escapeHtml(items.length)}</span></div>
-    ${items.map((item) => renderItem(item, state)).join('')}
+    ${rowsHtml}
   </div>`
 }
 
-export function renderItems(state: IslandStateView, pending: ReadonlySet<string> = EMPTY_PENDING): string {
+export function renderItems(
+  state: IslandStateView,
+  pending: ReadonlySet<string> = EMPTY_PENDING,
+  options: { finishedExpanded?: boolean } = {}
+): string {
   const language = languageOf(state)
   const groups = panelItemGroups(state)
   const unreadTotal = state.items.filter(isUnreadFinished).length
-  const subtitle = `${tPlural(language, state.counts.total, 'items.subtitle.one', 'items.subtitle.other', { total: state.counts.total })}${
-    state.botMonitor.enabled ? t(language, 'items.subtitleBot') : ''
-  }`
+  const showMetaBar = state.botMonitor.enabled || unreadTotal > 0
   const body =
     state.items.length === 0
       ? `<div class="empty">${escapeHtml(t(language, 'items.empty'))}</div>`
       : groups
-          .map((group) => renderGroup(group.title, group.tone, group.items, state, group.key))
+          .map((group) =>
+            renderGroup(
+              group.title,
+              group.tone,
+              group.items,
+              state,
+              group.key,
+              group.key === 'finished' ? options.finishedExpanded : undefined
+            )
+          )
           .join('')
   return `<section class="card" id="items-card">
-    <div class="card-header">
-      <div class="card-title">${icon('list', 14)}${escapeHtml(t(language, 'items.title'))} <span class="card-subtitle">${escapeHtml(subtitle)}</span></div>
+    ${
+      showMetaBar
+        ? `<div class="card-header items-meta-bar">
+      ${state.botMonitor.enabled ? `<span class="card-subtitle items-meta-note">${escapeHtml(t(language, 'items.subtitleBot'))}</span>` : ''}
       ${unreadTotal > 0 ? `<button class="btn btn-sm btn-ghost" type="button" data-action="dismiss-all" ${pending.has('dismiss-all') ? 'disabled' : ''}>${escapeHtml(t(language, 'items.dismissAll', { count: unreadTotal }))}</button>` : ''}
-    </div>
+    </div>`
+        : ''
+    }
     ${body}
   </section>`
 }
@@ -702,10 +817,6 @@ export function renderSettings(
   const scaleIsDefault = scalePct === Math.round(DEFAULT_ISLAND_SCALE * 100)
   const positionResetPending = pending.has('position-reset')
   return `<section class="card" id="settings-card">
-    <div class="card-header">
-      <div class="card-title">${icon('settings', 14)}${escapeHtml(t(language, 'settings.title'))}</div>
-      <span class="pill" data-tone="${state.islandVisible ? 'accent' : 'neutral'}"><span class="pill-dot"></span>${escapeHtml(state.islandVisible ? t(language, 'settings.on') : t(language, 'settings.off'))}</span>
-    </div>
     <div class="setting-row">
       <div class="setting-text">
         <div class="setting-label">${escapeHtml(t(language, 'settings.enableIsland'))}</div>
@@ -834,7 +945,12 @@ export function renderHelperError(
 
 export function renderHelper(
   state: IslandStateView,
-  options: { pending?: ReadonlySet<string>; pathDraft?: string | null; pathDirty?: boolean } = {}
+  options: {
+    pending?: ReadonlySet<string>
+    pathDraft?: string | null
+    pathDirty?: boolean
+    pathExpanded?: boolean
+  } = {}
 ): string {
   const h = state.helper
   const language = languageOf(state)
@@ -862,11 +978,9 @@ export function renderHelper(
   const downloadDisabled = downloadPending || pathPending || !h.supported
   const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported
   const pathHint = `${t(language, 'helper.pathHint')}${pathDirty ? t(language, 'helper.pathDirty') : ''}`
+  const pathExpanded = options.pathExpanded ?? (pathDirty || pathValue.trim() !== '')
+  const pathLabel = t(language, 'helper.pathLabel')
   return `<section class="card" id="helper-card">
-    <div class="card-header">
-      <div class="card-title">${icon('shield', 14)}${escapeHtml(t(language, 'helper.title'))}</div>
-      <span class="badge" data-tone="${phaseTone(h.phase)}">${escapeHtml(phaseLabel(h.phase, language))}</span>
-    </div>
     <div class="helper-status-line">
       <span class="helper-summary">${escapeHtml(helperSummary(h, language))}</span>
       ${h.running && h.pid !== null ? `<span class="pill" data-tone="success"><span class="pill-dot"></span>PID ${escapeHtml(h.pid)}</span>` : ''}
@@ -891,13 +1005,20 @@ export function renderHelper(
       <button class="btn" type="button" data-action="helper-restart" ${restartDisabled ? 'disabled' : ''}>${icon('restart', 14)}${escapeHtml(restartPending ? t(language, 'helper.processing') : h.running ? t(language, 'helper.restart') : t(language, 'helper.redetect'))}</button>
     </div>
     <div class="path-form">
-      <label class="field-label" for="helper-path-input">${escapeHtml(t(language, 'helper.pathLabel'))}</label>
-      <div class="path-row">
-        <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="${escapeHtml(t(language, 'helper.pathPlaceholder'))}" value="${escapeHtml(pathValue)}" ${pathPending ? 'disabled' : ''}>
-        <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.savePath'))}</button>
-        ${pathValue.trim() !== '' ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.clear'))}</button>` : ''}
+      <div class="path-form-head">
+        <button type="button" class="path-form-toggle" data-path-toggle="true" aria-expanded="${pathExpanded}" aria-controls="helper-path-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, pathExpanded, pathLabel))}">
+          <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+          <span class="field-label">${escapeHtml(pathLabel)}</span>
+        </button>
       </div>
-      <div class="field-hint">${escapeHtml(pathHint)}</div>
+      <div class="path-form-body" id="helper-path-body"${pathExpanded ? '' : ' hidden'}>
+        <div class="path-row">
+          <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(pathLabel)}" placeholder="${escapeHtml(t(language, 'helper.pathPlaceholder'))}" value="${escapeHtml(pathValue)}" ${pathPending ? 'disabled' : ''}>
+          <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.savePath'))}</button>
+          ${pathValue.trim() !== '' ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.clear'))}</button>` : ''}
+        </div>
+        <div class="field-hint">${escapeHtml(pathHint)}</div>
+      </div>
     </div>
     <div class="hint-box"><strong>${escapeHtml(t(language, 'helper.degradedStrong'))}</strong>${escapeHtml(t(language, 'helper.degradedText'))}</div>
   </section>`
@@ -1118,11 +1239,11 @@ export function renderView(state: IslandStateView, context: PanelRenderContext =
   <div class="layout">
     <div class="col">
       ${renderKpis(state)}
-      ${renderItems(state, pending)}
+      ${renderItems(state, pending, { finishedExpanded: context.finishedExpanded })}
     </div>
     <div class="col">
       ${`${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}`}
-      ${renderHelper(state, { pending, pathDraft, pathDirty })}
+      ${renderHelper(state, { pending, pathDraft, pathDirty, pathExpanded: context.advancedPathExpanded })}
     </div>
   </div>
   ${renderFooter(language)}`
@@ -1147,19 +1268,45 @@ export const PANEL_FOOTER_HTML = `<div class="footer-note">${escapeHtml(
 
 /** Fixed, stable panel skeleton: every later update replaces only the
  *  `#slot-*` container whose real content actually changed. */
-export function renderPanelSkeleton(): string {
+function renderSectionShell(
+  id: PanelMainSectionId,
+  expanded: boolean,
+  bodyHtml: string,
+  language: UiLanguage
+): string {
+  const info =
+    id === 'overview'
+      ? t(language, 'items.title')
+      : id === 'settings'
+        ? t(language, 'settings.title')
+        : t(language, 'helper.title')
+  return `<section class="panel-section" id="section-${id}" data-section-id="${id}" data-collapsed="${!expanded}" data-tone="neutral">
+      <h2 class="section-header">
+        <button type="button" class="section-toggle" data-section-toggle="${id}" aria-expanded="${expanded}" aria-controls="section-${id}-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, expanded, info))}">
+          <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+          <span class="section-title">${escapeHtml(info)}</span>
+          <span class="section-summary" data-section-summary="${id}"></span>
+          <span class="section-attention" data-section-attention="${id}" hidden></span>
+        </button>
+      </h2>
+      <div id="section-${id}-body" class="section-body"${expanded ? '' : ' hidden'}>
+        ${bodyHtml}
+      </div>
+    </section>`
+}
+
+export function renderPanelSkeleton(language: UiLanguage = DEFAULT_UI_LANGUAGE): string {
   return `<div id="panel-skeleton">
     <div id="slot-topbar"></div>
     <div id="slot-notice"></div>
     <div id="slot-banner"></div>
     <div class="layout">
       <div class="col">
-        <div id="slot-kpis"></div>
-        <div id="slot-items"></div>
+        ${renderSectionShell('overview', true, '<div id="slot-kpis"></div>\n        <div id="slot-items"></div>', language)}
       </div>
       <div class="col">
-        <div id="slot-settings"></div>
-        <div id="slot-helper"></div>
+        ${renderSectionShell('settings', true, '<div id="slot-settings"></div>', language)}
+        ${renderSectionShell('helper', false, '<div id="slot-helper"></div>', language)}
       </div>
     </div>
     <div id="slot-footer"></div>
@@ -1194,9 +1341,14 @@ export function renderPanelSections(
     'slot-notice': renderNotice(notice, language),
     'slot-banner': state.degraded ? renderBanner(language) : '',
     'slot-kpis': renderKpis(state),
-    'slot-items': renderItems(state, pending),
+    'slot-items': renderItems(state, pending, { finishedExpanded: context.finishedExpanded }),
     'slot-settings': `${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}`,
-    'slot-helper': renderHelper(state, { pending, pathDraft, pathDirty }),
+    'slot-helper': renderHelper(state, {
+      pending,
+      pathDraft,
+      pathDirty,
+      pathExpanded: context.advancedPathExpanded
+    }),
     'slot-footer': renderFooter(language)
   }
 }

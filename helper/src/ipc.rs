@@ -13,6 +13,8 @@ const MAX_IPC_MESSAGE_BYTES: usize = 8 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcCommand {
     Ready,
+    ReducedMotion { reduced: bool },
+    FrameApplied { token: u64 },
     Heartbeat,
     Hover { hovered: bool, manual: bool },
     PointerPress(bool),
@@ -48,6 +50,14 @@ pub fn parse_ipc(raw: &str) -> IpcCommand {
     };
     match kind {
         "ready" => IpcCommand::Ready,
+        "reduced_motion" => match map.get("reduced").and_then(Value::as_bool) {
+            Some(reduced) => IpcCommand::ReducedMotion { reduced },
+            None => IpcCommand::Ignore,
+        },
+        "frame_applied" => match map.get("token").and_then(Value::as_u64) {
+            Some(token) => IpcCommand::FrameApplied { token },
+            None => IpcCommand::Ignore,
+        },
         "heartbeat" => IpcCommand::Heartbeat,
         "hover" => match map.get("hovered").and_then(Value::as_bool) {
             Some(hovered) => IpcCommand::Hover {
@@ -82,6 +92,18 @@ mod tests {
     #[test]
     fn parses_known_commands() {
         assert_eq!(parse_ipc(r#"{"type":"ready"}"#), IpcCommand::Ready);
+        assert_eq!(
+            parse_ipc(r#"{"type":"reduced_motion","reduced":true}"#),
+            IpcCommand::ReducedMotion { reduced: true }
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"reduced_motion","reduced":false}"#),
+            IpcCommand::ReducedMotion { reduced: false }
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"frame_applied","token":42}"#),
+            IpcCommand::FrameApplied { token: 42 }
+        );
         assert_eq!(
             parse_ipc(r#"{"type":"heartbeat","ts":1}"#),
             IpcCommand::Heartbeat
@@ -152,6 +174,23 @@ mod tests {
         assert_eq!(parse_ipc("{}"), IpcCommand::Ignore);
         assert_eq!(parse_ipc(r#"{"type":"unknown"}"#), IpcCommand::Ignore);
         assert_eq!(parse_ipc(r#"{"type":"hover"}"#), IpcCommand::Ignore);
+        assert_eq!(
+            parse_ipc(r#"{"type":"reduced_motion","reduced":"yes"}"#),
+            IpcCommand::Ignore
+        );
+        assert_eq!(parse_ipc(r#"{"type":"frame_applied"}"#), IpcCommand::Ignore);
+        assert_eq!(
+            parse_ipc(r#"{"type":"frame_applied","token":-1}"#),
+            IpcCommand::Ignore
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"frame_applied","token":1.5}"#),
+            IpcCommand::Ignore
+        );
+        assert_eq!(
+            parse_ipc(r#"{"type":"frame_applied","token":"42"}"#),
+            IpcCommand::Ignore
+        );
         assert_eq!(
             parse_ipc(r#"{"type":"hover","hovered":"yes"}"#),
             IpcCommand::Ignore

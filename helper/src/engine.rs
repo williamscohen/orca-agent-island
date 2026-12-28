@@ -199,6 +199,17 @@ impl Engine {
     /// visible payload has not changed since the last push. `receivedAtLocal`
     /// is pinned to when the snapshot arrived so elapsed timers do not reset.
     pub fn ui_script(&mut self, now_ms: f64) -> Option<String> {
+        self.build_ui_script(now_ms, false)
+    }
+
+    /// Build and push `applyState` even when the visible signature is unchanged
+    /// (used for page-ready replay and immediate drag/rebuild resync). Still
+    /// refreshes the cached signature so later dedup stays accurate.
+    pub fn force_ui_script(&mut self, now_ms: f64) -> Option<String> {
+        self.build_ui_script(now_ms, true)
+    }
+
+    fn build_ui_script(&mut self, now_ms: f64, force: bool) -> Option<String> {
         let seq = self.state.snapshot.as_ref().map(|snapshot| snapshot.seq);
         if seq != self.last_ui_seq {
             self.last_ui_seq = seq;
@@ -221,11 +232,13 @@ impl Engine {
             self.capsule_offset_y,
         );
         let signature = visible_state_signature(&payload);
-        if let (Some(last), Some(current)) =
-            (self.last_ui_signature.as_deref(), signature.as_deref())
-        {
-            if last == current {
-                return None;
+        if !force {
+            if let (Some(last), Some(current)) =
+                (self.last_ui_signature.as_deref(), signature.as_deref())
+            {
+                if last == current {
+                    return None;
+                }
             }
         }
         let script = apply_state_script_with_layout_offsets(
@@ -275,6 +288,7 @@ impl Engine {
                 fx.page_ready = true;
                 fx.ui = true;
             }
+            IpcCommand::ReducedMotion { .. } | IpcCommand::FrameApplied { .. } => {}
             IpcCommand::Heartbeat => {
                 self.last_heartbeat_ms = Some(now_ms);
             }

@@ -210,17 +210,26 @@ describe('helper release manifest', () => {
     )
   })
 
-  it('ships v0.2.3 placeholder digests awaiting the Stage 2 backfill', () => {
+  it('ships v0.2.3 digests matching the Release run 52285177376 SHA256SUMS.txt', () => {
     expect(HELPER_VERSION).toBe('0.2.3')
-    expect(HELPER_SHA256['0.2.3']).toEqual({
-      'win32-x64': '',
-      'darwin-arm64': '',
-      'darwin-x64': ''
-    })
+    const expected = {
+      'win32-x64': '01bd518ac2f0bca32fc46c642e16b2f5ae8007d6a84228dcab61f7e7914c9907',
+      'darwin-arm64': '1bb8ac95a59ffe4f57e8b2a3f9298b49b0170202f8574d5db80aac3a3a8e1b4f',
+      'darwin-x64': '1be9bf6eee66b7cab7cbed33a696acccb02a04a5072748c07d849f2f4aeb370b'
+    } as const
     const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    const sums = platforms
+      .map((platform) => `${expected[platform]}  ${helperAssetName(platform)}`)
+      .join('\n')
+    const parsed = parseSha256Sums(sums)
+    expect(HELPER_SHA256['0.2.3']).toEqual(expected)
     for (const platform of platforms) {
-      expect(digestFor('0.2.3', platform)).toBeNull()
-      expect(isDigestReady('0.2.3', platform)).toBe(false)
+      const digest = parsed[helperAssetName(platform)]
+      expect(digest).toBe(expected[platform])
+      expect(digest).toMatch(/^[0-9a-f]{64}$/)
+      expect(HELPER_SHA256['0.2.3']?.[platform]).toBe(digest)
+      expect(digestFor('0.2.3', platform)).toBe(digest)
+      expect(isDigestReady('0.2.3', platform)).toBe(true)
     }
     // Historical v0.1.0 / v0.1.1 / v0.2.0 / v0.2.1 digests remain readable and ready.
     const historical: Record<'0.1.0' | '0.1.1' | '0.2.0' | '0.2.1', readonly string[]> = {
@@ -256,6 +265,9 @@ describe('helper release manifest', () => {
     )
     expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.3/orca-agent-island-helper-darwin-arm64'
+    )
+    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-x64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.3/orca-agent-island-helper-darwin-x64'
     )
     expect(helperCachePath('darwin-arm64', undefined, { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
       '/Users/me/Library/Application Support/orca-agent-island/bin/0.2.3/orca-agent-island-helper-darwin-arm64'

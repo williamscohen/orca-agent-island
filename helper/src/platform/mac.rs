@@ -46,13 +46,12 @@ use crate::drag::{
 use crate::engine::Engine;
 use crate::ipc::{parse_ipc, IpcCommand};
 use crate::island_phase::{
-    panel_ignores_mouse, HitRegions, IslandPhase, IslandPhaseMachine, PhaseContext, PhaseEffect,
-    VisualRect,
+    cursor_in_hit_regions, cursor_local_point, decide_frame_applied, decide_frame_timeout,
+    panel_ignores_mouse, plan_drag_release, plan_frame_commit, set_slots_script, FrameCommitPlan,
+    HitRegions, IslandPhase, IslandPhaseMachine, LayoutState, PendingCommit, PhaseContext,
+    PhaseEffect, VisualRect,
 };
-use crate::layout::{
-    place_fixed_canvas, placement_card_rect, settle_free_drag, toast_anchor, PixelRect, Placement,
-    WorkArea,
-};
+use crate::layout::{place_fixed_canvas, PixelRect, Placement, WorkArea};
 use crate::native_hover::NativeHoverTracker;
 use crate::orca::{aggregate_macos_orca, MacRunningApp, MacWindow};
 use crate::platform::{platform_name, UserEvent};
@@ -248,53 +247,11 @@ struct PendingFrame {
     rect: PixelRect,
     display: bool,
     deadline: Instant,
-}
-
-const FRAME_ACK_TIMEOUT: Duration = Duration::from_millis(150);
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum FrameCommitPlan {
-    Immediate {
-        rect: Option<(PixelRect, bool)>,
-        order_front: bool,
-    },
-    Defer {
-        rect: PixelRect,
-        display: bool,
-        deadline: Instant,
-    },
-}
-
-/// Decides how a batch's `SetFrame` / `OrderFront` commit. Hidden (`orderOut`)
-/// panels never fire rAF, so they commit synchronously; visible panels defer
-/// only `SetFrame` to the double-rAF ack with a non-sliding deadline for the
-/// same target rect so repeated syncs cannot starve the commit.
-fn plan_frame_commit(
-    shown: bool,
-    deferred_rect: Option<(PixelRect, bool)>,
-    deferred_order_front: bool,
-    prev: Option<(PixelRect, Instant)>,
-    now: Instant,
-) -> Option<FrameCommitPlan> {
-    if !shown {
-        if deferred_rect.is_none() && !deferred_order_front {
-            return None;
-        }
-        return Some(FrameCommitPlan::Immediate {
-            rect: deferred_rect,
-            order_front: deferred_order_front,
-        });
-    }
-    let (rect, display) = deferred_rect?;
-    let deadline = match prev {
-        Some((prev_rect, prev_deadline)) if prev_rect == rect => prev_deadline,
-        _ => now + FRAME_ACK_TIMEOUT,
-    };
-    Some(FrameCommitPlan::Defer {
-        rect,
-        display,
-        deadline,
-    })
+    /// Layout snapshot (slots, hit regions, engine metrics) that belongs to
+    /// `rect`. It stays staged until the frame actually commits so the
+    /// rendered CSS slots, Rust hit regions and window frame always describe
+    /// the same geometry.
+    layout: Option<LayoutState>,
 }
 
 struct IslandHitViewIvars {
@@ -446,69 +403,51 @@ impl MacApp {
         }
     }
 
+    fn apply_layout_state(&mut self, layout: &LayoutState) {
+        self.engine.set_card_side(layout.card_side);
+        self.engine.set_edge_pads(layout.pads);
+        self.engine
+            .set_capsule_offsets(layout.capsule_offset_x, layout.capsule_offset_y);
+        self.capsule_local = layout.capsule_local;
+        self.card_local = layout.card_local;
+    }
+
+    fn push_slot_script(&mut self, slot_css: &[String; 8], scripts: &mut String) {
+        if self.last_slot_css.as_ref() == Some(slot_css) {
+            return;
+        }
+        scripts.push_str(&set_slots_script(slot_css));
+        self.last_slot_css = Some(slot_css.clone());
+    }
+
+    /// Applies a layout snapshot immediately: engine metrics, Rust hit regions
+    /// and the WebView CSS slots all switch together. Used only when the window
+    /// frame already matches (or commits in the same batch as) this layout.
+    fn apply_layout_now(&mut self, layout: LayoutState, now_ms: f64, scripts: &mut String) {
+        self.apply_layout_state(&layout);
+        self.push_slot_script(&layout.slot_css, scripts);
+        // Layout metrics invalidate the cached UI payload; push the refreshed
+        // state in the same script batch when they changed.
+        self.collect_push_ui(now_ms, false, scripts);
+    }
+
     fn apply_effects(&mut self, effects: Vec<PhaseEffect>, now_ms: f64) {
         let (_, primary_height) = collect_screens(self.mtm);
         let mut scripts = String::new();
         let mut deferred_rect: Option<(PixelRect, bool)> = None;
         let mut deferred_order_front = false;
+        // SyncLayout is staged until the batch's frame decision is known: when
+        // a visible panel defers SetFrame, the slots/hit regions stay on the
+        // committed (old) canvas until the frame commits atomically.
+        let mut staged_layout: Option<LayoutState> = None;
         for effect in effects {
             match effect {
                 PhaseEffect::SyncLayout { placement } => {
-                    self.engine.set_card_side(placement.card_side);
-                    self.engine.set_edge_pads(placement.pads);
-                    self.engine.set_capsule_offsets(
-                        placement.capsule_offset_x,
-                        placement.capsule_offset_y,
-                    );
-                    let (card_x, card_y, card_w, card_h) = placement_card_rect(
+                    staged_layout = Some(LayoutState::from_placement(
                         &placement,
                         self.engine.state.config.dock_edge,
                         self.engine.state.config.scale,
-                    );
-                    let (toast_x, toast_y) = toast_anchor(
-                        &placement,
-                        self.engine.state.config.dock_edge,
-                        self.engine.state.config.scale,
-                    );
-                    self.capsule_local = VisualRect {
-                        x: placement.capsule_x,
-                        y: placement.capsule_y,
-                        width: placement.capsule_width,
-                        height: placement.capsule_height,
-                    };
-                    self.card_local = VisualRect {
-                        x: card_x,
-                        y: card_y,
-                        width: card_w,
-                        height: card_h,
-                    };
-                    let slot_css = [
-                        format!("{:.4}px", placement.capsule_x),
-                        format!("{:.4}px", placement.capsule_y),
-                        format!("{card_x:.4}px"),
-                        format!("{card_y:.4}px"),
-                        format!("{:.4}px", placement.capsule_width),
-                        format!("{:.4}px", placement.capsule_height),
-                        format!("{toast_x:.4}px"),
-                        format!("{toast_y:.4}px"),
-                    ];
-                    if self.last_slot_css.as_ref() != Some(&slot_css) {
-                        let js = |i: usize| {
-                            serde_json::to_string(&slot_css[i]).expect("css string json")
-                        };
-                        scripts.push_str(&format!(
-                            "window.__agentIsland&&window.__agentIsland.setSlots({},{},{},{},{},{},{},{});",
-                            js(0),
-                            js(1),
-                            js(2),
-                            js(3),
-                            js(4),
-                            js(5),
-                            js(6),
-                            js(7)
-                        ));
-                        self.last_slot_css = Some(slot_css);
-                    }
+                    ));
                 }
                 PhaseEffect::SetFrame { rect, display } => {
                     deferred_rect = Some((rect, display));
@@ -530,6 +469,9 @@ impl MacApp {
                     self.pending_frame = None;
                     deferred_rect = None;
                     deferred_order_front = false;
+                    if let Some(layout) = staged_layout.take() {
+                        self.apply_layout_now(layout, now_ms, &mut scripts);
+                    }
                     self.flush_scripts(&mut scripts);
                     self.panel.orderOut(None);
                     self.shown = false;
@@ -538,24 +480,40 @@ impl MacApp {
                     self.webview_pointer_pressed = false;
                 }
                 PhaseEffect::StartDrag => {
-                    self.pending_frame = None;
+                    // Commit any deferred frame before capturing the drag origin
+                    // so the drag starts from a consistent frame/slot pair.
+                    if let Some(pending) = self.pending_frame.take() {
+                        if let Some(layout) = pending.layout {
+                            self.apply_layout_now(layout, now_ms, &mut scripts);
+                        }
+                        self.set_frame_rect(pending.rect, pending.display, primary_height);
+                    }
                     deferred_rect = None;
                     deferred_order_front = false;
+                    if let Some(layout) = staged_layout.take() {
+                        self.apply_layout_now(layout, now_ms, &mut scripts);
+                    }
                     self.flush_scripts(&mut scripts);
                     self.start_drag();
                 }
             }
         }
-        let prev = self.pending_frame.as_ref().map(|p| (p.rect, p.deadline));
+        let pending_summary = self.pending_frame.as_ref().map(|p| (p.rect, p.deadline));
+        let layout_rect = staged_layout.as_ref().map(|layout| layout.rect);
         match plan_frame_commit(
             self.shown,
+            self.last_rect,
+            pending_summary,
             deferred_rect,
             deferred_order_front,
-            prev,
+            layout_rect,
             Instant::now(),
         ) {
-            Some(FrameCommitPlan::Immediate { rect, order_front }) => {
+            FrameCommitPlan::Immediate { rect, order_front } => {
                 self.pending_frame = None;
+                if let Some(layout) = staged_layout.take() {
+                    self.apply_layout_now(layout, now_ms, &mut scripts);
+                }
                 self.flush_scripts(&mut scripts);
                 if let Some((rect, display)) = rect {
                     self.set_frame_rect(rect, display, primary_height);
@@ -565,32 +523,64 @@ impl MacApp {
                     self.shown = true;
                 }
             }
-            Some(FrameCommitPlan::Defer {
+            FrameCommitPlan::Defer {
                 rect,
                 display,
                 deadline,
-            }) => {
+            } => {
                 self.next_frame_token = self.next_frame_token.wrapping_add(1).max(1);
                 let token = self.next_frame_token;
+                let layout = match staged_layout.take() {
+                    Some(layout) => Some(layout),
+                    None => self.pending_frame.as_ref().and_then(|p| p.layout.clone()),
+                };
                 self.pending_frame = Some(PendingFrame {
                     token,
                     rect,
                     display,
                     deadline,
+                    layout,
                 });
                 scripts.push_str(";void document.getElementById('shell').offsetHeight;requestAnimationFrame(function(){requestAnimationFrame(function(){window.ipc.postMessage('{\"type\":\"frame_applied\",\"token\":");
                 scripts.push_str(&token.to_string());
                 scripts.push_str("}');});});");
                 self.flush_scripts(&mut scripts);
             }
-            None => self.flush_scripts(&mut scripts),
+            FrameCommitPlan::None { cancel_pending } => {
+                if cancel_pending {
+                    self.pending_frame = None;
+                }
+                if let Some(layout) = staged_layout.take() {
+                    let keep_pending = self
+                        .pending_frame
+                        .as_ref()
+                        .is_some_and(|pending| pending.rect == layout.rect);
+                    if keep_pending {
+                        if let Some(pending) = self.pending_frame.as_mut() {
+                            pending.layout = Some(layout);
+                        }
+                    } else {
+                        self.apply_layout_now(layout, now_ms, &mut scripts);
+                    }
+                }
+                self.flush_scripts(&mut scripts);
+            }
         }
         self.sync_mouse_passthrough(NSEvent::mouseLocation());
     }
 
-    fn commit_pending_frame(&mut self, pending: PendingFrame) {
+    /// Commits a deferred window frame together with its staged layout
+    /// snapshot (CSS slots, hit regions, engine metrics) so the WebView slots
+    /// and the native frame switch in the same step. Reached from the rAF
+    /// `frame_applied` ack and from the 150ms timeout fallback.
+    fn commit_pending_frame(&mut self, pending: PendingFrame, now_ms: f64) {
         let (_, primary_height) = collect_screens(self.mtm);
+        let mut scripts = String::new();
+        if let Some(layout) = pending.layout {
+            self.apply_layout_now(layout, now_ms, &mut scripts);
+        }
         self.set_frame_rect(pending.rect, pending.display, primary_height);
+        self.flush_scripts(&mut scripts);
         self.sync_mouse_passthrough(NSEvent::mouseLocation());
     }
 
@@ -630,16 +620,27 @@ impl MacApp {
     }
 
     fn local_top_left_point(&self, mouse: NSPoint) -> (f64, f64) {
-        let frame = self.panel.frame();
-        (
-            mouse.x - frame.origin.x,
-            (frame.origin.y + frame.size.height) - mouse.y,
-        )
+        let (_, primary_height) = collect_screens(self.mtm);
+        let frame = self.points_rect(primary_height);
+        cursor_local_point(&frame, primary_height, (mouse.x, mouse.y))
     }
 
+    /// Cursor hit test in the committed frame + applied slot coordinates.
+    /// During a deferred frame commit the applied layout is still the old
+    /// canvas (the pending layout is only applied in `commit_pending_frame`),
+    /// so this always compares like with like.
     fn cursor_inside_panel(&self) -> bool {
-        let (lx, ly) = self.local_top_left_point(NSEvent::mouseLocation());
-        self.current_hit_regions().contains(lx, ly)
+        let (_, primary_height) = collect_screens(self.mtm);
+        let frame = self.points_rect(primary_height);
+        let mouse = NSEvent::mouseLocation();
+        cursor_in_hit_regions(
+            &self.machine,
+            &frame,
+            primary_height,
+            self.capsule_local,
+            self.card_local,
+            (mouse.x, mouse.y),
+        )
     }
 
     fn sync_window(&mut self, now: f64) {
@@ -658,22 +659,47 @@ impl MacApp {
 
     fn run_animation_if_due(&mut self, now: f64) {
         let at = Instant::now();
+        let mut reconcile = false;
         if self
             .pending_frame
             .as_ref()
             .is_some_and(|p| at >= p.deadline)
         {
-            if let Some(pending) = self.pending_frame.take() {
-                self.commit_pending_frame(pending);
+            let (_, primary_height) = collect_screens(self.mtm);
+            let desired_rect = self.compute_expanded_placement(primary_height).rect;
+            let decision = decide_frame_timeout(
+                self.pending_frame
+                    .as_ref()
+                    .map(|pending| (pending.rect, pending.deadline)),
+                at,
+                desired_rect,
+            );
+            match decision {
+                PendingCommit::Commit => {
+                    if let Some(pending) = self.pending_frame.take() {
+                        self.commit_pending_frame(pending, now);
+                    }
+                    reconcile = true;
+                }
+                PendingCommit::DropStale => {
+                    self.pending_frame = None;
+                    reconcile = true;
+                }
+                PendingCommit::Idle => {}
             }
         }
-        if !self.machine.next_deadline().is_some_and(|d| at >= d) {
-            return;
+        if self.machine.next_deadline().is_some_and(|d| at >= d) {
+            let (_, primary_height) = collect_screens(self.mtm);
+            let ctx = self.phase_context(at, primary_height);
+            let effects = self.machine.tick(&ctx);
+            self.apply_effects(effects, now);
         }
-        let (_, primary_height) = collect_screens(self.mtm);
-        let ctx = self.phase_context(at, primary_height);
-        let effects = self.machine.tick(&ctx);
-        self.apply_effects(effects, now);
+        if reconcile {
+            // Reconcile immediately after a timeout commit/drop instead of
+            // waiting for the next 200ms Tick; `sync_window` is a safe no-op
+            // during drags and when the committed frame already matches.
+            self.sync_window(now);
+        }
     }
 
     /// Samples the global cursor on the hover/passthrough timer (20ms while
@@ -831,12 +857,13 @@ impl MacApp {
         // The panel frame is the fixed expanded canvas; measure the visible
         // capsule's screen rect from its fixed local slot inside that canvas
         // and reconstruct the collapsed-pads rect `settle_free_drag` expects.
+        // `capsule_local` is the applied (committed) slot: any pending layout
+        // is only applied together with its frame, so it matches the dragged
+        // window frame here.
         let cap_left = f64::from(win_rect.x) + self.capsule_local.x;
         let cap_top = f64::from(win_rect.y) + self.capsule_local.y;
-        let cap_w = self.capsule_local.width;
-        let cap_h = self.capsule_local.height;
-        let cap_cx = cap_left + cap_w / 2.0;
-        let cap_cy = cap_top + cap_h / 2.0;
+        let cap_cx = cap_left + self.capsule_local.width / 2.0;
+        let cap_cy = cap_top + self.capsule_local.height / 2.0;
         let work = work_area_for_point(&screens, primary_height, cap_cx, cap_cy);
         let current_edge = self.engine.state.config.dock_edge;
         let item_count = self
@@ -850,25 +877,17 @@ impl MacApp {
         // screen half picks left/right, and the released anchor is preserved
         // (no snap back to centre) inside the owning screen work area.
         let current_pads = self.engine.effective_edge_pads();
-        let cap_rect = PixelRect {
-            x: (cap_left - f64::from(current_pads.left)).round() as i32,
-            y: (cap_top - f64::from(current_pads.top)).round() as i32,
-            width: (cap_w + f64::from(current_pads.left + current_pads.right))
-                .round()
-                .max(1.0) as u32,
-            height: (cap_h + f64::from(current_pads.top + current_pads.bottom))
-                .round()
-                .max(1.0) as u32,
-        };
-        let (edge, position) = settle_free_drag(
-            cap_rect,
+        let release = plan_drag_release(
+            &win_rect,
+            self.capsule_local,
+            current_pads,
             work,
-            1.0,
             current_edge,
             item_count,
             self.engine.state.config.scale,
-            current_pads,
         );
+        let edge = release.edge;
+        let position = release.position;
         self.engine.state.set_dock_edge(edge);
         self.engine.state.set_position(Some(position));
         self.engine.state.expanded = false;
@@ -886,7 +905,10 @@ impl MacApp {
         if self.shown {
             // The pointer is usually still over the collapsed capsule right
             // after releasing a drag; keep hover expansion suppressed until
-            // it leaves and re-enters the frame.
+            // it leaves and re-enters the frame. `cursor_inside_panel` uses
+            // the committed (dragged) frame + applied old slot while the new
+            // frame is deferred, so this hit test is always in one coordinate
+            // space.
             self.native_hover
                 .note_drag_finished(self.cursor_inside_panel());
         } else {
@@ -913,8 +935,26 @@ impl MacApp {
                             .as_ref()
                             .is_some_and(|p| p.token == token)
                         {
-                            if let Some(pending) = self.pending_frame.take() {
-                                self.commit_pending_frame(pending);
+                            let (_, primary_height) = collect_screens(self.mtm);
+                            let desired_rect = self.compute_expanded_placement(primary_height).rect;
+                            let decision = decide_frame_applied(
+                                self.pending_frame.as_ref().map(|p| (p.token, p.rect)),
+                                token,
+                                desired_rect,
+                            );
+                            match decision {
+                                PendingCommit::Commit => {
+                                    if let Some(pending) = self.pending_frame.take() {
+                                        self.commit_pending_frame(pending, now);
+                                    }
+                                }
+                                PendingCommit::DropStale => {
+                                    // The desired layout moved on; drop the
+                                    // stale frame and let the sync at the end
+                                    // of this IPC batch schedule the current one.
+                                    self.pending_frame = None;
+                                }
+                                PendingCommit::Idle => {}
                             }
                         }
                     }
@@ -1313,72 +1353,121 @@ mod tests {
     }
 
     #[test]
-    fn frame_commit_plan_immediate_when_hidden_and_non_sliding_deadline_when_shown() {
-        let r1 = PixelRect {
-            x: 100,
-            y: 200,
-            width: 320,
-            height: 360,
+    fn mac_appkit_frame_conversion_matches_release_hit_test_coordinates() {
+        use crate::island_phase::{SHOW_DELAY_MS, SHOW_MS};
+        use crate::layout::CardSide;
+        use crate::protocol::DockEdge;
+
+        let primary_height = 1080.0_f64;
+        let work = WorkArea::new(0.0, 0.0, 1920.0, 1080.0);
+        let old_placement = place_fixed_canvas(DockEdge::Right, 5, work, 1.0, 0.8, None);
+        let old_layout = LayoutState::from_placement(&old_placement, DockEdge::Right, 0.8);
+
+        // Drag the committed right-docked canvas so its applied capsule slot
+        // lands at (300, 400): this flips card_side Left -> Right (~292px).
+        let dx = 300.0 - (f64::from(old_placement.rect.x) + old_layout.capsule_local.x);
+        let dy = 400.0 - (f64::from(old_placement.rect.y) + old_layout.capsule_local.y);
+        let dragged = PixelRect {
+            x: old_placement.rect.x + dx.round() as i32,
+            y: old_placement.rect.y + dy.round() as i32,
+            width: old_placement.rect.width,
+            height: old_placement.rect.height,
         };
-        let r2 = PixelRect {
-            x: 400,
-            y: 200,
-            width: 320,
-            height: 360,
+
+        // `MacApp::set_frame_rect` writes this Cocoa (bottom-left) NSRect...
+        let cocoa = NSRect::new(
+            NSPoint::new(
+                f64::from(dragged.x),
+                primary_height - (f64::from(dragged.y) + f64::from(dragged.height)),
+            ),
+            NSSize::new(f64::from(dragged.width), f64::from(dragged.height)),
+        );
+        // ...and `MacApp::points_rect` reads the panel frame back in top-left space.
+        let roundtrip = PixelRect {
+            x: cocoa.origin.x.round() as i32,
+            y: (primary_height - (cocoa.origin.y + cocoa.size.height)).round() as i32,
+            width: cocoa.size.width.round().max(1.0) as u32,
+            height: cocoa.size.height.round().max(1.0) as u32,
         };
+        assert_eq!(roundtrip, dragged);
+
+        let release = plan_drag_release(
+            &roundtrip,
+            old_layout.capsule_local,
+            old_placement.pads,
+            work,
+            DockEdge::Right,
+            5,
+            0.8,
+        );
+        assert_eq!(release.edge, DockEdge::Left);
+        assert_eq!(release.placement.card_side, CardSide::Right);
+
         let t0 = Instant::now();
-        let d0 = t0 + FRAME_ACK_TIMEOUT;
+        let mut machine = IslandPhaseMachine::new();
+        let mut ctx = PhaseContext {
+            now: t0,
+            should_show: true,
+            target_expanded: false,
+            webview_ready: true,
+            panel_shown: false,
+            committed_rect: None,
+            expanded: release.placement,
+        };
+        machine.page_ready(&ctx);
+        ctx.panel_shown = true;
+        ctx.committed_rect = Some(release.placement.rect);
+        ctx.now = t0 + Duration::from_millis(SHOW_DELAY_MS);
+        machine.tick(&ctx);
+        ctx.now = t0 + Duration::from_millis(SHOW_DELAY_MS + SHOW_MS);
+        machine.tick(&ctx);
+        assert_eq!(machine.phase(), IslandPhase::CollapsedStable);
 
-        // Hidden panel (orderOut): never waits on rAF even if a stale pending exists.
-        assert_eq!(
-            plan_frame_commit(false, Some((r1, false)), true, Some((r1, d0)), t0),
-            Some(FrameCommitPlan::Immediate {
-                rect: Some((r1, false)),
-                order_front: true,
-            })
-        );
-        assert_eq!(
-            plan_frame_commit(false, None, true, None, t0),
-            Some(FrameCommitPlan::Immediate {
-                rect: None,
-                order_front: true,
-            })
-        );
-        assert_eq!(plan_frame_commit(false, None, false, None, t0), None);
+        // AppKit global cursor at the released capsule centre (bottom-left origin).
+        let cap_cx = 300.0 + old_layout.capsule_local.width / 2.0;
+        let cap_cy_top = 400.0 + old_layout.capsule_local.height / 2.0;
+        let mouse = NSPoint::new(cap_cx, primary_height - cap_cy_top);
+        let local = cursor_local_point(&roundtrip, primary_height, (mouse.x, mouse.y));
+        assert!(old_layout.capsule_local.contains(local.0, local.1));
 
-        // Shown panel: first SetFrame defers to double rAF with 150ms hard cap.
-        assert_eq!(
-            plan_frame_commit(true, Some((r1, false)), false, None, t0),
-            Some(FrameCommitPlan::Defer {
-                rect: r1,
-                display: false,
-                deadline: d0,
-            })
+        // During the deferred frame commit the applied (old) frame + old slots
+        // hit-test true and keep receives-mouse events.
+        let inside_before = cursor_in_hit_regions(
+            &machine,
+            &roundtrip,
+            primary_height,
+            old_layout.capsule_local,
+            old_layout.card_local,
+            (mouse.x, mouse.y),
         );
-        // Repeated same target rect does NOT slide the timeout forward.
-        let t1 = t0 + Duration::from_millis(100);
-        assert_eq!(
-            plan_frame_commit(true, Some((r1, false)), false, Some((r1, d0)), t1),
-            Some(FrameCommitPlan::Defer {
-                rect: r1,
-                display: false,
-                deadline: d0,
-            })
+        assert!(inside_before);
+        assert!(!panel_ignores_mouse(
+            machine.phase(),
+            false,
+            machine.is_ignoring_mouse(),
+            inside_before
+        ));
+        // Mixing the old frame with the pending layout's slots would miss.
+        let mismatched = cursor_in_hit_regions(
+            &machine,
+            &roundtrip,
+            primary_height,
+            release.layout.capsule_local,
+            release.layout.card_local,
+            (mouse.x, mouse.y),
         );
-        // A genuinely new target rect gets its own 150ms budget.
-        let t2 = t0 + Duration::from_millis(120);
-        assert_eq!(
-            plan_frame_commit(true, Some((r2, false)), false, Some((r1, d0)), t2),
-            Some(FrameCommitPlan::Defer {
-                rect: r2,
-                display: false,
-                deadline: t2 + FRAME_ACK_TIMEOUT,
-            })
+        assert!(!mismatched);
+        // After the atomic commit the new frame + new slots hit-test true.
+        let inside_after = cursor_in_hit_regions(
+            &machine,
+            &release.layout.rect,
+            primary_height,
+            release.layout.capsule_local,
+            release.layout.card_local,
+            (mouse.x, mouse.y),
         );
-        assert_eq!(
-            plan_frame_commit(true, None, false, Some((r1, d0)), t1),
-            None
-        );
+        assert!(inside_after);
+        assert!(!set_slots_script(&release.layout.slot_css).is_empty());
     }
 
     // SAFETY note for tests below: MainThreadMarker::new_unchecked explicitly

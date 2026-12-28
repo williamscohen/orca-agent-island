@@ -4398,14 +4398,14 @@ html.light .brand-mark {
     });
   }
   function helperPanelTone(state) {
-    const h = state.helper;
-    if (h.phase === "error" || !h.supported) return "danger";
-    const busy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
-    if (state.degraded || !h.running && !busy) return "warning";
-    return "neutral";
+    return isHelperErrorForPanel(state) ? "danger" : "neutral";
   }
-  function isHelperDegradedForPanel(state) {
-    return helperPanelTone(state) !== "neutral";
+  function isHelperErrorForPanel(state) {
+    const h = state.helper;
+    if (!h.supported) return true;
+    if (h.phase === "error") return true;
+    const busy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
+    return !busy && !h.running && h.lastError !== null;
   }
   function panelSectionHeaderInfo(state, id) {
     const language = languageOf(state);
@@ -5759,7 +5759,7 @@ html.light .brand-mark {
   };
   var finishedExpanded = false;
   var advancedPathExpanded = false;
-  var prevHelperDegraded = false;
+  var prevHelperError = false;
   var prevUnreadFinished = 0;
   var prevPathAutoOpen = false;
   var helperAttention = false;
@@ -5788,10 +5788,10 @@ html.light .brand-mark {
     const prefs = loadSectionPrefs();
     sectionExpanded.overview = prefs.overview ?? true;
     sectionExpanded.settings = prefs.settings ?? true;
-    sectionExpanded.helper = prefs.helper ?? isHelperDegradedForPanel(state);
+    sectionExpanded.helper = prefs.helper ?? isHelperErrorForPanel(state);
     finishedExpanded = prefs.finished ?? unreadFinishedCount(state) > 0;
     advancedPathExpanded = prefs.advancedPath ?? pathAutoOpenCondition(state);
-    prevHelperDegraded = isHelperDegradedForPanel(state);
+    prevHelperError = isHelperErrorForPanel(state);
     prevUnreadFinished = unreadFinishedCount(state);
     prevPathAutoOpen = pathAutoOpenCondition(state);
     helperAttention = false;
@@ -5804,14 +5804,14 @@ html.light .brand-mark {
       initCollapsibleState(state);
       return;
     }
-    const helperDegraded = isHelperDegradedForPanel(state);
-    if (helperDegraded && !prevHelperDegraded) {
+    const helperError = isHelperErrorForPanel(state);
+    if (helperError && !prevHelperError) {
       sectionExpanded.helper = true;
       helperAttention = true;
-    } else if (!helperDegraded) {
+    } else if (!helperError) {
       helperAttention = false;
     }
-    prevHelperDegraded = helperDegraded;
+    prevHelperError = helperError;
     const unreadNow = unreadFinishedCount(state);
     if (unreadNow > prevUnreadFinished) finishedExpanded = true;
     prevUnreadFinished = unreadNow;
@@ -5946,7 +5946,7 @@ html.light .brand-mark {
     sectionExpanded.helper = false;
     finishedExpanded = false;
     advancedPathExpanded = false;
-    prevHelperDegraded = false;
+    prevHelperError = false;
     prevUnreadFinished = 0;
     prevPathAutoOpen = false;
     helperAttention = false;

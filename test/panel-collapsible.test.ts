@@ -775,30 +775,37 @@ describe('2-3. state push preservation, focus/slider stability and local-only to
 })
 
 describe('4-5. helper error edge auto-expand and focus-helper navigation', () => {
-  it('auto-expands once on healthy->degraded edge with warning highlight and never loops on later pushes', () => {
+  it('auto-expands once on healthy->error edge with danger tone and never loops on later pushes', () => {
     const state = makeState()
     mountPanel(state)
     expect(sectionState('helper').expanded).toBe(false)
 
-    const degraded = makeState({
+    const failed = makeState({
       degraded: true,
-      helper: makeHelper({ phase: 'stopped', running: false, pid: null, summary: '已停止' })
+      helper: makeHelper({
+        phase: 'error',
+        running: false,
+        pid: null,
+        summary: '启动失败',
+        lastError: { code: 'E1', title: '启动错误', message: 'boom', unsignedGuidance: false, at: 1 }
+      })
     })
-    pushState(degraded)
+    pushState(failed)
     const hs = sectionState('helper')
     expect(hs.expanded).toBe(true)
     expect(hs.hidden).toBe(false)
-    expect(hs.section.getAttribute('data-tone')).toBe('warning')
+    expect(hs.section.getAttribute('data-tone')).toBe('danger')
     expect(hs.section.getAttribute('data-attention')).toBe('true')
     const attention = hs.section.querySelector('[data-section-attention]')!
     expect(attention.hidden).toBe(false)
     expect(attention.textContent).toBe(t('zh-CN', 'section.expandHelperOnError'))
-    expect(hs.summary.textContent).toContain('已停止')
+    expect(hs.summary.textContent).toContain('启动失败')
 
-    // User manually collapses again; continued degraded pushes must not reopen it.
+    // User manually collapses again; continued error pushes must not reopen it.
     togglePanelSection('helper')
     expect(sectionState('helper').expanded).toBe(false)
-    pushState({ ...degraded, generatedAt: degraded.generatedAt + 10_000 })
+    expect(sectionState('helper').section.getAttribute('data-attention')).toBe('false')
+    pushState({ ...failed, generatedAt: failed.generatedAt + 10_000 })
     expect(sectionState('helper').expanded).toBe(false)
     expect(fakeDoc.getElementById('helper-card')!.scrollCalls).toHaveLength(0)
 
@@ -809,13 +816,119 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
     expect(sectionState('helper').expanded).toBe(true)
     expect(sectionState('helper').section.getAttribute('data-tone')).toBe('neutral')
 
-    // Error phase uses danger tone on the false->true edge after recovery.
+    // A new error after recovery uses the false->true edge again.
+    pushState({
+      ...failed,
+      generatedAt: failed.generatedAt + 30_000,
+      helper: { ...failed.helper, summary: '再次失败' }
+    })
+    expect(sectionState('helper').expanded).toBe(true)
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
+    expect(sectionState('helper').section.getAttribute('data-attention')).toBe('true')
+  })
+
+  it('normal lifecycle busy, stopped, idle, ready and degraded states never trigger helper attention or auto-expand', () => {
+    const state = makeState()
+    mountPanel(state)
+    expect(sectionState('helper').expanded).toBe(false)
+
+    const lifecycle: Array<{ phase: HelperStatusView['phase']; summary: string; running?: boolean }> = [
+      { phase: 'ready', summary: '已就绪', running: false },
+      { phase: 'stopped', summary: '已停止', running: false },
+      { phase: 'idle', summary: '未运行', running: false },
+      { phase: 'downloading', summary: '正在下载 Helper', running: false },
+      { phase: 'verifying', summary: '正在校验 Helper', running: false },
+      { phase: 'starting', summary: '正在启动 Helper', running: false },
+      { phase: 'ready', summary: '已就绪', running: false },
+      { phase: 'stopped', summary: '已停止', running: false },
+      { phase: 'idle', summary: '未运行', running: false }
+    ]
+    lifecycle.forEach((entry, index) => {
+      const next = makeState({
+        generatedAt: state.generatedAt + (index + 1) * 10_000,
+        // `degraded` is true whenever the helper is not running; that alone
+        // must not be treated as an error by the console panel.
+        degraded: true,
+        helper: makeHelper({
+          phase: entry.phase,
+          running: entry.running ?? false,
+          pid: null,
+          summary: entry.summary,
+          lastError: null
+        })
+      })
+      pushState(next)
+      const hs = sectionState('helper')
+      expect(hs.expanded, `${entry.phase} must not auto-expand`).toBe(false)
+      expect(hs.hidden).toBe(true)
+      expect(hs.section.getAttribute('data-tone'), `${entry.phase} tone`).toBe('neutral')
+      expect(hs.section.getAttribute('data-attention')).toBe('false')
+      expect(hs.section.querySelector('[data-section-attention]')!.hidden).toBe(true)
+      expect(hs.summary.textContent).toContain(entry.summary)
+    })
+
+    // A healthy -> restart (stopped/ready -> starting -> running) sequence
+    // stays quiet and never flashes the attention badge.
+    const restartPhases: Array<{ phase: HelperStatusView['phase']; summary: string; running: boolean; degraded: boolean }> = [
+      { phase: 'running', summary: '运行中', running: true, degraded: false },
+      { phase: 'ready', summary: '已就绪', running: false, degraded: true },
+      { phase: 'starting', summary: '正在启动 Helper', running: false, degraded: true },
+      { phase: 'running', summary: '运行中', running: true, degraded: false }
+    ]
+    restartPhases.forEach((entry, index) => {
+      pushState(
+        makeState({
+          generatedAt: state.generatedAt + 200_000 + index * 10_000,
+          degraded: entry.degraded,
+          helper: makeHelper({
+            phase: entry.phase,
+            running: entry.running,
+            pid: entry.running ? 4242 : null,
+            summary: entry.summary,
+            lastError: null
+          })
+        })
+      )
+      const hs = sectionState('helper')
+      expect(hs.expanded, `restart ${entry.phase} must not auto-expand`).toBe(false)
+      expect(hs.section.getAttribute('data-attention')).toBe('false')
+      expect(hs.section.getAttribute('data-tone')).toBe('neutral')
+    })
+
+    // Only a real error edge expands once and shows the attention badge.
     pushState(
       makeState({
-        helper: makeHelper({ phase: 'error', running: false, summary: '启动失败' })
+        generatedAt: state.generatedAt + 300_000,
+        degraded: true,
+        helper: makeHelper({
+          phase: 'error',
+          running: false,
+          pid: null,
+          summary: '启动失败',
+          lastError: { code: 'E1', title: '启动错误', message: 'boom', unsignedGuidance: false, at: 1 }
+        })
       })
     )
     expect(sectionState('helper').expanded).toBe(true)
+    expect(sectionState('helper').section.getAttribute('data-attention')).toBe('true')
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
+
+    // Manual collapse during the ongoing error is respected.
+    togglePanelSection('helper')
+    pushState(
+      makeState({
+        generatedAt: state.generatedAt + 310_000,
+        degraded: true,
+        helper: makeHelper({
+          phase: 'error',
+          running: false,
+          pid: null,
+          summary: '启动失败',
+          lastError: { code: 'E1', title: '启动错误', message: 'boom', unsignedGuidance: false, at: 1 }
+        })
+      })
+    )
+    expect(sectionState('helper').expanded).toBe(false)
   })
 
   it('applies danger tone on error phase transition and expands initially unhealthy helper by default', () => {
@@ -834,12 +947,52 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
     expect(sectionState('helper').expanded).toBe(true)
     expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
 
+    // An initially stopped/idle/ready helper (degraded but not failed) stays
+    // collapsed with a neutral header.
     resetPanelCollapsibleState()
     resetItemsSlotState()
     mountPanel(
       makeState({ degraded: true, helper: makeHelper({ phase: 'stopped', running: false }) })
     )
+    expect(sectionState('helper').expanded).toBe(false)
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('neutral')
+    expect(sectionState('helper').section.getAttribute('data-attention')).toBe('false')
+
+    // Unsupported platforms are treated as an error (danger + expanded once).
+    resetPanelCollapsibleState()
+    resetItemsSlotState()
+    mountPanel(
+      makeState({
+        degraded: true,
+        helper: makeHelper({
+          supported: false,
+          phase: 'error',
+          running: false,
+          summary: '当前平台不支持桌面悬浮岛'
+        })
+      })
+    )
     expect(sectionState('helper').expanded).toBe(true)
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
+
+    resetPanelCollapsibleState()
+    resetItemsSlotState()
+    mountPanel(makeState())
+    pushState(
+      makeState({
+        generatedAt: state.generatedAt + 40_000,
+        degraded: true,
+        helper: makeHelper({
+          supported: false,
+          phase: 'idle',
+          running: false,
+          summary: '当前平台不支持桌面悬浮岛'
+        })
+      })
+    )
+    expect(sectionState('helper').expanded).toBe(true)
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
+    expect(sectionState('helper').section.getAttribute('data-attention')).toBe('true')
   })
 
   it('focus-helper expands first then scrolls smooth, respects reduced motion, and no-ops without target DOM', () => {

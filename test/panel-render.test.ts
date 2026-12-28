@@ -5,6 +5,7 @@ import {
   PANEL_SLOT_IDS,
   REMOTE_BOT_AVATAR_COLORS,
   itemRowSignature,
+  isHelperErrorForPanel,
   keyedItemRowSnapshots,
   normalizePanelSectionHtml,
   panelSectionHeaderInfo,
@@ -2519,15 +2520,56 @@ describe('collapsible panel sections markup and summaries', () => {
     const stopped = {
       ...zh,
       degraded: true,
-      helper: { ...zh.helper, running: false, phase: 'stopped' as const, summary: '已停止' }
+      helper: {
+        ...zh.helper,
+        running: false,
+        phase: 'stopped' as const,
+        summary: '已停止',
+        lastError: null
+      }
     }
-    expect(panelSectionHeaderInfo(stopped, 'helper').tone).toBe('warning')
+    // Stopped/idle/ready-not-running and busy lifecycle phases are neutral,
+    // never warning, even while `state.degraded` is true.
+    expect(panelSectionHeaderInfo(stopped, 'helper').tone).toBe('neutral')
+    expect(isHelperErrorForPanel(stopped)).toBe(false)
+    for (const phase of ['idle', 'ready', 'downloading', 'verifying', 'starting'] as const) {
+      const normal = {
+        ...stopped,
+        helper: { ...stopped.helper, phase, summary: phase }
+      }
+      expect(panelSectionHeaderInfo(normal, 'helper').tone, phase).toBe('neutral')
+      expect(isHelperErrorForPanel(normal), phase).toBe(false)
+    }
     expect(
       panelSectionHeaderInfo(
         { ...stopped, helper: { ...stopped.helper, phase: 'error', lastError: null } },
         'helper'
       ).tone
     ).toBe('danger')
+    expect(
+      isHelperErrorForPanel({
+        ...stopped,
+        helper: { ...stopped.helper, phase: 'error', lastError: null }
+      })
+    ).toBe(true)
+    // Unsupported platforms stay danger and are treated as an error state.
+    const unsupported = {
+      ...stopped,
+      helper: { ...stopped.helper, supported: false, phase: 'idle' as const }
+    }
+    expect(panelSectionHeaderInfo(unsupported, 'helper').tone).toBe('danger')
+    expect(isHelperErrorForPanel(unsupported)).toBe(true)
+    // A fatal lastError outside a busy phase is also an error.
+    expect(
+      isHelperErrorForPanel({
+        ...stopped,
+        helper: {
+          ...stopped.helper,
+          phase: 'stopped',
+          lastError: { code: 'E1', title: '启动错误', message: 'boom', unsignedGuidance: false, at: 1 }
+        }
+      })
+    ).toBe(true)
 
     const en = { ...zh, settings: { ...zh.settings, language: 'en' as const } }
     expect(panelSectionHeaderInfo(en, 'overview').summary).toBe('15 items · Needs you 1')

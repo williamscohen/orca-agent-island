@@ -95,15 +95,25 @@ export function sectionToggleAriaLabel(
 }
 
 export function helperPanelTone(state: IslandStateView): 'neutral' | 'warning' | 'danger' {
-  const h = state.helper
-  if (h.phase === 'error' || !h.supported) return 'danger'
-  const busy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
-  if (state.degraded || (!h.running && !busy)) return 'warning'
-  return 'neutral'
+  // Only genuine failures use the danger tone. Normal lifecycle states
+  // (downloading/verifying/starting, an intentionally stopped/idle helper, or
+  // a ready-but-not-running helper) stay neutral even though `state.degraded`
+  // is true whenever the helper is not running.
+  return isHelperErrorForPanel(state) ? 'danger' : 'neutral'
 }
 
-export function isHelperDegradedForPanel(state: IslandStateView): boolean {
-  return helperPanelTone(state) !== 'neutral'
+/** True only for genuine Helper failures that warrant auto-expanding the
+ *  Helper section once and showing the `section.expandHelperOnError` badge.
+ *  Busy lifecycle phases and a cleanly stopped/idle/ready helper are not
+ *  errors. Unsupported platforms are always treated as an error. */
+export function isHelperErrorForPanel(state: IslandStateView): boolean {
+  const h = state.helper
+  if (!h.supported) return true
+  if (h.phase === 'error') return true
+  const busy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
+  // Defensive: a fatal `lastError` recorded outside a busy lifecycle phase
+  // (the helper manager clears it before entering busy phases) is an error.
+  return !busy && !h.running && h.lastError !== null
 }
 
 export function panelSectionHeaderInfo(

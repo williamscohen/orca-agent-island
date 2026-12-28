@@ -36,7 +36,7 @@ import {
   PANEL_MAIN_SECTION_IDS,
   PANEL_SLOT_IDS,
   keyedItemRowSnapshots,
-  isHelperDegradedForPanel,
+  isHelperErrorForPanel,
   panelItemGroups,
   panelSectionHeaderInfo,
   planKeyedItemRows,
@@ -172,7 +172,7 @@ const sectionExpanded: Record<PanelMainSectionId, boolean> = {
 }
 let finishedExpanded = false
 let advancedPathExpanded = false
-let prevHelperDegraded = false
+let prevHelperError = false
 let prevUnreadFinished = 0
 let prevPathAutoOpen = false
 let helperAttention = false
@@ -208,10 +208,10 @@ function initCollapsibleState(state: IslandStateView): void {
   const prefs = loadSectionPrefs()
   sectionExpanded.overview = prefs.overview ?? true
   sectionExpanded.settings = prefs.settings ?? true
-  sectionExpanded.helper = prefs.helper ?? isHelperDegradedForPanel(state)
+  sectionExpanded.helper = prefs.helper ?? isHelperErrorForPanel(state)
   finishedExpanded = prefs.finished ?? unreadFinishedCount(state) > 0
   advancedPathExpanded = prefs.advancedPath ?? pathAutoOpenCondition(state)
-  prevHelperDegraded = isHelperDegradedForPanel(state)
+  prevHelperError = isHelperErrorForPanel(state)
   prevUnreadFinished = unreadFinishedCount(state)
   prevPathAutoOpen = pathAutoOpenCondition(state)
   helperAttention = false
@@ -225,14 +225,14 @@ function updateCollapsibleMemory(state: IslandStateView): void {
     initCollapsibleState(state)
     return
   }
-  const helperDegraded = isHelperDegradedForPanel(state)
-  if (helperDegraded && !prevHelperDegraded) {
+  const helperError = isHelperErrorForPanel(state)
+  if (helperError && !prevHelperError) {
     sectionExpanded.helper = true
     helperAttention = true
-  } else if (!helperDegraded) {
+  } else if (!helperError) {
     helperAttention = false
   }
-  prevHelperDegraded = helperDegraded
+  prevHelperError = helperError
 
   const unreadNow = unreadFinishedCount(state)
   if (unreadNow > prevUnreadFinished) finishedExpanded = true
@@ -386,7 +386,7 @@ export function resetPanelCollapsibleState(): void {
   sectionExpanded.helper = false
   finishedExpanded = false
   advancedPathExpanded = false
-  prevHelperDegraded = false
+  prevHelperError = false
   prevUnreadFinished = 0
   prevPathAutoOpen = false
   helperAttention = false

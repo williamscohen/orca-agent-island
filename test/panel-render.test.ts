@@ -3319,16 +3319,109 @@ describe('Helper re-download and old-version cleanup UI (Issue #56)', () => {
     const state = helperState(
       cleanHelper({
         oldCacheVersions: [],
-        oldCacheError: 'EACCES: permission denied'
+        oldCacheError: 'cache_root_read_failed',
+        oldCacheErrorDetail: 'EACCES: permission denied'
       })
     )
     const html = renderHelper(state)
     const doc = parseHtml(html)
     assertSafeDom(doc, html)
-    expect(html).toContain('无法读取旧版本缓存：EACCES: permission denied')
+    expect(html).toContain('无法读取旧版本缓存：无法读取缓存根目录（EACCES: permission denied）')
     expect(html).not.toContain('没有旧版本缓存')
     const cleanup = buttonByAction(doc, 'helper-cleanup')!
     expect('disabled' in cleanup.attrs).toBe(true)
+  })
+
+  it('lists protected and skipped old versions with badges and excludes them from freeable bytes', () => {
+    const state = helperState(
+      cleanHelper({
+        oldCacheVersions: [
+          { version: '0.1.0', bytes: 2048, status: 'removable' },
+          { version: '0.2.0', bytes: 4096, status: 'protected', reasonCode: 'protected_custom_path' },
+          { version: '0.3.0', bytes: 0, status: 'skipped', reasonCode: 'symbolic_link' }
+        ]
+      })
+    )
+    const html = renderHelper(state)
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(html).toContain('data-old-version="0.1.0"')
+    expect(html).toContain('data-old-version-state="protected"')
+    expect(html).toContain('data-old-version-state="skipped"')
+    expect(html).toContain('受保护')
+    expect(html).toContain('已跳过')
+    expect(html).toContain('2.0 KiB')
+    expect(html).not.toContain('6.0 KiB')
+    const cleanup = buttonByAction(doc, 'helper-cleanup')!
+    expect('disabled' in cleanup.attrs).toBe(false)
+  })
+
+  it('keeps checksum_mismatch and cache_write_failed out of not-installed when a cached binary is present', () => {
+    const cached = cleanHelper({
+      phase: 'error',
+      running: false,
+      source: 'cache',
+      cached: true,
+      binaryPath: '/cache/0.2.4/helper.exe',
+      lastError: {
+        code: 'checksum_mismatch',
+        title: '缓存 Helper 校验失败',
+        message: '校验不一致',
+        unsignedGuidance: false,
+        at: NOW
+      }
+    })
+    expect(isHelperNotInstalled(cached)).toBe(false)
+    expect(
+      isHelperNotInstalled({
+        ...cached,
+        lastError: { ...cached.lastError!, code: 'cache_write_failed' }
+      })
+    ).toBe(false)
+    expect(
+      isHelperNotInstalled({
+        ...cached,
+        source: 'none',
+        binaryPath: null,
+        lastError: { ...cached.lastError!, code: 'cache_write_failed' }
+      })
+    ).toBe(true)
+    expect(
+      isHelperNotInstalled({
+        ...cached,
+        source: 'none',
+        binaryPath: null,
+        lastError: { ...cached.lastError!, code: 'checksum_mismatch' }
+      })
+    ).toBe(true)
+  })
+
+  it('disables Download & enable during restart and disables path controls during maintenance', () => {
+    const idle = helperState(
+      cleanHelper({
+        phase: 'ready',
+        running: false,
+        oldCacheVersions: [{ version: '0.1.0', bytes: 10, status: 'removable' }]
+      })
+    )
+    const restarting = parseHtml(renderHelper(idle, { pending: new Set(['helper-restart']) }))
+    expect('disabled' in buttonByAction(restarting, 'helper-download')!.attrs).toBe(true)
+    for (const pendingKey of [
+      'helper-download',
+      'helper-redownload',
+      'helper-cleanup',
+      'helper-restart'
+    ]) {
+      const doc = parseHtml(
+        renderHelper(idle, { pending: new Set([pendingKey]), pathDraft: '/custom/helper.exe' })
+      )
+      const input = byId(doc, 'helper-path-input')!
+      expect('disabled' in input.attrs, pendingKey).toBe(true)
+      const save = buttonByAction(doc, 'save-path')!
+      expect('disabled' in save.attrs, pendingKey).toBe(true)
+      const clear = buttonByAction(doc, 'clear-path')!
+      expect('disabled' in clear.attrs, pendingKey).toBe(true)
+    }
   })
 
   it('keeps cache_delete_failed with an intact cached binary out of the not-installed state', () => {

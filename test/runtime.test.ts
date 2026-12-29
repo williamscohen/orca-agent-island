@@ -36,7 +36,7 @@ import {
   type RuntimeOverrides
 } from '../src/main'
 import { t } from '../src/i18n'
-import { sha256Hex } from '../src/helper-manager'
+import { sha256Hex, type FetchResponseLike } from '../src/helper-manager'
 import {
   HELPER_VERSION,
   helperCachePath,
@@ -1387,7 +1387,9 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
       source: 'cache',
       version: HELPER_VERSION
     })
-    expect(runtime.getState().helper.oldCacheVersions).toEqual([{ version: '0.1.0', bytes: 3 }])
+    expect(runtime.getState().helper.oldCacheVersions).toEqual([
+      { version: '0.1.0', bytes: 3, status: 'removable' }
+    ])
 
     const first = (await mock.request('island.helper.download')) as IslandActionResult
     expect(first.ok).toBe(true)
@@ -1460,7 +1462,9 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
     })
     const started = (await mock.request('island.helper.download')) as IslandActionResult
     expect(started.ok).toBe(true)
-    expect(started.state.helper.oldCacheVersions).toEqual([{ version: '0.1.0', bytes: 128 }])
+    expect(started.state.helper.oldCacheVersions).toEqual([
+      { version: '0.1.0', bytes: 128, status: 'removable' }
+    ])
 
     const result = (await mock.request('island.helper.cleanup')) as IslandActionResult
     expect(result.ok).toBe(true)
@@ -1480,6 +1484,45 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
     await runtime.dispose()
   })
 
+  it('waits for an in-flight maintenance operation before applying a custom path change', async () => {
+    const custom = path.join(tempRoot, 'switched-helper.exe')
+    await writeFile(custom, Buffer.from('switched custom helper'))
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    let releaseFetch: (() => void) | null = null
+    const fetch = createFakeFetch(
+      () =>
+        new Promise<FetchResponseLike>((resolve) => {
+          releaseFetch = () => resolve(makeResponse(GOOD_BYTES))
+        })
+    )
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const runtime = await boot(mock, createFakeCli(), {
+      manifest: manifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const downloadPromise = mock.request('island.helper.download') as Promise<IslandActionResult>
+    await waitFor(() => releaseFetch !== null)
+
+    mock.settingsStore.helperBinaryPath = custom
+    await mock.triggerSettingsChange('helperBinaryPath')
+    await waitFor(() => runtime.getState().settings.helperBinaryPath === custom)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    expect(spawn.records).toHaveLength(0)
+
+    releaseFetch!()
+    const downloaded = await downloadPromise
+    expect(downloaded.ok).toBe(true)
+    await waitFor(
+      () => spawn.records.length === 2 && runtime.getState().helper.running
+    )
+    expect(spawn.records[0].command).toBe(cacheFile())
+    expect(spawn.records[1].command).toBe(custom)
+    expect(runtime.getState().helper).toMatchObject({ source: 'custom', running: true })
+    await runtime.dispose()
+  })
+
   it('island.helper.cleanup reports a failure when the cache root cannot be read', async () => {
     const root = cacheRoot()
     await mkdir(path.dirname(root), { recursive: true })
@@ -1492,8 +1535,8 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
     })
     const result = (await mock.request('island.helper.cleanup')) as IslandActionResult
     expect(result.ok).toBe(false)
-    expect(result.error).toBeTruthy()
-    expect(result.state.helper.oldCacheError).toBeTruthy()
+    expect(result.error).toContain('缓存根目录')
+    expect(result.state.helper.oldCacheError).toBe('cache_root_not_directory')
     await runtime.dispose()
   })
 })
@@ -1550,7 +1593,7 @@ describe('settings change listener', () => {
     expect(spawn.records[1].command).toBe(other)
   })
 
-  it('auto-starts a switched custom path after a fatal error from a non-exiting helper', async () => {
+  it('waits for a non-exiting fatal helper to exit before auto-starting a switched custom path', async () => {
     const custom = path.join(tempRoot, 'fatal-helper.exe')
     await writeFile(custom, Buffer.from('helper bytes'))
     const other = path.join(tempRoot, 'fatal-helper-two.exe')
@@ -1581,7 +1624,16 @@ describe('settings change listener', () => {
 
     mock.settingsStore.helperBinaryPath = other
     await mock.triggerSettingsChange('helperBinaryPath')
-    await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
+    // Path switch waits for the non-exiting old child; no new process starts yet.
+    await waitFor(() => first.kills.includes('SIGKILL'))
+    expect(spawn.records).toHaveLength(1)
+    expect(runtime.getState().helper.running).toBe(false)
+
+    first.exit(null, 'SIGTERM')
+    await waitFor(() => runtime.getState().helper.pid === null)
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    expect(spawn.records).toHaveLength(2)
     expect(spawn.records[1].command).toBe(other)
   })
 })

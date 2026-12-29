@@ -20,6 +20,8 @@ export type HelperErrorCode =
   | 'cache_write_failed'
   | 'cache_delete_failed'
   | 'stop_failed'
+  | 'custom_path_changed'
+  | 'helper_busy'
   | 'binary_missing'
   | 'macos_gatekeeper_killed'
   | 'macos_not_executable'

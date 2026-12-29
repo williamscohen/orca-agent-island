@@ -57,7 +57,7 @@ import {
   serverAvatarColor
 } from './server-avatar'
 import { isSemanticBotItem } from './item-rows'
-import { helperSummary, normalizeLanguage, t, type MessageKey } from './i18n'
+import { cleanupReasonText, helperSummary, normalizeLanguage, t, type MessageKey } from './i18n'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
 import {
   HelperManager,
@@ -1278,6 +1278,7 @@ export class AgentIslandRuntime {
   private lastAgentBurstAt = new Map<string, { at: number; entryId: string }>()
   private cliResolveError: unknown = null
   private actionInFlight: Promise<unknown> | null = null
+  private helperMaintenanceInFlight: Promise<unknown> | null = null
 
   constructor(orca: OrcaWorkerApi, overrides: RuntimeOverrides = {}) {
     this.orca = orca
@@ -1721,7 +1722,25 @@ export class AgentIslandRuntime {
     if (!initial) this.pushState('settings')
   }
 
+  private trackHelperMaintenance<T>(run: () => Promise<T>): Promise<T> {
+    const promise = run()
+    this.helperMaintenanceInFlight = promise
+    const clear = (): void => {
+      if (this.helperMaintenanceInFlight === promise) this.helperMaintenanceInFlight = null
+    }
+    void promise.then(clear, clear)
+    return promise
+  }
+
   private async handleCustomPathChanged(): Promise<void> {
+    // Serialize path changes behind any in-flight download/redownload/cleanup/restart.
+    while (this.helperMaintenanceInFlight) {
+      try {
+        await this.helperMaintenanceInFlight
+      } catch {
+        // Re-check manager state after a failed maintenance operation.
+      }
+    }
     const before = this.helper.getStatus()
     if (before.running || before.phase === 'starting') {
       await this.helper.stop('custom-path-changed')
@@ -2763,18 +2782,75 @@ export class AgentIslandRuntime {
     return { ok: true, state: this.getState() }
   }
 
-  private async downloadAndEnableHelper(): Promise<IslandActionResult> {
-    const status = await this.helper.downloadAndEnable()
-    if (status.phase === 'running') {
-      this.helperEnabled = true
-      this.islandVisible = true
-      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
-      await this.persistFlag(VISIBLE_STORAGE_KEY, true)
-    }
-    this.pushState('helper-download')
-    const language = this.uiLanguage()
-    const error =
-      status.phase === 'running'
+  private downloadAndEnableHelper(): Promise<IslandActionResult> {
+    return this.trackHelperMaintenance(async () => {
+      const status = await this.helper.downloadAndEnable()
+      if (status.phase === 'running') {
+        this.helperEnabled = true
+        this.islandVisible = true
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+        await this.persistFlag(VISIBLE_STORAGE_KEY, true)
+      }
+      this.pushState('helper-download')
+      const language = this.uiLanguage()
+      const error =
+        status.phase === 'running'
+          ? undefined
+          : status.lastError
+            ? t(language, 'error.degradedWithError', {
+                title: status.lastError.title,
+                message: status.lastError.message
+              })
+            : t(language, 'error.helperStartFailed')
+      return {
+        ok: status.phase === 'running',
+        ...(error ? { error } : {}),
+        state: this.getState()
+      }
+    })
+  }
+
+  private restartHelper(): Promise<IslandActionResult> {
+    return this.trackHelperMaintenance(async () => {
+      const status = await this.helper.restart()
+      if (status.phase === 'running') {
+        this.helperEnabled = true
+        this.islandVisible = true
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+        await this.persistFlag(VISIBLE_STORAGE_KEY, true)
+      }
+      this.pushState('helper-restart')
+      const language = this.uiLanguage()
+      const error =
+        status.phase === 'running'
+          ? undefined
+          : status.lastError
+            ? t(language, 'error.degradedWithError', {
+                title: status.lastError.title,
+                message: status.lastError.message
+              })
+            : t(language, 'error.helperNotStarted')
+      return {
+        ok: status.phase === 'running',
+        ...(error ? { error } : {}),
+        state: this.getState()
+      }
+    })
+  }
+
+  private redownloadHelper(): Promise<IslandActionResult> {
+    return this.trackHelperMaintenance(async () => {
+      const result = await this.helper.redownload()
+      const status = result.status
+      if (result.ok) {
+        this.helperEnabled = true
+        this.islandVisible = true
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+        await this.persistFlag(VISIBLE_STORAGE_KEY, true)
+      }
+      this.pushState('helper-redownload')
+      const language = this.uiLanguage()
+      const error = result.ok
         ? undefined
         : status.lastError
           ? t(language, 'error.degradedWithError', {
@@ -2782,72 +2858,29 @@ export class AgentIslandRuntime {
               message: status.lastError.message
             })
           : t(language, 'error.helperStartFailed')
-    return {
-      ok: status.phase === 'running',
-      ...(error ? { error } : {}),
-      state: this.getState()
-    }
+      return {
+        ok: result.ok,
+        ...(error ? { error } : {}),
+        state: this.getState()
+      }
+    })
   }
 
-  private async restartHelper(): Promise<IslandActionResult> {
-    const status = await this.helper.restart()
-    if (status.phase === 'running') {
-      this.helperEnabled = true
-      this.islandVisible = true
-      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
-      await this.persistFlag(VISIBLE_STORAGE_KEY, true)
-    }
-    this.pushState('helper-restart')
-    const language = this.uiLanguage()
-    const error =
-      status.phase === 'running'
-        ? undefined
-        : status.lastError
-          ? t(language, 'error.degradedWithError', {
-              title: status.lastError.title,
-              message: status.lastError.message
-            })
-          : t(language, 'error.helperNotStarted')
-    return {
-      ok: status.phase === 'running',
-      ...(error ? { error } : {}),
-      state: this.getState()
-    }
-  }
-
-  private async redownloadHelper(): Promise<IslandActionResult> {
-    const result = await this.helper.redownload()
-    const status = result.status
-    if (result.ok) {
-      this.helperEnabled = true
-      this.islandVisible = true
-      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
-      await this.persistFlag(VISIBLE_STORAGE_KEY, true)
-    }
-    this.pushState('helper-redownload')
-    const language = this.uiLanguage()
-    const error = result.ok
-      ? undefined
-      : status.lastError
-        ? t(language, 'error.degradedWithError', {
-            title: status.lastError.title,
-            message: status.lastError.message
-          })
-        : t(language, 'error.helperStartFailed')
-    return {
-      ok: result.ok,
-      ...(error ? { error } : {}),
-      state: this.getState()
-    }
-  }
-
-  private async cleanupOldHelperVersions(): Promise<IslandActionResult> {
-    const cleanup = await this.helper.cleanOldVersions()
-    this.pushState('helper-cleanup')
-    if (cleanup.error) {
-      return { ok: false, error: cleanup.error, cleanup, state: this.getState() }
-    }
-    return { ok: true, cleanup, state: this.getState() }
+  private cleanupOldHelperVersions(): Promise<IslandActionResult> {
+    return this.trackHelperMaintenance(async () => {
+      const cleanup = await this.helper.cleanOldVersions()
+      this.pushState('helper-cleanup')
+      if (cleanup.error) {
+        const language = this.uiLanguage()
+        return {
+          ok: false,
+          error: cleanupReasonText(language, cleanup.error, cleanup.errorDetail),
+          cleanup,
+          state: this.getState()
+        }
+      }
+      return { ok: true, cleanup, state: this.getState() }
+    })
   }
 
   private jumpDeps(): JumpDeps {

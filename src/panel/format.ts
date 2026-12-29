@@ -19,6 +19,7 @@ import {
   type VisibilityMode
 } from '../types'
 import {
+  cleanupReasonText,
   t,
   botHintIn,
   dockLabelIn,
@@ -87,7 +88,7 @@ export function cleanupResultNotice(
     detailsList.push(
       t(language, 'panel.helperCleanupDetail', {
         target: entry.version,
-        reason: entry.reason
+        reason: cleanupReasonText(language, entry.code, entry.detail)
       })
     )
   }
@@ -95,7 +96,7 @@ export function cleanupResultNotice(
     detailsList.push(
       t(language, 'panel.helperCleanupDetail', {
         target: `${entry.version}/${entry.file}`,
-        reason: entry.reason
+        reason: cleanupReasonText(language, entry.code, entry.detail)
       })
     )
   }

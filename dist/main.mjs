@@ -1216,6 +1216,28 @@ var ZH_CN = {
   "helper.oldVersionsTitle": "旧版本缓存",
   "helper.oldVersionsNone": "没有旧版本缓存",
   "helper.oldVersionsError": "无法读取旧版本缓存：{detail}",
+  "helper.oldVersionProtected": "受保护",
+  "helper.oldVersionSkipped": "已跳过",
+  "cleanup.reason.outside_cache_root": "位于缓存根目录之外",
+  "cleanup.reason.symbolic_link": "符号链接或目录联接（未跟随）",
+  "cleanup.reason.protected_custom_path": "受自定义 Helper 路径保护",
+  "cleanup.reason.protected_running_path": "受运行中的 Helper 路径保护",
+  "cleanup.reason.not_real_directory": "不是真实目录（可能是符号链接或目录联接）",
+  "cleanup.reason.not_regular_file": "不是普通文件",
+  "cleanup.reason.entry_changed_to_symlink": "条目在删除前变为符号链接",
+  "cleanup.reason.could_not_resolve": "无法解析真实路径",
+  "cleanup.reason.lstat_failed": "无法读取条目信息",
+  "cleanup.reason.readdir_failed": "无法读取目录",
+  "cleanup.reason.remove_failed": "删除失败",
+  "cleanup.reason.cache_root_unavailable": "无法确定缓存根目录",
+  "cleanup.reason.cache_root_symlink": "缓存根目录是符号链接或目录联接，已拒绝列出或清理",
+  "cleanup.reason.cache_root_not_directory": "缓存根目录不是真实目录，已拒绝列出或清理",
+  "cleanup.reason.cache_root_inspect_failed": "无法检查缓存根目录",
+  "cleanup.reason.cache_root_read_failed": "无法读取缓存根目录",
+  "cleanup.reason.cache_root_unresolvable": "缓存根目录的真实路径无法解析",
+  "cleanup.reason.busy": "已有维护操作进行中",
+  "cleanup.reason.helper_busy": "Helper 正在下载、校验或启动中",
+  "cleanup.reason.detailSuffix": "（{detail}）",
   "helper.cleanup": "清理旧版本",
   "helper.cleaning": "正在清理…",
   "helper.cleanupSize": "可释放 {size}",
@@ -1508,7 +1530,11 @@ var ZH_CN = {
   "helper.error.stopFailed.title": "无法停止 Helper 进程",
   "helper.error.stopFailed.message": "Helper 进程未能在限定时间内退出，已中止重新下载，未删除缓存文件。请稍后重试或重启 Orca。",
   "helper.error.cacheUnsafe.title": "Helper 缓存目录不安全",
-  "helper.error.cacheUnsafe.message": "当前版本的缓存目录不是真实目录或位于缓存根目录之外（{detail}），已拒绝写入或删除。",
+  "helper.error.cacheUnsafe.message": "当前版本的缓存目录不是真实目录或位于缓存根目录之外（{detail}），已拒绝写入、删除或启动。",
+  "helper.error.customPathChanged.title": "检测到新的自定义 Helper 路径",
+  "helper.error.customPathChanged.message": "维护操作过程中设置了新的自定义 Helper 路径，已中止；未继续删除、写入或启动缓存版本。请使用自定义路径或清空后重试。",
+  "helper.error.helperBusy.title": "Helper 正在启动或运行",
+  "helper.error.helperBusy.message": "检测到 Helper 进程正在运行或启动中，已中止重新下载，未继续删除或启动。请稍后重试。",
   "helper.error.cacheDelete.message": "删除当前版本的缓存 Helper 失败：{detail}。请检查文件权限或是否被占用后重试。",
   "helper.error.downloadTimeout.title": "下载 Helper 超时",
   "helper.error.downloadTimeout.message": "下载超过 {seconds} 秒仍未完成，请检查网络后重试。",
@@ -1710,6 +1736,28 @@ var EN = {
   "helper.oldVersionsTitle": "Older cached versions",
   "helper.oldVersionsNone": "No older cached versions",
   "helper.oldVersionsError": "Could not read older cached versions: {detail}",
+  "helper.oldVersionProtected": "Protected",
+  "helper.oldVersionSkipped": "Skipped",
+  "cleanup.reason.outside_cache_root": "outside the cache root",
+  "cleanup.reason.symbolic_link": "symbolic link or junction (not followed)",
+  "cleanup.reason.protected_custom_path": "protected by the custom Helper path",
+  "cleanup.reason.protected_running_path": "protected by the running Helper path",
+  "cleanup.reason.not_real_directory": "not a real directory (possibly a symlink or junction)",
+  "cleanup.reason.not_regular_file": "not a regular file",
+  "cleanup.reason.entry_changed_to_symlink": "entry changed to a symbolic link before deletion",
+  "cleanup.reason.could_not_resolve": "could not resolve the real path",
+  "cleanup.reason.lstat_failed": "could not inspect the entry",
+  "cleanup.reason.readdir_failed": "could not read the directory",
+  "cleanup.reason.remove_failed": "delete failed",
+  "cleanup.reason.cache_root_unavailable": "cache root unavailable",
+  "cleanup.reason.cache_root_symlink": "cache root is a symbolic link or junction; listing and cleanup were refused",
+  "cleanup.reason.cache_root_not_directory": "cache root is not a real directory; listing and cleanup were refused",
+  "cleanup.reason.cache_root_inspect_failed": "could not inspect the cache root",
+  "cleanup.reason.cache_root_read_failed": "could not read the cache root",
+  "cleanup.reason.cache_root_unresolvable": "could not resolve the cache root's real path",
+  "cleanup.reason.busy": "another maintenance operation is in progress",
+  "cleanup.reason.helper_busy": "the Helper is downloading, verifying or starting",
+  "cleanup.reason.detailSuffix": " ({detail})",
   "helper.cleanup": "Clean up old versions",
   "helper.cleaning": "Cleaning…",
   "helper.cleanupSize": "{size} can be freed",
@@ -2002,7 +2050,11 @@ var EN = {
   "helper.error.stopFailed.title": "Could not stop the Helper process",
   "helper.error.stopFailed.message": "The Helper process did not exit within the time limit; re-download was aborted without deleting the cached file. Retry later or restart Orca.",
   "helper.error.cacheUnsafe.title": "Helper cache directory is unsafe",
-  "helper.error.cacheUnsafe.message": "The current version's cache directory is not a real directory or is outside the cache root ({detail}); writing or deleting was refused.",
+  "helper.error.cacheUnsafe.message": "The current version's cache directory is not a real directory or is outside the cache root ({detail}); writing, deleting or starting was refused.",
+  "helper.error.customPathChanged.title": "A new custom Helper path was detected",
+  "helper.error.customPathChanged.message": "A new custom Helper path was set during a maintenance operation, so it was aborted without further deleting, writing or starting the cached build. Use the custom path or clear it and retry.",
+  "helper.error.helperBusy.title": "The Helper is starting or running",
+  "helper.error.helperBusy.message": "The Helper process is running or starting, so re-download was aborted without deleting or starting anything. Retry later.",
   "helper.error.cacheDelete.message": "Failed to delete the current cached Helper: {detail}. Check file permissions or whether the file is in use, then retry.",
   "helper.error.downloadTimeout.title": "Helper download timed out",
   "helper.error.downloadTimeout.message": "The download did not finish within {seconds} seconds; check the network and retry.",
@@ -2204,6 +2256,28 @@ var KO = {
   "helper.oldVersionsTitle": "이전 버전 캐시",
   "helper.oldVersionsNone": "이전 버전 캐시 없음",
   "helper.oldVersionsError": "이전 버전 캐시를 읽을 수 없음: {detail}",
+  "helper.oldVersionProtected": "보호됨",
+  "helper.oldVersionSkipped": "건너뜀",
+  "cleanup.reason.outside_cache_root": "캐시 루트 밖에 있음",
+  "cleanup.reason.symbolic_link": "심볼릭 링크 또는 정션(따르지 않음)",
+  "cleanup.reason.protected_custom_path": "사용자 지정 Helper 경로로 보호됨",
+  "cleanup.reason.protected_running_path": "실행 중인 Helper 경로로 보호됨",
+  "cleanup.reason.not_real_directory": "실제 디렉터리가 아님(심볼릭 링크 또는 정션일 수 있음)",
+  "cleanup.reason.not_regular_file": "일반 파일이 아님",
+  "cleanup.reason.entry_changed_to_symlink": "삭제 전에 항목이 심볼릭 링크로 변경됨",
+  "cleanup.reason.could_not_resolve": "실제 경로를 확인할 수 없음",
+  "cleanup.reason.lstat_failed": "항목 정보를 읽을 수 없음",
+  "cleanup.reason.readdir_failed": "디렉터리를 읽을 수 없음",
+  "cleanup.reason.remove_failed": "삭제 실패",
+  "cleanup.reason.cache_root_unavailable": "캐시 루트를 확인할 수 없음",
+  "cleanup.reason.cache_root_symlink": "캐시 루트가 심볼릭 링크 또는 정션이어서 목록 표시와 정리를 거부함",
+  "cleanup.reason.cache_root_not_directory": "캐시 루트가 실제 디렉터리가 아니어서 목록 표시와 정리를 거부함",
+  "cleanup.reason.cache_root_inspect_failed": "캐시 루트를 확인할 수 없음",
+  "cleanup.reason.cache_root_read_failed": "캐시 루트를 읽을 수 없음",
+  "cleanup.reason.cache_root_unresolvable": "캐시 루트의 실제 경로를 확인할 수 없음",
+  "cleanup.reason.busy": "다른 유지 관리 작업이 진행 중임",
+  "cleanup.reason.helper_busy": "Helper가 다운로드, 검증 또는 시작 중임",
+  "cleanup.reason.detailSuffix": " ({detail})",
   "helper.cleanup": "이전 버전 정리",
   "helper.cleaning": "정리 중…",
   "helper.cleanupSize": "{size} 확보 가능",
@@ -2496,7 +2570,11 @@ var KO = {
   "helper.error.stopFailed.title": "Helper 프로세스를 중지할 수 없음",
   "helper.error.stopFailed.message": "Helper 프로세스가 제한 시간 안에 종료되지 않아 캐시 파일을 삭제하지 않고 다시 다운로드를 중단했습니다. 잠시 후 다시 시도하거나 Orca를 재시작하세요.",
   "helper.error.cacheUnsafe.title": "Helper 캐시 디렉터리가 안전하지 않음",
-  "helper.error.cacheUnsafe.message": "현재 버전의 캐시 디렉터리가 실제 디렉터리가 아니거나 캐시 루트 밖에 있습니다({detail}). 쓰기 또는 삭제를 거부했습니다.",
+  "helper.error.cacheUnsafe.message": "현재 버전의 캐시 디렉터리가 실제 디렉터리가 아니거나 캐시 루트 밖에 있습니다({detail}). 쓰기, 삭제 또는 시작을 거부했습니다.",
+  "helper.error.customPathChanged.title": "새 사용자 지정 Helper 경로가 감지됨",
+  "helper.error.customPathChanged.message": "유지 관리 작업 중에 새 사용자 지정 Helper 경로가 설정되어 중단했습니다. 캐시 버전을 더 삭제, 쓰기 또는 시작하지 않았습니다. 사용자 지정 경로를 사용하거나 비운 뒤 다시 시도하세요.",
+  "helper.error.helperBusy.title": "Helper가 시작 중이거나 실행 중임",
+  "helper.error.helperBusy.message": "Helper 프로세스가 실행 중이거나 시작 중이어서 다시 다운로드를 중단했으며 삭제나 시작을 계속하지 않았습니다. 잠시 후 다시 시도하세요.",
   "helper.error.cacheDelete.message": "현재 버전의 캐시된 Helper 삭제 실패: {detail}. 파일 권한 또는 사용 중 여부를 확인한 뒤 다시 시도하세요.",
   "helper.error.downloadTimeout.title": "Helper 다운로드 시간 초과",
   "helper.error.downloadTimeout.message": "{seconds}초 안에 다운로드가 완료되지 않았습니다. 네트워크를 확인한 후 다시 시도하세요.",
@@ -2698,6 +2776,28 @@ var JA = {
   "helper.oldVersionsTitle": "旧バージョンのキャッシュ",
   "helper.oldVersionsNone": "旧バージョンのキャッシュはありません",
   "helper.oldVersionsError": "旧バージョンのキャッシュを読み取れません：{detail}",
+  "helper.oldVersionProtected": "保護済み",
+  "helper.oldVersionSkipped": "スキップ",
+  "cleanup.reason.outside_cache_root": "キャッシュルートの外にあります",
+  "cleanup.reason.symbolic_link": "シンボリックリンクまたはジャンクション（追跡しません）",
+  "cleanup.reason.protected_custom_path": "カスタムヘルパーパスにより保護されています",
+  "cleanup.reason.protected_running_path": "実行中のヘルパーパスにより保護されています",
+  "cleanup.reason.not_real_directory": "実ディレクトリではありません（シンボリックリンクまたはジャンクションの可能性）",
+  "cleanup.reason.not_regular_file": "通常のファイルではありません",
+  "cleanup.reason.entry_changed_to_symlink": "削除前にエントリがシンボリックリンクに変わりました",
+  "cleanup.reason.could_not_resolve": "実パスを解決できません",
+  "cleanup.reason.lstat_failed": "エントリ情報を読み取れません",
+  "cleanup.reason.readdir_failed": "ディレクトリを読み取れません",
+  "cleanup.reason.remove_failed": "削除に失敗しました",
+  "cleanup.reason.cache_root_unavailable": "キャッシュルートを特定できません",
+  "cleanup.reason.cache_root_symlink": "キャッシュルートがシンボリックリンクまたはジャンクションのため、一覧表示と整理を拒否しました",
+  "cleanup.reason.cache_root_not_directory": "キャッシュルートが実ディレクトリではないため、一覧表示と整理を拒否しました",
+  "cleanup.reason.cache_root_inspect_failed": "キャッシュルートを確認できません",
+  "cleanup.reason.cache_root_read_failed": "キャッシュルートを読み取れません",
+  "cleanup.reason.cache_root_unresolvable": "キャッシュルートの実パスを解決できません",
+  "cleanup.reason.busy": "別のメンテナンス操作が進行中です",
+  "cleanup.reason.helper_busy": "ヘルパーがダウンロード・検証・起動中です",
+  "cleanup.reason.detailSuffix": "（{detail}）",
   "helper.cleanup": "旧バージョンを整理",
   "helper.cleaning": "整理中…",
   "helper.cleanupSize": "{size} 解放可能",
@@ -2990,7 +3090,11 @@ var JA = {
   "helper.error.stopFailed.title": "ヘルパープロセスを停止できません",
   "helper.error.stopFailed.message": "ヘルパープロセスが制限時間内に終了しなかったため、キャッシュファイルを削除せず再ダウンロードを中止しました。しばらくしてから再試行するか、Orca を再起動してください。",
   "helper.error.cacheUnsafe.title": "ヘルパーのキャッシュディレクトリが安全ではありません",
-  "helper.error.cacheUnsafe.message": "現在のバージョンのキャッシュディレクトリが実ディレクトリではないか、キャッシュルートの外にあります（{detail}）。書き込みまたは削除を拒否しました。",
+  "helper.error.cacheUnsafe.message": "現在のバージョンのキャッシュディレクトリが実ディレクトリではないか、キャッシュルートの外にあります（{detail}）。書き込み・削除・起動を拒否しました。",
+  "helper.error.customPathChanged.title": "新しいカスタムヘルパーパスを検出しました",
+  "helper.error.customPathChanged.message": "メンテナンス操作中に新しいカスタムヘルパーパスが設定されたため中止しました。キャッシュ版の削除・書き込み・起動は続行していません。カスタムパスを使用するかクリアして再試行してください。",
+  "helper.error.helperBusy.title": "ヘルパーが起動中または実行中です",
+  "helper.error.helperBusy.message": "ヘルパープロセスが実行中または起動中のため、再ダウンロードを中止し、削除や起動を続行しませんでした。しばらくしてから再試行してください。",
   "helper.error.cacheDelete.message": "現在のバージョンのキャッシュ済みヘルパーを削除できませんでした：{detail}。ファイルの権限または使用中でないかを確認して再試行してください。",
   "helper.error.downloadTimeout.title": "ヘルパーのダウンロードがタイムアウトしました",
   "helper.error.downloadTimeout.message": "ダウンロードが {seconds} 秒以内に完了しませんでした。ネットワークを確認して再試行してください。",
@@ -3089,6 +3193,14 @@ var MESSAGES = {
 };
 function normalizeLanguage(value) {
   return typeof value === "string" && UI_LANGUAGES.includes(value) ? value : "zh-CN";
+}
+function cleanupReasonText(language, code, detail) {
+  const lang = normalizeLanguage(language);
+  const key = `cleanup.reason.${code}`;
+  const dict = MESSAGES[lang];
+  const label = Object.prototype.hasOwnProperty.call(dict, key) ? t(lang, key) : code;
+  if (!detail) return label;
+  return `${label}${t(lang, "cleanup.reason.detailSuffix", { detail })}`;
 }
 function t(language, key, vars) {
   const lang = normalizeLanguage(language);
@@ -8555,8 +8667,11 @@ var HelperManager = class {
   lastError = null;
   oldCacheVersions = [];
   oldCacheError = null;
+  oldCacheErrorDetail = null;
+  downloading = false;
   redownloading = false;
   cleaning = false;
+  restarting = false;
   active = null;
   config = null;
   configRevision = 0;
@@ -8633,11 +8748,19 @@ var HelperManager = class {
       lastError,
       summary: this.summary(language),
       oldCacheVersions: this.oldCacheVersions.map((entry) => ({ ...entry })),
-      oldCacheError: this.oldCacheError
+      oldCacheError: this.oldCacheError,
+      oldCacheErrorDetail: this.oldCacheErrorDetail
     };
   }
   get isRunning() {
     return this.running;
+  }
+  /** True while a download, re-download, cleanup or restart is in progress. */
+  get isMaintenanceBusy() {
+    return this.maintenanceBusy();
+  }
+  maintenanceBusy() {
+    return this.downloading || this.redownloading || this.cleaning || this.restarting;
   }
   summary(language = this.getLanguage()) {
     switch (this.phase) {
@@ -8698,7 +8821,7 @@ var HelperManager = class {
    * download is re-hashed against the embedded manifest and deleted on mismatch.
    */
   async detect() {
-    if (this.redownloading || this.cleaning) return this.getStatus();
+    if (this.maintenanceBusy()) return this.getStatus();
     return this.detectInternal();
   }
   async detectInternal() {
@@ -8744,6 +8867,15 @@ var HelperManager = class {
       this.emitChange("detect");
       return this.getStatus();
     }
+    const safety = await this.inspectCacheVersionDir(cachePath);
+    if (!safety.ok) {
+      this.binaryPath = null;
+      this.source = "none";
+      this.cached = false;
+      this.setError(this.cacheUnsafeError(safety));
+      this.emitChange("detect");
+      return this.getStatus();
+    }
     if (!await this.pathIsFile(cachePath)) {
       this.binaryPath = null;
       this.source = "none";
@@ -8773,7 +8905,8 @@ var HelperManager = class {
       this.log(`读取缓存 Helper 失败：${describeError4(error)}`);
     }
     if (actual !== this.manifestDigest) {
-      await unlink(cachePath).catch(() => {
+      const unlinkSafety = await this.inspectCacheVersionDir(cachePath);
+      if (unlinkSafety.ok) await unlink(cachePath).catch(() => {
       });
       this.binaryPath = null;
       this.source = "none";
@@ -8856,45 +8989,53 @@ var HelperManager = class {
     }
     return normalizePathForComparison(candidate, this.nodePlatform);
   }
-  async protectionReasonForVersionDir(versionDir) {
-    const versionDirCanonical = await this.canonicalizePath(versionDir);
-    if (!versionDirCanonical) {
-      return { protected: true, reason: "version folder could not be resolved" };
-    }
-    const candidates = [];
-    const customRaw = this.customPath.trim();
-    if (customRaw) candidates.push({ label: "custom helper path", raw: customRaw });
-    if (this.binaryPath) candidates.push({ label: "running helper path", raw: this.binaryPath });
-    for (const { label, raw } of candidates) {
-      const canonical = await this.canonicalizePath(raw);
-      if (!canonical) return { protected: true, reason: `${label} could not be resolved` };
-      if (normalizedPathIsInside(canonical, versionDirCanonical) || normalizedPathIsInside(versionDirCanonical, canonical)) {
-        return { protected: true, reason: `protected ${label}` };
+  osErrorDetail(error) {
+    const message = describeError4(error, this.getLanguage());
+    const code = errorCodeOf(error);
+    const text = code && !message.includes(code) ? `${code}: ${message}` : message;
+    return clipTail(text, 200);
+  }
+  protectionReasonForVersionDir(versionDir) {
+    return (async () => {
+      const versionDirCanonical = await this.canonicalizePath(versionDir);
+      if (!versionDirCanonical) {
+        return { protected: true, code: "could_not_resolve" };
       }
-    }
-    return { protected: false, reason: null };
+      const candidates = [];
+      const customRaw = this.customPath.trim();
+      if (customRaw) candidates.push({ code: "protected_custom_path", raw: customRaw });
+      if (this.binaryPath) candidates.push({ code: "protected_running_path", raw: this.binaryPath });
+      for (const { code, raw } of candidates) {
+        const canonical = await this.canonicalizePath(raw);
+        if (!canonical) return { protected: true, code: "could_not_resolve" };
+        if (normalizedPathIsInside(canonical, versionDirCanonical) || normalizedPathIsInside(versionDirCanonical, canonical)) {
+          return { protected: true, code };
+        }
+      }
+      return { protected: false };
+    })();
   }
   /** Verifies the pinned version cache folder is a real directory (not a
    *  symlink/junction) whose realpath stays inside the cache root. */
   async inspectCacheVersionDir(cachePath) {
     const root = this.cacheRoot();
-    if (!root) return { ok: false, reason: "cache root unavailable" };
+    if (!root) return { ok: false, code: "cache_root_unavailable" };
     const rootCanonical = await this.canonicalizePath(root);
-    if (!rootCanonical) return { ok: false, reason: "cache root could not be resolved" };
+    if (!rootCanonical) return { ok: false, code: "cache_root_unresolvable" };
     let rootInfo;
     try {
       rootInfo = await lstat2(root);
     } catch (error) {
       if (errorCodeOf(error) !== "ENOENT") {
-        return {
-          ok: false,
-          reason: `cache root could not be inspected: ${this.cleanupErrorReason(error)}`
-        };
+        return { ok: false, code: "cache_root_inspect_failed", detail: this.osErrorDetail(error) };
       }
       rootInfo = null;
     }
-    if (rootInfo && (rootInfo.isSymbolicLink() || !rootInfo.isDirectory())) {
-      return { ok: false, reason: "cache root is not a real directory" };
+    if (rootInfo && rootInfo.isSymbolicLink()) {
+      return { ok: false, code: "cache_root_symlink" };
+    }
+    if (rootInfo && !rootInfo.isDirectory()) {
+      return { ok: false, code: "cache_root_not_directory" };
     }
     const dir = dirname2(cachePath);
     let dirInfo;
@@ -8902,20 +9043,15 @@ var HelperManager = class {
       dirInfo = await lstat2(dir);
     } catch (error) {
       if (errorCodeOf(error) === "ENOENT") return { ok: true, dir, dirExists: false };
-      return {
-        ok: false,
-        reason: `version cache directory could not be inspected: ${this.cleanupErrorReason(error)}`
-      };
+      return { ok: false, code: "lstat_failed", detail: this.osErrorDetail(error) };
     }
     if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
-      return { ok: false, reason: "version cache path is not a real directory" };
+      return { ok: false, code: "not_real_directory" };
     }
     const dirCanonical = await this.canonicalizePath(dir);
-    if (!dirCanonical) {
-      return { ok: false, reason: "version cache directory could not be resolved" };
-    }
+    if (!dirCanonical) return { ok: false, code: "could_not_resolve" };
     if (!normalizedPathIsStrictlyInside(dirCanonical, rootCanonical)) {
-      return { ok: false, reason: "version cache directory is outside the cache root" };
+      return { ok: false, code: "outside_cache_root" };
     }
     return { ok: true, dir, dirExists: true };
   }
@@ -8935,42 +9071,110 @@ var HelperManager = class {
     this.source = "cache";
     this.cached = true;
   }
-  async refreshCacheScan() {
-    const scan = await this.listOldCacheVersions();
-    this.oldCacheVersions = scan.versions;
-    this.oldCacheError = scan.error;
+  cacheUnsafeError(safety) {
+    const language = this.getLanguage();
+    return this.templateError("cache_write_failed", {
+      titleKey: "helper.error.cacheUnsafe.title",
+      messageKey: "helper.error.cacheUnsafe.message",
+      messageVars: { detail: cleanupReasonText(language, safety.code, safety.detail) }
+    });
   }
-  /** Lists version-named, non-symlink folders under the cache root other than
-   *  the pinned version, with their recursive regular-file byte size. */
-  async listOldCacheVersions() {
+  /** Reads the cache root entries only after lstat confirms the root itself is
+   *  a real directory (not a symlink/junction). A missing root is treated as
+   *  empty; unsafe roots return a localizable error code and nothing is read
+   *  or deleted. */
+  async inspectCacheRootForEntries() {
     const root = this.cacheRoot();
-    if (!root) return { versions: [], error: null };
+    if (!root) return { ok: false, errorCode: "cache_root_unavailable" };
+    let info;
+    try {
+      info = await lstat2(root);
+    } catch (error) {
+      if (errorCodeOf(error) === "ENOENT") {
+        return {
+          ok: true,
+          root,
+          rootCanonical: normalizePathForComparison(root, this.nodePlatform),
+          entries: [],
+          missing: true
+        };
+      }
+      return { ok: false, errorCode: "cache_root_inspect_failed", errorDetail: this.osErrorDetail(error) };
+    }
+    if (info.isSymbolicLink()) {
+      return { ok: false, errorCode: "cache_root_symlink" };
+    }
+    if (!info.isDirectory()) {
+      return { ok: false, errorCode: "cache_root_not_directory" };
+    }
+    const rootCanonical = await this.canonicalizePath(root);
+    if (!rootCanonical) {
+      return { ok: false, errorCode: "cache_root_unresolvable" };
+    }
     let entries;
     try {
       entries = await readdir2(root, { withFileTypes: true });
     } catch (error) {
-      if (errorCodeOf(error) === "ENOENT") return { versions: [], error: null };
-      return { versions: [], error: this.cleanupErrorReason(error) };
+      if (errorCodeOf(error) === "ENOENT") {
+        return { ok: true, root, rootCanonical, entries: [], missing: true };
+      }
+      return { ok: false, errorCode: "cache_root_read_failed", errorDetail: this.osErrorDetail(error) };
     }
+    return { ok: true, root, rootCanonical, entries, missing: false };
+  }
+  async refreshCacheScan() {
+    const scan = await this.listOldCacheVersions();
+    this.oldCacheVersions = scan.versions;
+    this.oldCacheError = scan.error ?? null;
+    this.oldCacheErrorDetail = scan.errorDetail ?? null;
+  }
+  /** Lists version-named entries under the cache root other than the pinned
+   *  version. Protected or symlink-skipped entries are listed with a status so
+   *  the panel can show them without allowing deletion. */
+  async listOldCacheVersions() {
+    const inspected = await this.inspectCacheRootForEntries();
+    if (!inspected.ok) {
+      return { versions: [], error: inspected.errorCode, errorDetail: inspected.errorDetail };
+    }
+    if (inspected.missing) return { versions: [] };
     const out = [];
-    for (const entry of entries) {
+    for (const entry of inspected.entries) {
       const name = entry.name;
       if (name === this.version) continue;
       if (!isHelperVersionDirName(name)) continue;
-      const full = join2(root, name);
+      const full = join2(inspected.root, name);
       let info;
       try {
         info = await lstat2(full);
       } catch {
         continue;
       }
-      if (info.isSymbolicLink() || !info.isDirectory()) continue;
+      if (info.isSymbolicLink()) {
+        out.push({
+          version: name,
+          bytes: 0,
+          status: "skipped",
+          reasonCode: "symbolic_link"
+        });
+        continue;
+      }
+      if (!info.isDirectory()) continue;
       const protection = await this.protectionReasonForVersionDir(full);
-      if (protection.protected) continue;
-      out.push({ version: name, bytes: await this.directoryBytes(full) });
+      const bytes = await this.directoryBytes(full);
+      if (protection.protected) {
+        out.push({
+          version: name,
+          bytes,
+          status: "protected",
+          reasonCode: protection.code,
+          ...protection.detail ? { reasonDetail: protection.detail } : {}
+        });
+      } else {
+        out.push({ version: name, bytes, status: "removable" });
+      }
     }
     out.sort((a, b) => a.version.localeCompare(b.version));
-    return { versions: out, error: null };
+    return { versions: out };
   }
   async directoryBytes(dir) {
     let entries;
@@ -8994,12 +9198,6 @@ var HelperManager = class {
     }
     return total;
   }
-  cleanupErrorReason(error) {
-    const message = describeError4(error, this.getLanguage());
-    const code = errorCodeOf(error);
-    const text = code && !message.includes(code) ? `${code}: ${message}` : message;
-    return clipTail(text, 200);
-  }
   relativeToVersion(versionDir, target) {
     const rel = relative2(versionDir, target);
     return rel ? rel.split(sep2).join("/") : ".";
@@ -9016,47 +9214,51 @@ var HelperManager = class {
         } catch {
         }
       }
-      skippedFiles.push({ version, file, reason: this.cleanupErrorReason(error) });
+      skippedFiles.push({ version, file, code: "remove_failed", detail: this.osErrorDetail(error) });
       return false;
     }
   }
-  busyCleanupResult(reason = "helper operation in progress") {
+  busyCleanupResult(code) {
     return {
       removedVersions: [],
       skippedVersions: [],
       freedBytes: 0,
       skippedFiles: [],
       skippedReasons: [],
-      error: reason
+      error: code
     };
   }
   /** Removes one old version folder without following symlinks and without
    *  touching anything outside `rootCanonical`. Re-lstats/re-resolves entries
    *  before every removal and re-reads the current custom/running helper path;
    *  encountering a symlink escaping the root or an out-of-root path aborts
-   *  this version (skipped with a reason). Unremovable entries are skipped and
-   *  reported instead of aborting the whole cleanup. */
+   *  this version (skipped with a reason code). Unremovable entries are skipped
+   *  and reported instead of aborting the whole cleanup. */
   async removeVersionDir(rootCanonical, version, dir) {
     const skippedFiles = [];
     const skippedReasons = [];
     let freedBytes = 0;
     let aborted = false;
-    const abortVersion = (reason) => {
+    const abortVersion = (issue) => {
       aborted = true;
-      skippedReasons.push({ version, reason });
+      skippedReasons.push({
+        version,
+        code: issue.code,
+        ...issue.detail ? { detail: issue.detail } : {}
+      });
     };
     const verifyRealDirectory = async (target) => {
       let info;
       try {
         info = await lstat2(target);
       } catch (error) {
-        return `lstat failed: ${this.cleanupErrorReason(error)}`;
+        return { code: "lstat_failed", detail: this.osErrorDetail(error) };
       }
-      if (info.isSymbolicLink() || !info.isDirectory()) return "not a real directory";
+      if (info.isSymbolicLink() || !info.isDirectory()) return { code: "not_real_directory" };
       const canonical = await this.canonicalizePath(target);
-      if (!canonical) return "could not resolve real path";
+      if (!canonical) return { code: "could_not_resolve" };
       if (!normalizedPathIsStrictlyInside(canonical, rootCanonical)) {
-        return "outside cache root";
+        return { code: "outside_cache_root" };
       }
       return null;
     };
@@ -9064,12 +9266,14 @@ var HelperManager = class {
       const dirIssue = await verifyRealDirectory(current);
       if (dirIssue) return dirIssue;
       const protection = await this.protectionReasonForVersionDir(dir);
-      if (protection.protected) return protection.reason ?? "protected path";
+      if (protection.protected) {
+        return { code: protection.code ?? "protected_custom_path", detail: protection.detail };
+      }
       let entries;
       try {
         entries = await readdir2(current, { withFileTypes: true });
       } catch (error) {
-        return `readdir failed: ${this.cleanupErrorReason(error)}`;
+        return { code: "readdir_failed", detail: this.osErrorDetail(error) };
       }
       for (const entry of entries) {
         const full = join2(current, entry.name);
@@ -9078,19 +9282,19 @@ var HelperManager = class {
           info = await lstat2(full);
         } catch (error) {
           if (errorCodeOf(error) === "ENOENT") continue;
-          return `lstat failed: ${this.cleanupErrorReason(error)}`;
+          return { code: "lstat_failed", detail: this.osErrorDetail(error) };
         }
         const canonical = await this.canonicalizePath(full);
-        if (!canonical) return "entry could not be resolved";
+        if (!canonical) return { code: "could_not_resolve" };
         if (!normalizedPathIsStrictlyInside(canonical, rootCanonical)) {
-          return "entry is outside cache root";
+          return { code: "outside_cache_root" };
         }
         if (info.isSymbolicLink()) continue;
         if (info.isDirectory()) {
           const issue = await validateTree(full);
           if (issue) return issue;
         } else if (!info.isFile()) {
-          return "entry is not a regular file";
+          return { code: "not_regular_file" };
         }
       }
       return null;
@@ -9104,7 +9308,7 @@ var HelperManager = class {
       }
       const protection = await this.protectionReasonForVersionDir(dir);
       if (protection.protected) {
-        abortVersion(protection.reason ?? "protected path");
+        abortVersion({ code: protection.code ?? "protected_custom_path", detail: protection.detail });
         return false;
       }
       let entries;
@@ -9114,7 +9318,8 @@ var HelperManager = class {
         skippedFiles.push({
           version,
           file: this.relativeToVersion(dir, current),
-          reason: this.cleanupErrorReason(error)
+          code: "readdir_failed",
+          detail: this.osErrorDetail(error)
         });
         return false;
       }
@@ -9128,7 +9333,10 @@ var HelperManager = class {
         const rel = this.relativeToVersion(dir, full);
         const entryProtection = await this.protectionReasonForVersionDir(dir);
         if (entryProtection.protected) {
-          abortVersion(entryProtection.reason ?? "protected path");
+          abortVersion({
+            code: entryProtection.code ?? "protected_custom_path",
+            detail: entryProtection.detail
+          });
           allRemoved = false;
           break;
         }
@@ -9138,17 +9346,22 @@ var HelperManager = class {
         } catch (error) {
           if (errorCodeOf(error) === "ENOENT") continue;
           allRemoved = false;
-          skippedFiles.push({ version, file: rel, reason: this.cleanupErrorReason(error) });
+          skippedFiles.push({
+            version,
+            file: rel,
+            code: "lstat_failed",
+            detail: this.osErrorDetail(error)
+          });
           continue;
         }
         const canonical = await this.canonicalizePath(full);
         if (!canonical) {
-          abortVersion("entry could not be resolved");
+          abortVersion({ code: "could_not_resolve" });
           allRemoved = false;
           break;
         }
         if (!normalizedPathIsStrictlyInside(canonical, rootCanonical)) {
-          abortVersion("entry is outside cache root");
+          abortVersion({ code: "outside_cache_root" });
           allRemoved = false;
           break;
         }
@@ -9166,22 +9379,27 @@ var HelperManager = class {
         } catch (error) {
           if (errorCodeOf(error) === "ENOENT") continue;
           allRemoved = false;
-          skippedFiles.push({ version, file: rel, reason: this.cleanupErrorReason(error) });
+          skippedFiles.push({
+            version,
+            file: rel,
+            code: "lstat_failed",
+            detail: this.osErrorDetail(error)
+          });
           continue;
         }
         if (latest.isSymbolicLink()) {
-          abortVersion("entry changed to a symbolic link");
+          abortVersion({ code: "entry_changed_to_symlink" });
           allRemoved = false;
           break;
         }
         if (!latest.isFile()) {
-          abortVersion("entry is not a regular file");
+          abortVersion({ code: "not_regular_file" });
           allRemoved = false;
           break;
         }
         const latestCanonical = await this.canonicalizePath(full);
         if (!latestCanonical || !normalizedPathIsStrictlyInside(latestCanonical, rootCanonical)) {
-          abortVersion("entry is outside cache root");
+          abortVersion({ code: "outside_cache_root" });
           allRemoved = false;
           break;
         }
@@ -9190,7 +9408,12 @@ var HelperManager = class {
           freedBytes += latest.size;
         } catch (error) {
           allRemoved = false;
-          skippedFiles.push({ version, file: rel, reason: this.cleanupErrorReason(error) });
+          skippedFiles.push({
+            version,
+            file: rel,
+            code: "remove_failed",
+            detail: this.osErrorDetail(error)
+          });
         }
       }
       if (aborted) return false;
@@ -9207,7 +9430,8 @@ var HelperManager = class {
           skippedFiles.push({
             version,
             file: this.relativeToVersion(dir, current),
-            reason: this.cleanupErrorReason(error)
+            code: "remove_failed",
+            detail: this.osErrorDetail(error)
           });
         }
       }
@@ -9225,69 +9449,64 @@ var HelperManager = class {
    *  the current version and never touches a custom Helper path; the running
    *  helper (if any) is left alone. */
   async cleanOldVersions() {
-    if (this.redownloading || this.cleaning) return this.busyCleanupResult();
+    if (this.maintenanceBusy()) return this.busyCleanupResult("busy");
     if (this.phase === "downloading" || this.phase === "verifying" || this.phase === "starting") {
-      return this.busyCleanupResult("helper busy");
-    }
-    const result = {
-      removedVersions: [],
-      skippedVersions: [],
-      freedBytes: 0,
-      skippedFiles: [],
-      skippedReasons: []
-    };
-    const root = this.cacheRoot();
-    if (!root) {
-      await this.refreshCacheScan();
-      result.error = "cache root unavailable";
-      return result;
+      return this.busyCleanupResult("helper_busy");
     }
     this.cleaning = true;
     try {
-      let entries;
-      try {
-        entries = await readdir2(root, { withFileTypes: true });
-      } catch (error) {
-        if (errorCodeOf(error) !== "ENOENT") {
-          const reason = this.cleanupErrorReason(error);
-          await this.refreshCacheScan();
-          result.error = reason;
-          return result;
-        }
-        entries = [];
-      }
-      const rootCanonical = await this.canonicalizePath(root);
-      if (!rootCanonical) {
+      const result = {
+        removedVersions: [],
+        skippedVersions: [],
+        freedBytes: 0,
+        skippedFiles: [],
+        skippedReasons: []
+      };
+      const inspected = await this.inspectCacheRootForEntries();
+      if (!inspected.ok) {
         await this.refreshCacheScan();
-        result.error = "cache root could not be resolved";
+        result.error = inspected.errorCode;
+        if (inspected.errorDetail) result.errorDetail = inspected.errorDetail;
         return result;
       }
-      const names = entries.map((entry) => entry.name).filter((name) => name !== this.version && isHelperVersionDirName(name)).sort();
+      if (inspected.missing) {
+        await this.refreshCacheScan();
+        return result;
+      }
+      const names = inspected.entries.map((entry) => entry.name).filter((name) => name !== this.version && isHelperVersionDirName(name)).sort();
       for (const name of names) {
         if (name === this.version || !isHelperVersionDirName(name)) continue;
-        const full = join2(root, name);
+        const full = join2(inspected.root, name);
         let info;
         try {
           info = await lstat2(full);
         } catch (error) {
           if (errorCodeOf(error) === "ENOENT") continue;
           result.skippedVersions.push(name);
-          result.skippedReasons.push({ version: name, reason: this.cleanupErrorReason(error) });
+          result.skippedReasons.push({
+            version: name,
+            code: "lstat_failed",
+            detail: this.osErrorDetail(error)
+          });
           continue;
         }
         if (info.isSymbolicLink()) {
           result.skippedVersions.push(name);
-          result.skippedReasons.push({ version: name, reason: "symbolic link (not followed)" });
+          result.skippedReasons.push({ version: name, code: "symbolic_link" });
           continue;
         }
         if (!info.isDirectory()) continue;
         const protection = await this.protectionReasonForVersionDir(full);
         if (protection.protected) {
           result.skippedVersions.push(name);
-          result.skippedReasons.push({ version: name, reason: protection.reason ?? "protected path" });
+          result.skippedReasons.push({
+            version: name,
+            code: protection.code ?? "protected_custom_path",
+            ...protection.detail ? { detail: protection.detail } : {}
+          });
           continue;
         }
-        const outcome = await this.removeVersionDir(rootCanonical, name, full);
+        const outcome = await this.removeVersionDir(inspected.rootCanonical, name, full);
         if (outcome.removed) result.removedVersions.push(name);
         else result.skippedVersions.push(name);
         result.freedBytes += outcome.freedBytes;
@@ -9304,6 +9523,55 @@ var HelperManager = class {
   // -------------------------------------------------------------------------
   // Download + verify + cache
   // -------------------------------------------------------------------------
+  stopFailedError() {
+    return this.templateError("stop_failed", {
+      titleKey: "helper.error.stopFailed.title",
+      messageKey: "helper.error.stopFailed.message"
+    });
+  }
+  customPathChangedError() {
+    return this.templateError("custom_path_changed", {
+      titleKey: "helper.error.customPathChanged.title",
+      messageKey: "helper.error.customPathChanged.message"
+    });
+  }
+  helperBusyError() {
+    return this.templateError("helper_busy", {
+      titleKey: "helper.error.helperBusy.title",
+      messageKey: "helper.error.helperBusy.message"
+    });
+  }
+  redownloadProcessActive() {
+    return this.running || this.active !== null || this.phase === "starting";
+  }
+  async failRedownload(code) {
+    this.readyAt = null;
+    await this.probeCachedBinaryStateReadOnly();
+    const info = code === "stop_failed" ? this.stopFailedError() : code === "custom_path_changed" ? this.customPathChangedError() : this.helperBusyError();
+    this.setErrorInfo(info, "error");
+    this.emitChange("redownload-error");
+    return { ok: false, status: this.getStatus() };
+  }
+  /** Re-checks after every await inside re-download: a process must not be
+   *  running/starting and a new custom Helper path must not have appeared. */
+  async abortRedownloadIfNeeded() {
+    if (this.redownloadProcessActive()) {
+      return (await this.failRedownload("helper_busy")).status;
+    }
+    if (this.customPath.trim() !== "") {
+      return (await this.failRedownload("custom_path_changed")).status;
+    }
+    return null;
+  }
+  async abortDownloadIfProcessActive() {
+    if (this.redownloadProcessActive()) {
+      this.readyAt = null;
+      this.setErrorInfo(this.helperBusyError(), "error");
+      this.emitChange("download-error");
+      return this.getStatus();
+    }
+    return null;
+  }
   /**
    * User-triggered "重新下载 Helper": stops a running helper, deletes only the
    * pinned version's cached binary, then re-downloads from that version's
@@ -9312,64 +9580,59 @@ var HelperManager = class {
    * when the old file was already removed.
    */
   async redownload() {
-    if (this.redownloading || this.cleaning || this.phase === "downloading" || this.phase === "verifying" || this.phase === "starting") {
-      return { ok: false, status: this.getStatus() };
-    }
-    if (!this.platform || !this.supported) {
-      await this.detect();
-      return { ok: false, status: this.getStatus() };
-    }
-    if (this.customPath) {
-      await this.detect();
-      if (this.phase === "ready") {
-        const status = await this.start();
-        return {
-          ok: status.phase === "running" && status.running && !status.lastError,
-          status: this.getStatus()
-        };
-      }
-      return { ok: false, status: this.getStatus() };
-    }
-    if (!this.manifestDigest) {
-      this.binaryPath = null;
-      this.source = "none";
-      this.cached = false;
-      this.setError(
-        this.templateError("manifest_placeholder", {
-          titleKey: "helper.error.manifestCache.title",
-          messageKey: "helper.error.manifestDownload.message"
-        })
-      );
-      this.emitChange("download-refused");
-      return { ok: false, status: this.getStatus() };
-    }
-    const cachePath = this.cachePath();
-    if (!cachePath) {
-      this.setError(
-        this.templateError("cache_unavailable", {
-          titleKey: "helper.error.cacheDirUnknown.title",
-          messageKey: "helper.error.cacheDirUnknown.messageShort"
-        })
-      );
-      this.emitChange("download-refused");
+    if (this.maintenanceBusy() || this.phase === "downloading" || this.phase === "verifying" || this.phase === "starting") {
       return { ok: false, status: this.getStatus() };
     }
     this.redownloading = true;
     try {
+      if (!this.platform || !this.supported) {
+        await this.detectInternal();
+        return { ok: false, status: this.getStatus() };
+      }
+      if (this.customPath) {
+        if (this.running) return { ok: true, status: this.getStatus() };
+        await this.detectInternal();
+        if (this.phase === "ready") {
+          const status2 = await this.startInternal();
+          return {
+            ok: status2.phase === "running" && status2.running && !status2.lastError,
+            status: this.getStatus()
+          };
+        }
+        return { ok: false, status: this.getStatus() };
+      }
+      if (!this.manifestDigest) {
+        this.binaryPath = null;
+        this.source = "none";
+        this.cached = false;
+        this.setError(
+          this.templateError("manifest_placeholder", {
+            titleKey: "helper.error.manifestCache.title",
+            messageKey: "helper.error.manifestDownload.message"
+          })
+        );
+        this.emitChange("download-refused");
+        return { ok: false, status: this.getStatus() };
+      }
+      const cachePath = this.cachePath();
+      if (!cachePath) {
+        this.setError(
+          this.templateError("cache_unavailable", {
+            titleKey: "helper.error.cacheDirUnknown.title",
+            messageKey: "helper.error.cacheDirUnknown.messageShort"
+          })
+        );
+        this.emitChange("download-refused");
+        return { ok: false, status: this.getStatus() };
+      }
       if (this.running || this.active) {
         const stopped = await this.stopWithConfirmation("redownload");
-        this.readyAt = null;
         if (!stopped.exited) {
-          this.setError(
-            this.templateError("stop_failed", {
-              titleKey: "helper.error.stopFailed.title",
-              messageKey: "helper.error.stopFailed.message"
-            })
-          );
-          this.emitChange("redownload-error");
-          return { ok: false, status: this.getStatus() };
+          return await this.failRedownload("stop_failed");
         }
       }
+      const afterStop = await this.abortRedownloadIfNeeded();
+      if (afterStop) return { ok: false, status: afterStop };
       this.readyAt = null;
       const safety = await this.inspectCacheVersionDir(cachePath);
       if (!safety.ok) {
@@ -9381,7 +9644,9 @@ var HelperManager = class {
             {
               titleKey: "helper.error.cacheDelete.title",
               messageKey: "helper.error.cacheDelete.message",
-              messageVars: { detail: safety.reason }
+              messageVars: {
+                detail: cleanupReasonText(this.getLanguage(), safety.code, safety.detail)
+              }
             },
             { detail: cachePath }
           )
@@ -9389,6 +9654,8 @@ var HelperManager = class {
         this.emitChange("redownload-error");
         return { ok: false, status: this.getStatus() };
       }
+      const afterInspect = await this.abortRedownloadIfNeeded();
+      if (afterInspect) return { ok: false, status: afterInspect };
       if (safety.dirExists) {
         try {
           await this.deleteFileImpl(cachePath);
@@ -9399,17 +9666,19 @@ var HelperManager = class {
               {
                 titleKey: "helper.error.cacheDelete.title",
                 messageKey: "helper.error.cacheDelete.message",
-                messageVars: { detail: describeError4(error, this.getLanguage()) }
+                messageVars: { detail: this.osErrorDetail(error) }
               },
               { detail: cachePath }
             );
-            await this.detectInternal();
             this.readyAt = null;
+            await this.probeCachedBinaryStateReadOnly();
             this.setErrorInfo(failureInfo, "error");
             this.emitChange("redownload-error");
             return { ok: false, status: this.getStatus() };
           }
         }
+        const afterDelete = await this.abortRedownloadIfNeeded();
+        if (afterDelete) return { ok: false, status: afterDelete };
       }
       this.binaryPath = null;
       this.source = "none";
@@ -9420,7 +9689,9 @@ var HelperManager = class {
       this.readyAt = null;
       this.emitChange("cache-removed");
       await this.refreshCacheScan();
-      const status = await this.downloadAndEnableInternal();
+      const afterScan = await this.abortRedownloadIfNeeded();
+      if (afterScan) return { ok: false, status: afterScan };
+      const status = await this.downloadAndEnableInternal("redownload");
       const ok = status.phase === "running" && status.running && !status.lastError;
       return { ok, status: this.getStatus() };
     } finally {
@@ -9434,10 +9705,7 @@ var HelperManager = class {
    * start the helper. Never throws; failures land in `status.lastError`.
    */
   async downloadAndEnable() {
-    if (this.redownloading || this.cleaning) return this.getStatus();
-    return this.downloadAndEnableInternal();
-  }
-  async downloadAndEnableInternal() {
+    if (this.maintenanceBusy()) return this.getStatus();
     if (this.running) {
       this.phase = "running";
       return this.getStatus();
@@ -9445,12 +9713,27 @@ var HelperManager = class {
     if (this.phase === "downloading" || this.phase === "verifying" || this.phase === "starting") {
       return this.getStatus();
     }
+    this.downloading = true;
+    try {
+      return await this.downloadAndEnableInternal("download");
+    } finally {
+      this.downloading = false;
+    }
+  }
+  async downloadAndEnableInternal(owner = "download") {
     if (!this.platform || !this.supported) {
-      await this.detect();
+      await this.detectInternal();
       return this.getStatus();
     }
     if (this.customPath) {
-      await this.detect();
+      await this.detectInternal();
+      if (owner === "redownload") {
+        const aborted = await this.abortRedownloadIfNeeded();
+        if (aborted) return aborted;
+      } else {
+        const aborted = await this.abortDownloadIfProcessActive();
+        if (aborted) return aborted;
+      }
       if (this.phase === "ready") return this.startInternal();
       return this.getStatus();
     }
@@ -9481,19 +9764,16 @@ var HelperManager = class {
     }
     const safety = await this.inspectCacheVersionDir(cachePath);
     if (!safety.ok) {
-      this.setError(
-        this.templateError(
-          "cache_write_failed",
-          {
-            titleKey: "helper.error.cacheUnsafe.title",
-            messageKey: "helper.error.cacheUnsafe.message",
-            messageVars: { detail: safety.reason }
-          },
-          { detail: cachePath }
-        )
-      );
+      this.setError(this.cacheUnsafeError(safety));
       this.emitChange("download-error");
       return this.getStatus();
+    }
+    if (owner === "redownload") {
+      const aborted = await this.abortRedownloadIfNeeded();
+      if (aborted) return aborted;
+    } else {
+      const aborted = await this.abortDownloadIfProcessActive();
+      if (aborted) return aborted;
     }
     const dir = trimSlash(cachePath.slice(0, -helperAssetName(this.platform).length));
     const asset = helperAssetName(this.platform);
@@ -9520,23 +9800,25 @@ var HelperManager = class {
       this.emitChange("download-error");
       return this.getStatus();
     }
+    {
+      const aborted = owner === "redownload" ? await this.abortRedownloadIfNeeded() : await this.abortDownloadIfProcessActive();
+      if (aborted) return aborted;
+    }
     try {
       const buffer = await this.downloadBytes(url);
+      {
+        const aborted = owner === "redownload" ? await this.abortRedownloadIfNeeded() : await this.abortDownloadIfProcessActive();
+        if (aborted) return aborted;
+      }
       const writeSafety = await this.inspectCacheVersionDir(cachePath);
       if (!writeSafety.ok) {
-        this.setError(
-          this.templateError(
-            "cache_write_failed",
-            {
-              titleKey: "helper.error.cacheUnsafe.title",
-              messageKey: "helper.error.cacheUnsafe.message",
-              messageVars: { detail: writeSafety.reason }
-            },
-            { detail: cachePath }
-          )
-        );
+        this.setError(this.cacheUnsafeError(writeSafety));
         this.emitChange("download-error");
         return this.getStatus();
+      }
+      if (owner === "redownload") {
+        const aborted = await this.abortRedownloadIfNeeded();
+        if (aborted) return aborted;
       }
       try {
         await writeFile(tempPath, buffer, { mode: 384 });
@@ -9555,6 +9837,10 @@ var HelperManager = class {
         );
         this.emitChange("download-error");
         return this.getStatus();
+      }
+      {
+        const aborted = owner === "redownload" ? await this.abortRedownloadIfNeeded() : await this.abortDownloadIfProcessActive();
+        if (aborted) return aborted;
       }
       this.phase = "verifying";
       this.emitChange("verifying");
@@ -9578,24 +9864,22 @@ actual   ${actual}` }
         this.emitChange("checksum-mismatch");
         return this.getStatus();
       }
+      {
+        const aborted = owner === "redownload" ? await this.abortRedownloadIfNeeded() : await this.abortDownloadIfProcessActive();
+        if (aborted) return aborted;
+      }
       const replaceSafety = await this.inspectCacheVersionDir(cachePath);
       if (!replaceSafety.ok) {
         await unlink(tempPath).catch(() => {
         });
         tempCreated = false;
-        this.setError(
-          this.templateError(
-            "cache_write_failed",
-            {
-              titleKey: "helper.error.cacheUnsafe.title",
-              messageKey: "helper.error.cacheUnsafe.message",
-              messageVars: { detail: replaceSafety.reason }
-            },
-            { detail: cachePath }
-          )
-        );
+        this.setError(this.cacheUnsafeError(replaceSafety));
         this.emitChange("download-error");
         return this.getStatus();
+      }
+      if (owner === "redownload") {
+        const aborted = await this.abortRedownloadIfNeeded();
+        if (aborted) return aborted;
       }
       try {
         await this.atomicReplace(tempPath, cachePath);
@@ -9618,12 +9902,20 @@ actual   ${actual}` }
         this.emitChange("download-error");
         return this.getStatus();
       }
+      {
+        const aborted = owner === "redownload" ? await this.abortRedownloadIfNeeded() : await this.abortDownloadIfProcessActive();
+        if (aborted) return aborted;
+      }
       if (!isNodeWindows(this.nodePlatform)) {
         try {
           await chmod(cachePath, 493);
         } catch (error) {
           this.log(`chmod Helper 失败（继续）：${describeError4(error)}`);
         }
+      }
+      {
+        const aborted = owner === "redownload" ? await this.abortRedownloadIfNeeded() : await this.abortDownloadIfProcessActive();
+        if (aborted) return aborted;
       }
       this.binaryPath = cachePath;
       this.source = "cache";
@@ -9904,17 +10196,37 @@ actual   ${actual}` }
   // -------------------------------------------------------------------------
   /** Spawns the resolved helper and waits for its `ready` handshake. */
   async start() {
-    if (this.redownloading || this.cleaning) return this.getStatus();
+    if (this.maintenanceBusy()) return this.getStatus();
     return this.startInternal();
   }
   async startInternal() {
     if (this.running || this.phase === "starting" || this.active) return this.getStatus();
     if (this.phase !== "ready" || !this.binaryPath) {
-      await this.detect();
+      await this.detectInternal();
       if (this.phase !== "ready" || !this.binaryPath) return this.getStatus();
     }
     const binaryPath = this.binaryPath;
+    this.phase = "starting";
+    this.lastError = null;
+    this.running = false;
+    this.emitChange("starting");
     if (this.source === "cache") {
+      const safety = await this.inspectCacheVersionDir(binaryPath);
+      if (!safety.ok) {
+        this.binaryPath = null;
+        this.source = "none";
+        this.cached = false;
+        this.setError(this.cacheUnsafeError(safety));
+        this.emitChange("launch-error");
+        return this.getStatus();
+      }
+      if (this.redownloading && this.customPath.trim() !== "") {
+        this.readyAt = null;
+        await this.probeCachedBinaryStateReadOnly();
+        this.setErrorInfo(this.customPathChangedError(), "error");
+        this.emitChange("redownload-error");
+        return this.getStatus();
+      }
       const digest = this.manifestDigest;
       let actual = "";
       try {
@@ -9923,8 +10235,16 @@ actual   ${actual}` }
         actual = "";
         this.log(`启动前读取缓存 Helper 失败：${describeError4(error)}`);
       }
+      if (this.redownloading && this.customPath.trim() !== "") {
+        this.readyAt = null;
+        await this.probeCachedBinaryStateReadOnly();
+        this.setErrorInfo(this.customPathChangedError(), "error");
+        this.emitChange("redownload-error");
+        return this.getStatus();
+      }
       if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
-        await unlink(binaryPath).catch(() => {
+        const unlinkSafety = await this.inspectCacheVersionDir(binaryPath);
+        if (unlinkSafety.ok) await unlink(binaryPath).catch(() => {
         });
         this.binaryPath = null;
         this.source = "none";
@@ -9943,10 +10263,6 @@ actual   ${actual}` }
         return this.getStatus();
       }
     }
-    this.phase = "starting";
-    this.lastError = null;
-    this.running = false;
-    this.emitChange("starting");
     let child;
     try {
       child = this.spawnImpl(binaryPath, [], {
@@ -9975,6 +10291,8 @@ actual   ${actual}` }
       }),
       ready: false,
       stopping: false,
+      exitedByEvent: false,
+      stopError: null,
       exited: false,
       fatal: false,
       stderrTail: "",
@@ -10037,8 +10355,9 @@ actual   ${actual}` }
   async stop(reason = "stop") {
     return (await this.stopWithConfirmation(reason)).status;
   }
-  /** Same as `stop`, but also reports whether the OS child was confirmed
-   *  exited (false when the handle had to be forgotten before reaping). */
+  /** Same as `stop`, but only reports exited=true after the child's real
+   *  `exit` event. A kill error or child 'error' during stopping is treated as
+   *  unconfirmed: the active record is kept for retry/exit tracking. */
   async stopWithConfirmation(reason = "stop") {
     const proc = this.active;
     this.stopRequested = true;
@@ -10049,6 +10368,7 @@ actual   ${actual}` }
       return { status: this.getStatus(), exited: true };
     }
     proc.stopping = true;
+    proc.stopError = null;
     if (proc.ready) {
       this.writeMessage(proc, { type: "shutdown", reason });
     }
@@ -10056,46 +10376,60 @@ actual   ${actual}` }
       proc.child.stdin?.end();
     } catch {
     }
-    let exited = proc.exited;
-    if (!proc.exited) await this.waitForExit(proc, this.stopTimeoutMs);
-    if (proc.exited) exited = true;
-    if (!proc.exited) {
+    if (!proc.exitedByEvent && !proc.stopError) {
+      await this.waitForExit(proc, this.stopTimeoutMs);
+    }
+    if (!proc.exitedByEvent && !proc.stopError) {
       try {
         proc.child.kill("SIGTERM");
-      } catch {
-        this.finalizeProcess(proc, true);
+      } catch (error) {
+        proc.stopError = describeError4(error);
       }
-      await this.waitForExit(proc, 500);
-      if (proc.exited) exited = true;
+      if (!proc.stopError) await this.waitForExit(proc, 500);
     }
-    if (!proc.exited) {
+    if (!proc.exitedByEvent && !proc.stopError) {
       try {
         proc.child.kill("SIGKILL");
-      } catch {
-        this.finalizeProcess(proc, true);
+      } catch (error) {
+        proc.stopError = describeError4(error);
       }
-      await this.waitForExit(proc, 300);
-      if (proc.exited) exited = true;
+      if (!proc.stopError) await this.waitForExit(proc, 300);
     }
-    if (!proc.exited) {
-      this.finalizeProcess(proc, true);
-    }
+    const confirmed = proc.exitedByEvent && !proc.stopError;
     this.stopRequested = false;
-    if (this.active === null) {
-      this.running = false;
-      this.pid = null;
-      if (this.phase !== "error") this.phase = this.binaryPath ? "ready" : "idle";
-      this.emitChange("stopped");
+    if (confirmed) {
+      if (this.active === null) {
+        this.running = false;
+        this.pid = null;
+        if (this.phase !== "error") this.phase = this.binaryPath ? "ready" : "idle";
+        this.emitChange("stopped");
+      }
+      return { status: this.getStatus(), exited: true };
     }
-    return { status: this.getStatus(), exited };
+    this.running = false;
+    return { status: this.getStatus(), exited: false };
   }
   /** Stops, re-detects (custom path may have changed) and starts again if ready. */
   async restart() {
-    if (this.redownloading || this.cleaning) return this.getStatus();
-    await this.stop("restart");
-    await this.detect();
-    if (this.phase === "ready") return this.start();
-    return this.getStatus();
+    if (this.maintenanceBusy()) return this.getStatus();
+    this.restarting = true;
+    try {
+      if (this.active) {
+        const stopped = await this.stopWithConfirmation("restart");
+        if (!stopped.exited) {
+          this.readyAt = null;
+          await this.probeCachedBinaryStateReadOnly();
+          this.setErrorInfo(this.stopFailedError(), "error");
+          this.emitChange("launch-error");
+          return this.getStatus();
+        }
+      }
+      await this.detectInternal();
+      if (this.phase === "ready") return this.startInternal();
+      return this.getStatus();
+    } finally {
+      this.restarting = false;
+    }
   }
   /** Alias used on worker deactivation. */
   async dispose() {
@@ -10132,57 +10466,59 @@ actual   ${actual}` }
       proc.terminateTimer = null;
     }
   }
-  /** Releases the manager's handle and process-exit hook without pretending
-   *  the OS process has already exited (a later real exit still cleans up). */
-  detachActiveProcess(proc) {
-    this.clearReadyTimer(proc);
-    try {
-      process.removeListener("exit", proc.onProcessExit);
-    } catch {
-    }
-    if (this.active === proc) {
-      this.active = null;
-      this.running = false;
-      this.pid = null;
-      proc.decoder.reset();
-    }
-    const waiters = proc.exitWaiters.splice(0);
-    for (const waiter of waiters) waiter();
-  }
   terminateFatalProcess(proc) {
     if (this.active !== proc) return;
     if (proc.ready) {
       this.writeMessage(proc, { type: "shutdown", reason: "fatal" });
     }
     this.clearReadyTimer(proc);
+    proc.stopping = true;
+    proc.stopError = null;
     try {
       proc.child.stdin?.end();
     } catch {
     }
     try {
       proc.child.kill("SIGTERM");
-    } catch {
+    } catch (error) {
+      this.log(`终止 Helper 失败：${describeError4(error)}`);
     }
     const graceMs = Math.max(200, Math.min(this.stopTimeoutMs, 500));
     proc.terminateTimer = setTimeout(() => {
       proc.terminateTimer = null;
-      if (proc.exited) return;
+      if (this.active !== proc || proc.exitedByEvent) return;
       try {
         proc.child.kill("SIGKILL");
       } catch {
       }
     }, graceMs);
-    this.detachActiveProcess(proc);
     this.settleReady(proc);
   }
   onReadyTimeout(proc) {
-    if (this.active !== proc || proc.exited || proc.ready) return;
+    if (this.active !== proc || proc.exited || proc.exitedByEvent || proc.ready) return;
     proc.readyTimer = null;
     this.log("Helper 在限定时间内未发送 ready，终止进程。");
+    proc.stopping = true;
+    proc.stopError = null;
     try {
-      proc.child.kill("SIGTERM");
+      proc.child.stdin?.end();
     } catch {
     }
+    try {
+      proc.child.kill("SIGTERM");
+    } catch (error) {
+      this.log(`就绪超时后终止 Helper 失败：${describeError4(error)}`);
+    }
+    const graceMs = Math.max(200, Math.min(this.stopTimeoutMs, 500));
+    proc.terminateTimer = setTimeout(() => {
+      proc.terminateTimer = null;
+      if (this.active !== proc || proc.exitedByEvent) return;
+      try {
+        proc.child.kill("SIGKILL");
+      } catch (error) {
+        this.log(`就绪超时后强制终止 Helper 失败：${describeError4(error)}`);
+      }
+    }, graceMs);
     proc.pendingError = null;
     this.setError(
       classifyLaunchFailure({
@@ -10192,13 +10528,16 @@ actual   ${actual}` }
         binaryPath: this.binaryPath ?? void 0
       })
     );
-    this.finalizeProcess(proc, true);
     this.settleReady(proc);
     this.emitChange("ready-timeout");
   }
   onChildError(proc, error) {
     if (proc.exited || this.active !== proc) return;
     this.log(`Helper 进程错误：${describeError4(error)}`);
+    if (proc.stopping || this.stopRequested) {
+      proc.stopError = describeError4(error);
+      return;
+    }
     const code = errorCodeOf(error);
     const failure = classifyLaunchFailure({
       platform: this.platform ?? this.nodePlatform,
@@ -10215,6 +10554,7 @@ actual   ${actual}` }
   onChildExit(proc, code, signal) {
     if (proc.exited) return;
     proc.exited = true;
+    proc.exitedByEvent = true;
     this.clearReadyTimer(proc);
     this.clearTerminateTimer(proc);
     const wasReady = proc.ready;
@@ -11868,6 +12208,7 @@ var AgentIslandRuntime = class {
   lastAgentBurstAt = /* @__PURE__ */ new Map();
   cliResolveError = null;
   actionInFlight = null;
+  helperMaintenanceInFlight = null;
   constructor(orca, overrides = {}) {
     this.orca = orca;
     this.overrides = overrides;
@@ -12226,7 +12567,22 @@ var AgentIslandRuntime = class {
     }
     if (!initial) this.pushState("settings");
   }
+  trackHelperMaintenance(run) {
+    const promise = run();
+    this.helperMaintenanceInFlight = promise;
+    const clear = () => {
+      if (this.helperMaintenanceInFlight === promise) this.helperMaintenanceInFlight = null;
+    };
+    void promise.then(clear, clear);
+    return promise;
+  }
   async handleCustomPathChanged() {
+    while (this.helperMaintenanceInFlight) {
+      try {
+        await this.helperMaintenanceInFlight;
+      } catch {
+      }
+    }
     const before = this.helper.getStatus();
     if (before.running || before.phase === "starting") {
       await this.helper.stop("custom-path-changed");
@@ -13101,74 +13457,88 @@ var AgentIslandRuntime = class {
     this.pushState("toggle-island");
     return { ok: true, state: this.getState() };
   }
-  async downloadAndEnableHelper() {
-    const status = await this.helper.downloadAndEnable();
-    if (status.phase === "running") {
-      this.helperEnabled = true;
-      this.islandVisible = true;
-      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true);
-      await this.persistFlag(VISIBLE_STORAGE_KEY, true);
-    }
-    this.pushState("helper-download");
-    const language = this.uiLanguage();
-    const error = status.phase === "running" ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
-      title: status.lastError.title,
-      message: status.lastError.message
-    }) : t(language, "error.helperStartFailed");
-    return {
-      ok: status.phase === "running",
-      ...error ? { error } : {},
-      state: this.getState()
-    };
+  downloadAndEnableHelper() {
+    return this.trackHelperMaintenance(async () => {
+      const status = await this.helper.downloadAndEnable();
+      if (status.phase === "running") {
+        this.helperEnabled = true;
+        this.islandVisible = true;
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true);
+        await this.persistFlag(VISIBLE_STORAGE_KEY, true);
+      }
+      this.pushState("helper-download");
+      const language = this.uiLanguage();
+      const error = status.phase === "running" ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
+        title: status.lastError.title,
+        message: status.lastError.message
+      }) : t(language, "error.helperStartFailed");
+      return {
+        ok: status.phase === "running",
+        ...error ? { error } : {},
+        state: this.getState()
+      };
+    });
   }
-  async restartHelper() {
-    const status = await this.helper.restart();
-    if (status.phase === "running") {
-      this.helperEnabled = true;
-      this.islandVisible = true;
-      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true);
-      await this.persistFlag(VISIBLE_STORAGE_KEY, true);
-    }
-    this.pushState("helper-restart");
-    const language = this.uiLanguage();
-    const error = status.phase === "running" ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
-      title: status.lastError.title,
-      message: status.lastError.message
-    }) : t(language, "error.helperNotStarted");
-    return {
-      ok: status.phase === "running",
-      ...error ? { error } : {},
-      state: this.getState()
-    };
+  restartHelper() {
+    return this.trackHelperMaintenance(async () => {
+      const status = await this.helper.restart();
+      if (status.phase === "running") {
+        this.helperEnabled = true;
+        this.islandVisible = true;
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true);
+        await this.persistFlag(VISIBLE_STORAGE_KEY, true);
+      }
+      this.pushState("helper-restart");
+      const language = this.uiLanguage();
+      const error = status.phase === "running" ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
+        title: status.lastError.title,
+        message: status.lastError.message
+      }) : t(language, "error.helperNotStarted");
+      return {
+        ok: status.phase === "running",
+        ...error ? { error } : {},
+        state: this.getState()
+      };
+    });
   }
-  async redownloadHelper() {
-    const result = await this.helper.redownload();
-    const status = result.status;
-    if (result.ok) {
-      this.helperEnabled = true;
-      this.islandVisible = true;
-      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true);
-      await this.persistFlag(VISIBLE_STORAGE_KEY, true);
-    }
-    this.pushState("helper-redownload");
-    const language = this.uiLanguage();
-    const error = result.ok ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
-      title: status.lastError.title,
-      message: status.lastError.message
-    }) : t(language, "error.helperStartFailed");
-    return {
-      ok: result.ok,
-      ...error ? { error } : {},
-      state: this.getState()
-    };
+  redownloadHelper() {
+    return this.trackHelperMaintenance(async () => {
+      const result = await this.helper.redownload();
+      const status = result.status;
+      if (result.ok) {
+        this.helperEnabled = true;
+        this.islandVisible = true;
+        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true);
+        await this.persistFlag(VISIBLE_STORAGE_KEY, true);
+      }
+      this.pushState("helper-redownload");
+      const language = this.uiLanguage();
+      const error = result.ok ? void 0 : status.lastError ? t(language, "error.degradedWithError", {
+        title: status.lastError.title,
+        message: status.lastError.message
+      }) : t(language, "error.helperStartFailed");
+      return {
+        ok: result.ok,
+        ...error ? { error } : {},
+        state: this.getState()
+      };
+    });
   }
-  async cleanupOldHelperVersions() {
-    const cleanup = await this.helper.cleanOldVersions();
-    this.pushState("helper-cleanup");
-    if (cleanup.error) {
-      return { ok: false, error: cleanup.error, cleanup, state: this.getState() };
-    }
-    return { ok: true, cleanup, state: this.getState() };
+  cleanupOldHelperVersions() {
+    return this.trackHelperMaintenance(async () => {
+      const cleanup = await this.helper.cleanOldVersions();
+      this.pushState("helper-cleanup");
+      if (cleanup.error) {
+        const language = this.uiLanguage();
+        return {
+          ok: false,
+          error: cleanupReasonText(language, cleanup.error, cleanup.errorDetail),
+          cleanup,
+          state: this.getState()
+        };
+      }
+      return { ok: true, cleanup, state: this.getState() };
+    });
   }
   jumpDeps() {
     const cli = this.getCli();

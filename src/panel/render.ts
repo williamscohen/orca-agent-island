@@ -25,7 +25,7 @@ import {
   type RemoteBotSummary,
   type UiLanguage
 } from '../types'
-import { helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
+import { cleanupReasonText, helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
 import {
   botInitialOf,
   remoteBotPlaceholder,
@@ -130,7 +130,6 @@ export function isHelperNotInstalled(h: HelperStatusView): boolean {
       code === 'manifest_placeholder' ||
       code === 'cache_unavailable' ||
       code === 'download_failed' ||
-      code === 'checksum_mismatch' ||
       code === 'unsupported_platform'
     ) {
       return true
@@ -1067,6 +1066,7 @@ export function helperDownloadDisabled(
     pending.has('helper-download') ||
     pending.has('helper-redownload') ||
     pending.has('helper-cleanup') ||
+    pending.has('helper-restart') ||
     phaseBusy ||
     pending.has('path') ||
     !h.supported ||
@@ -1137,6 +1137,12 @@ export function renderHelper(
   const downloadPending = pending.has('helper-download') || phaseBusy
   const restartPending = pending.has('helper-restart')
   const pathPending = pending.has('path')
+  const maintenancePending =
+    downloadPending ||
+    pending.has('helper-redownload') ||
+    pending.has('helper-cleanup') ||
+    restartPending
+  const pathControlsDisabled = pathPending || maintenancePending
   const pathValue = pathDraft ?? state.settings.helperBinaryPath
   const hasCustomPath = state.settings.helperBinaryPath.trim() !== ''
   let downloadLabel = t(language, hasCustomPath ? 'helper.downloadWithCustom' : 'helper.download')
@@ -1153,17 +1159,26 @@ export function renderHelper(
   }
   const oldVersions = Array.isArray(h.oldCacheVersions) ? h.oldCacheVersions : []
   const oldVersionsBytes = oldVersions.reduce(
-    (sum, entry) => sum + (typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) ? entry.bytes : 0),
+    (sum, entry) => {
+      if (entry.status === 'protected' || entry.status === 'skipped') return sum
+      return sum + (typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) ? entry.bytes : 0)
+    },
     0
   )
   const cleanupPending = pending.has('helper-cleanup')
   const cleanupLabel = cleanupPending ? t(language, 'helper.cleaning') : t(language, 'helper.cleanup')
   const oldCacheError = typeof h.oldCacheError === 'string' && h.oldCacheError ? h.oldCacheError : ''
+  const oldCacheErrorText = oldCacheError
+    ? cleanupReasonText(language, oldCacheError, h.oldCacheErrorDetail)
+    : ''
   const oldVersionItems = oldVersions
-    .map(
-      (entry) =>
-        `<li data-old-version="${escapeHtml(entry.version)}"><span class="mono">${escapeHtml(entry.version)}</span><span class="cache-old-bytes">${escapeHtml(formatBytes(entry.bytes))}</span></li>`
-    )
+    .map((entry) => {
+      const status = entry.status === 'protected' || entry.status === 'skipped' ? entry.status : ''
+      const badge = status
+        ? `<span class="badge" data-tone="warning" data-old-version-status="${status}" title="${escapeHtml(cleanupReasonText(language, entry.reasonCode ?? '', entry.reasonDetail))}">${escapeHtml(t(language, status === 'protected' ? 'helper.oldVersionProtected' : 'helper.oldVersionSkipped'))}</span>`
+        : ''
+      return `<li data-old-version="${escapeHtml(entry.version)}"${status ? ` data-old-version-state="${status}"` : ''}><span class="mono">${escapeHtml(entry.version)}</span>${badge}<span class="cache-old-bytes">${escapeHtml(formatBytes(entry.bytes))}</span></li>`
+    })
     .join('')
   const manifestText = h.manifestDigest
     ? escapeHtml(h.manifestDigest)
@@ -1218,7 +1233,7 @@ export function renderHelper(
       </div>
       ${
         oldCacheError
-          ? `<div class="cache-old-empty" data-cache-error="true">${escapeHtml(t(language, 'helper.oldVersionsError', { detail: oldCacheError }))}</div>`
+          ? `<div class="cache-old-empty" data-cache-error="true">${escapeHtml(t(language, 'helper.oldVersionsError', { detail: oldCacheErrorText }))}</div>`
           : oldVersions.length > 0
             ? `<ul class="cache-old-list">${oldVersionItems}</ul>`
             : `<div class="cache-old-empty">${escapeHtml(t(language, 'helper.oldVersionsNone'))}</div>`
@@ -1237,9 +1252,9 @@ export function renderHelper(
       </div>
       <div class="path-form-body" id="helper-path-body"${pathExpanded ? '' : ' hidden'}>
         <div class="path-row">
-          <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(pathLabel)}" placeholder="${escapeHtml(t(language, 'helper.pathPlaceholder'))}" value="${escapeHtml(pathValue)}" ${pathPending ? 'disabled' : ''}>
-          <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.savePath'))}</button>
-          ${pathValue.trim() !== '' ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.clear'))}</button>` : ''}
+          <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(pathLabel)}" placeholder="${escapeHtml(t(language, 'helper.pathPlaceholder'))}" value="${escapeHtml(pathValue)}" ${pathControlsDisabled ? 'disabled' : ''}>
+          <button class="btn btn-sm" type="button" data-action="save-path" ${pathControlsDisabled ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.savePath'))}</button>
+          ${pathValue.trim() !== '' ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathControlsDisabled ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.clear'))}</button>` : ''}
         </div>
         <div class="field-hint">${escapeHtml(pathHint)}</div>
       </div>

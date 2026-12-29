@@ -149,13 +149,18 @@ export interface HelperErrorInfo {
   at: number
 }
 
-/** One cached Helper version folder under `<cache root>/<version>/`
+/** One cached Helper version entry under `<cache root>/<version>/`
  *  (`%LOCALAPPDATA%\orca-agent-island\bin\<version>\` on Windows,
  *  `~/Library/Application Support/orca-agent-island/bin/<version>/` on macOS). */
 export interface HelperCacheVersionInfo {
   version: string
   /** Total bytes of regular files inside the folder (symlinks are not followed). */
   bytes: number
+  /** `protected` / `skipped` entries are listed but never deleted. */
+  status?: 'removable' | 'protected' | 'skipped'
+  /** Localizable reason code when status is `protected` or `skipped`. */
+  reasonCode?: string
+  reasonDetail?: string
 }
 
 /** Outcome of cleaning old cached Helper versions (never includes the pinned version). */
@@ -165,11 +170,12 @@ export interface HelperCleanupResult {
   skippedVersions: string[]
   freedBytes: number
   /** Individual entries that could not be deleted; the rest of the cleanup continued. */
-  skippedFiles: { version: string; file: string; reason: string }[]
+  skippedFiles: { version: string; file: string; code: string; detail?: string }[]
   /** Version-level skip reasons (custom/running path protection, symlink, race, ...). */
-  skippedReasons: { version: string; reason: string }[]
-  /** Set when the cache root itself could not be read or the operation was busy. */
+  skippedReasons: { version: string; code: string; detail?: string }[]
+  /** Error code (localized by the panel) when the cache root could not be read or the operation was busy. */
   error?: string
+  errorDetail?: string
 }
 
 /** Explicit outcome of re-downloading the pinned Helper. */
@@ -200,8 +206,9 @@ export interface HelperStatusView {
   summary: string
   /** Version folders in the cache directory other than the pinned `version`. */
   oldCacheVersions?: HelperCacheVersionInfo[]
-  /** Reason the cache root scan failed (null/undefined when the scan succeeded). */
+  /** Error code when the cache root scan failed (null/undefined when the scan succeeded). */
   oldCacheError?: string | null
+  oldCacheErrorDetail?: string | null
 }
 
 export interface BotMonitorView {

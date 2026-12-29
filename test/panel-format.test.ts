@@ -27,6 +27,7 @@ import {
   stateTone,
   targetLabel
 } from '../src/panel/format'
+import { cleanupReasonText } from '../src/i18n'
 import {
   HELPER_PHASES,
   ISLAND_STATES,
@@ -469,24 +470,36 @@ describe('formatBytes and cleanupResultNotice', () => {
       removedVersions: ['0.1.0'],
       skippedVersions: ['0.2.1'],
       freedBytes: 1024,
-      skippedFiles: [{ version: '0.2.1', file: 'locked.bin', reason: 'EACCES: permission denied' }],
-      skippedReasons: [{ version: '0.2.1', reason: 'protected custom helper path' }]
+      skippedFiles: [
+        { version: '0.2.1', file: 'locked.bin', code: 'remove_failed', detail: 'EACCES: permission denied' }
+      ],
+      skippedReasons: [{ version: '0.2.1', code: 'protected_custom_path' }]
     })
     expect(partial.tone).toBe('warning')
     expect(partial.text).toContain('0.1.0')
     expect(partial.text).toContain('0.2.1')
-    expect(partial.text).toContain('0.2.1/locked.bin: EACCES: permission denied')
-    expect(partial.text).toContain('0.2.1: protected custom helper path')
+    expect(partial.text).toContain('0.2.1/locked.bin: delete failed (EACCES: permission denied)')
+    expect(partial.text).toContain('0.2.1: protected by the custom Helper path')
 
     const skippedOnly = cleanupResultNotice('zh-CN', {
       ...base,
       skippedVersions: ['0.2.1'],
-      skippedReasons: [{ version: '0.2.1', reason: 'protected custom helper path' }]
+      skippedReasons: [{ version: '0.2.1', code: 'protected_custom_path' }]
     })
     expect(skippedOnly.tone).toBe('warning')
     expect(skippedOnly.text).toContain('未能清理旧版本：0.2.1')
-    expect(skippedOnly.text).toContain('protected custom helper path')
+    expect(skippedOnly.text).toContain('受自定义 Helper 路径保护')
+    expect(skippedOnly.text).not.toContain('protected_custom_path')
     expect(skippedOnly.text).not.toContain('—')
     expect(skippedOnly.text).not.toContain('已清理旧版本')
+  })
+
+  it('localizes cleanup reason codes in all four languages with OS detail as supplement', () => {
+    expect(cleanupReasonText('zh-CN', 'symbolic_link')).toBe('符号链接或目录联接（未跟随）')
+    expect(cleanupReasonText('en', 'remove_failed', 'EACCES')).toBe('delete failed (EACCES)')
+    expect(cleanupReasonText('ko', 'protected_custom_path')).toContain('사용자 지정')
+    expect(cleanupReasonText('ja', 'outside_cache_root')).toContain('キャッシュルート')
+    expect(cleanupReasonText('zh-CN', 'cache_root_symlink')).toContain('缓存根目录')
+    expect(cleanupReasonText('zh-CN', 'unknown_code')).toBe('unknown_code')
   })
 })

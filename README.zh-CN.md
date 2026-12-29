@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；下载失败复用现有下载错误文案，而缓存删除/进程停止失败有各自的可读错误；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：24 个测试文件 / 875 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；下载失败复用现有下载错误文案，而缓存删除/进程停止失败有各自的可读错误；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：24 个测试文件 / 892 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 >
 > **上一版本：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败时回退到现有新窗口逻辑。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。
 >
@@ -196,7 +196,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（875 个用例，24 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（892 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）

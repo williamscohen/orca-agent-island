@@ -27,8 +27,10 @@
 // come from the SHA256SUMS.txt produced by the `helper-v0.2.3` Release
 // workflow run 52285177376 on M1 and were checked locally against the
 // downloaded Draft Release v0.2.3 assets (and their GitHub asset digests)
-// before backfill. The v0.2.4 entry is an empty Stage 1 placeholder awaiting
-// the `helper-v0.2.4` Release workflow artifacts and Stage 2 backfill.
+// before backfill. The v0.2.4 digests come from the SHA256SUMS.txt produced by
+// the `helper-v0.2.4` Release workflow run 52459497647 on M1 and were checked
+// locally against the downloaded Draft Release v0.2.4 assets (and their GitHub
+// asset digests) before backfill.
 // An empty or malformed digest is always treated as a placeholder:
 // downloadAndEnable() refuses with `manifest_placeholder` before any network
 // request and never executes an unverified binary.
@@ -66,8 +68,11 @@ export interface ChecksumManifest {
  * assets before backfill. The v0.2.3 entries mirror the SHA256SUMS.txt from
  * Release workflow run 52285177376 on M1, verified locally against the
  * downloaded Draft Release v0.2.3 assets (and their GitHub asset digests)
- * before backfill; all published versions stay embedded. Empty or malformed
- * values remain placeholders and are refused by `normalizeDigest()` /
+ * before backfill. The v0.2.4 entries mirror the SHA256SUMS.txt from Release
+ * workflow run 52459497647 on M1, verified locally against the downloaded
+ * Draft Release v0.2.4 assets (and their GitHub asset digests) before
+ * backfill; all published versions stay embedded. Empty or malformed values
+ * remain placeholders and are refused by `normalizeDigest()` /
  * `downloadAndEnable()`.
  */
 export const HELPER_SHA256: ChecksumManifest = {
@@ -97,9 +102,9 @@ export const HELPER_SHA256: ChecksumManifest = {
     'darwin-x64': '1be9bf6eee66b7cab7cbed33a696acccb02a04a5072748c07d849f2f4aeb370b'
   },
   '0.2.4': {
-    'win32-x64': '',
-    'darwin-arm64': '',
-    'darwin-x64': ''
+    'win32-x64': '76d6c90b5e63a07692bd7adf80751e60f89053c77bd35dac6c955682a8fd4a43',
+    'darwin-arm64': 'd57b2e8c610750f1565440ec41c3b688dd4646e059d4a836dbaf0e2d8000c9f4',
+    'darwin-x64': '143c15eb2ba7335b08a49eebabf205b524b9e37aaaaa6a1eb376f5b330af74e3'
   }
 }
 

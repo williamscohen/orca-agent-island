@@ -2461,6 +2461,8 @@ export class AgentIslandRuntime {
       'island.theme.sync': (input) => this.handleThemeSyncRequest(input),
       'island.helper.download': () => this.handleHelperDownloadRequest(),
       'island.helper.restart': () => this.handleHelperRestartRequest(),
+      'island.helper.redownload': () => this.handleHelperRedownloadRequest(),
+      'island.helper.cleanup': () => this.handleHelperCleanupRequest(),
       'island.position.reset': () => this.handlePositionResetRequest(),
       'island.remoteBotAvatar.set': (input) => this.handleRemoteBotAvatarSetRequest(input)
     }
@@ -2656,6 +2658,14 @@ export class AgentIslandRuntime {
     return this.restartHelper()
   }
 
+  private async handleHelperRedownloadRequest(): Promise<IslandActionResult> {
+    return this.redownloadHelper()
+  }
+
+  private async handleHelperCleanupRequest(): Promise<IslandActionResult> {
+    return this.cleanupOldHelperVersions()
+  }
+
   private async handlePositionResetRequest(): Promise<IslandActionResult> {
     this.customPosition = null
     await this.persistPosition(null)
@@ -2803,6 +2813,38 @@ export class AgentIslandRuntime {
       ...(error ? { error } : {}),
       state: this.getState()
     }
+  }
+
+  private async redownloadHelper(): Promise<IslandActionResult> {
+    const status = await this.helper.redownload()
+    if (status.phase === 'running') {
+      this.helperEnabled = true
+      this.islandVisible = true
+      await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+      await this.persistFlag(VISIBLE_STORAGE_KEY, true)
+    }
+    this.pushState('helper-redownload')
+    const language = this.uiLanguage()
+    const error =
+      status.phase === 'running'
+        ? undefined
+        : status.lastError
+          ? t(language, 'error.degradedWithError', {
+              title: status.lastError.title,
+              message: status.lastError.message
+            })
+          : t(language, 'error.helperStartFailed')
+    return {
+      ok: status.phase === 'running',
+      ...(error ? { error } : {}),
+      state: this.getState()
+    }
+  }
+
+  private async cleanupOldHelperVersions(): Promise<IslandActionResult> {
+    const cleanup = await this.helper.cleanOldVersions()
+    this.pushState('helper-cleanup')
+    return { ok: true, cleanup, state: this.getState() }
   }
 
   private jumpDeps(): JumpDeps {

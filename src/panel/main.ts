@@ -26,6 +26,7 @@ import {
   sortModeLabel,
   currentElapsed,
   dockLabel,
+  formatBytes,
   formatElapsed,
   formatRelativeTime,
   isUnreadFinished,
@@ -1195,6 +1196,48 @@ async function restartHelper(): Promise<void> {
   })
 }
 
+async function redownloadHelper(): Promise<void> {
+  await runAction('helper-redownload', async () => {
+    const result = await frame!.plugin.request('island.helper.redownload')
+    adoptActionResult(result)
+    if (result.ok) showNotice('success', t(uiLanguage(), 'panel.helperRedownloaded'))
+    else showNotice('danger', result.error || t(uiLanguage(), 'panel.helperRedownloadFailed'))
+  })
+}
+
+async function cleanupOldHelpers(): Promise<void> {
+  await runAction('helper-cleanup', async () => {
+    const result = await frame!.plugin.request('island.helper.cleanup')
+    adoptActionResult(result)
+    const language = uiLanguage()
+    if (!result.ok) {
+      showNotice('danger', result.error || t(language, 'panel.helperCleanupFailed'))
+      return
+    }
+    const cleanup = result.cleanup
+    const removed = Array.isArray(cleanup?.removedVersions) ? cleanup.removedVersions : []
+    const skipped = Array.isArray(cleanup?.skippedVersions) ? cleanup.skippedVersions : []
+    const size = formatBytes(cleanup?.freedBytes ?? 0)
+    if (removed.length === 0 && skipped.length === 0) {
+      showNotice('info', t(language, 'panel.helperCleanupNothing'))
+    } else if (skipped.length > 0) {
+      showNotice(
+        'warning',
+        t(language, 'panel.helperCleanupPartial', {
+          versions: removed.length > 0 ? removed.join(', ') : '—',
+          size,
+          skipped: skipped.join(', ')
+        })
+      )
+    } else {
+      showNotice(
+        'success',
+        t(language, 'panel.helperCleanupDone', { versions: removed.join(', '), size })
+      )
+    }
+  })
+}
+
 async function refresh(): Promise<void> {
   await runAction('refresh', async () => {
     const state = await frame!.plugin.request('island.refresh')
@@ -1356,6 +1399,12 @@ function onClick(event: MouseEvent): void {
         break
       case 'helper-restart':
         void restartHelper()
+        break
+      case 'helper-redownload':
+        void redownloadHelper()
+        break
+      case 'helper-cleanup':
+        void cleanupOldHelpers()
         break
       case 'save-path':
         void savePath()

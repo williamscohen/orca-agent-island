@@ -1581,7 +1581,7 @@ describe('panel brand mark', () => {
     expect(allElements(marks[0]).some((el) => el.tag === 'path')).toBe(false)
 
     expect(textOf(byClass(doc, 'brand-title')[0])).toBe('Agent Island')
-    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.5')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.6')
     expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
     expect(allElements(doc).some((el) => el.attrs['data-action'] === 'refresh')).toBe(true)
 
@@ -3122,5 +3122,178 @@ describe('PR #50 round-3 cleanup (S1 placeholderColor validation)', () => {
     expect(byClass(safeDoc, 'remote-bot-avatar-placeholder')[0].attrs.style).toBe(
       'background-color:#123abc'
     )
+  })
+})
+
+describe('Helper re-download and old-version cleanup UI (Issue #56)', () => {
+  function cleanHelper(overrides: Partial<HelperStatusView> = {}): HelperStatusView {
+    return {
+      phase: 'running',
+      platform: 'win32-x64',
+      supported: true,
+      version: '0.2.4',
+      binaryPath: '/cache/0.2.4/helper.exe',
+      source: 'cache',
+      cached: true,
+      customPath: '',
+      manifestReady: true,
+      manifestDigest: 'a'.repeat(64),
+      running: true,
+      pid: 4242,
+      readyAt: NOW,
+      helperVersion: '0.2.4',
+      lastError: null,
+      summary: '运行中',
+      oldCacheVersions: [],
+      ...overrides
+    }
+  }
+
+  function helperState(
+    helper: HelperStatusView,
+    helperBinaryPath = ''
+  ): IslandStateView {
+    return stateWithItems([], {
+      settings: { ...evilState().settings, helperBinaryPath },
+      helper
+    })
+  }
+
+  function buttonByAction(doc: DomNode, action: string): DomNode | undefined {
+    return allElements(doc).find((el) => el.attrs['data-action'] === action)
+  }
+
+  it('lists old cached versions with sizes and renders enabled re-download and cleanup buttons', () => {
+    const state = helperState(
+      cleanHelper({
+        oldCacheVersions: [
+          { version: '0.1.0', bytes: 1024 },
+          { version: '0.2.1', bytes: 2048 }
+        ]
+      })
+    )
+    const html = renderHelper(state)
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const redownload = buttonByAction(doc, 'helper-redownload')!
+    expect(redownload).toBeDefined()
+    expect(textOf(redownload)).toContain('重新下载 Helper')
+    expect('disabled' in redownload.attrs).toBe(false)
+    const cleanup = buttonByAction(doc, 'helper-cleanup')!
+    expect(cleanup).toBeDefined()
+    expect(textOf(cleanup)).toContain('清理旧版本')
+    expect('disabled' in cleanup.attrs).toBe(false)
+    expect(html).toContain('data-old-version="0.1.0"')
+    expect(html).toContain('data-old-version="0.2.1"')
+    expect(html).toContain('1.0 KiB')
+    expect(html).toContain('2.0 KiB')
+    expect(html).toContain('3.0 KiB')
+  })
+
+  it('disables both actions and shows progress while downloading or pending', () => {
+    const base = helperState(
+      cleanHelper({ oldCacheVersions: [{ version: '0.1.0', bytes: 10 }] })
+    )
+    const downloading = renderHelper({
+      ...base,
+      helper: { ...base.helper, phase: 'downloading', running: false }
+    })
+    const downloadingDoc = parseHtml(downloading)
+    assertSafeDom(downloadingDoc, downloading)
+    const redownload = buttonByAction(downloadingDoc, 'helper-redownload')!
+    expect('disabled' in redownload.attrs).toBe(true)
+    expect(textOf(redownload)).toContain('正在重新下载…')
+    const cleanup = buttonByAction(downloadingDoc, 'helper-cleanup')!
+    expect('disabled' in cleanup.attrs).toBe(true)
+    const download = buttonByAction(downloadingDoc, 'helper-download')!
+    expect('disabled' in download.attrs).toBe(true)
+    expect(textOf(download)).toContain('正在下载…')
+
+    const pendingRedownload = parseHtml(
+      renderHelper(base, { pending: new Set(['helper-redownload']) })
+    )
+    const pendingRedownloadButton = buttonByAction(pendingRedownload, 'helper-redownload')!
+    expect('disabled' in pendingRedownloadButton.attrs).toBe(true)
+    expect(textOf(pendingRedownloadButton)).toContain('处理中…')
+
+    const pendingCleanup = parseHtml(
+      renderHelper(base, { pending: new Set(['helper-cleanup']) })
+    )
+    const pendingCleanupButton = buttonByAction(pendingCleanup, 'helper-cleanup')!
+    expect('disabled' in pendingCleanupButton.attrs).toBe(true)
+    expect(textOf(pendingCleanupButton)).toContain('正在清理…')
+  })
+
+  it('keeps cleanup available with a custom path while disabling re-download', () => {
+    const customPath = '/custom/helper.exe'
+    const html = renderHelper(
+      helperState(
+        cleanHelper({
+          phase: 'ready',
+          running: false,
+          source: 'custom',
+          cached: false,
+          binaryPath: customPath,
+          customPath,
+          oldCacheVersions: [{ version: '0.1.0', bytes: 1024 }]
+        }),
+        customPath
+      )
+    )
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    const redownload = buttonByAction(doc, 'helper-redownload')!
+    expect('disabled' in redownload.attrs).toBe(true)
+    expect(redownload.attrs.title).toContain('自定义 Helper 路径')
+    const cleanup = buttonByAction(doc, 'helper-cleanup')!
+    expect('disabled' in cleanup.attrs).toBe(false)
+    expect(html).toContain('仅清理缓存目录中的旧版本')
+  })
+
+  it('disables cleanup when there are no old versions and preserves the not-installed download entry', () => {
+    const noOld = renderHelper(helperState(cleanHelper({ oldCacheVersions: [] })))
+    const noOldDoc = parseHtml(noOld)
+    const cleanup = buttonByAction(noOldDoc, 'helper-cleanup')!
+    expect('disabled' in cleanup.attrs).toBe(true)
+    expect(noOld).toContain('没有旧版本缓存')
+
+    const notInstalled = renderHelper(
+      helperState(
+        cleanHelper({
+          phase: 'error',
+          running: false,
+          source: 'none',
+          cached: false,
+          binaryPath: null,
+          helperVersion: null,
+          lastError: {
+            code: 'download_failed',
+            title: '下载 Helper 失败',
+            message: '下载 Helper 时出错：HTTP 404',
+            unsignedGuidance: false,
+            at: NOW
+          }
+        })
+      )
+    )
+    const notInstalledDoc = parseHtml(notInstalled)
+    assertSafeDom(notInstalledDoc, notInstalled)
+    const download = buttonByAction(notInstalledDoc, 'helper-download')!
+    expect(download).toBeDefined()
+    expect('disabled' in download.attrs).toBe(false)
+    expect(textOf(download)).toContain('下载并启用桌面悬浮岛')
+  })
+
+  it('escapes old version names and tolerates malformed byte counts', () => {
+    const evil = helperState(
+      cleanHelper({
+        oldCacheVersions: [{ version: xss('oldVersion'), bytes: Number.NaN }]
+      })
+    )
+    const html = renderHelper(evil)
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(textAndAttrs(doc)).toContain(xss('oldVersion'))
+    expect(html).toContain('0 B')
   })
 })

@@ -1,7 +1,9 @@
 # Helper 发布与 SHA-256 回填指南
 
-Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件（Rust crate，位于 `helper/`），**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、Release workflow、**v0.2.4 两阶段发版（插件 `0.2.4` + Helper `0.2.4`）的 Stage 2 摘要回填完成状态（PR #53 已合入 `main`、Release `v0.2.4` 已发布、`v0.2.4` tag 已打；v0.2.5 复用 v0.2.4 Helper）**、v0.2.3 两阶段发版（插件 `0.2.3` + Helper `0.2.3`）的 Stage 2 摘要回填历史、v0.2.2 纯插件侧轻量发布历史（已发布，复用已公开的 v0.2.1 Helper，未上传新资产）、v0.2.1 已发布历史与 v0.2.0 / v0.1.1 / v0.1.0 已发布历史、校验值回填、商店资产，以及未签名二进制的用户指引。
+Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行文件（Rust crate，位于 `helper/`），**不提交进本仓库**。插件在用户点击「下载并启用桌面悬浮岛」时，才会从 GitHub Releases 下载对应平台的资产，校验 SHA-256 通过后才写入用户缓存目录并启动。本文档说明资产约定、Release workflow、**v0.2.4 两阶段发版（插件 `0.2.4` + Helper `0.2.4`）的 Stage 2 摘要回填完成状态（PR #53 已合入 `main`、Release `v0.2.4` 已发布、`v0.2.4` tag 已打；v0.2.5 / v0.2.6 复用 v0.2.4 Helper）**、v0.2.3 两阶段发版（插件 `0.2.3` + Helper `0.2.3`）的 Stage 2 摘要回填历史、v0.2.2 纯插件侧轻量发布历史（已发布，复用已公开的 v0.2.1 Helper，未上传新资产）、v0.2.1 已发布历史与 v0.2.0 / v0.1.1 / v0.1.0 已发布历史、校验值回填、商店资产，以及未签名二进制的用户指引。
 
+> **v0.2.6 纯插件侧功能发布（Issue #56；复用 v0.2.4 Helper，不发布新 Helper）：** 本版只改插件层：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（`island.helper.redownload` / `HelperManager.redownload()`：运行中先停止，只删除当前 `HELPER_VERSION` 的缓存文件，从同一固定版本的官方 Release 重新下载、校验 SHA-256 后写回缓存并启动；占位/缺失清单在任何删除或网络请求前拒绝；失败复用现有下载错误文案，旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口）与 **清理旧版本**（`island.helper.cleanup` / `HelperManager.cleanOldVersions()`：列出 `bin` 缓存根目录中除 `HELPER_VERSION` 外名称形如版本号、非符号链接的文件夹及占用空间，只删除这些文件夹并再次确认当前版本不在列表内，不跟随符号链接、不触碰 `bin` 之外内容或自定义 `helperBinaryPath`，无法删除条目跳过并在结果中说明；运行中的 Helper 不受影响）。插件版本标记升至 **`0.2.6`**（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` `version`、控制台顶栏四语言副标题、`build.mjs` `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅说明沿用 v0.2.4 截图）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 三平台真实摘要与历史摘要逐字不变，`helper/`、`helper/Cargo.toml`、`helper/Cargo.lock`、`src/helper-manifest.ts` 与 `.github/workflows/` 零改动，不创建 `helper-v0.2.6` tag；capabilities 保持 7 项。测试规模 24 个测试文件 / 857 个 Vitest 用例；Rust 单测不变。
+>
 > **v0.2.5 纯插件侧修复发布（Issue #51；复用 v0.2.4 Helper，不发布新 Helper）：** 本版只改插件层（远程 Bot 点击先在现有主窗口通过宿主 `workspace.open` 打开 Bot 首页，失败或宿主不支持再回退现有新窗口逻辑），插件版本标记升至 **`0.2.5`**（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` `version`、控制台顶栏四语言副标题、`build.mjs` `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅说明沿用 v0.2.4 截图，不作为 0.2.5 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 三平台真实摘要与历史摘要逐字不变，`helper/`、`helper/Cargo.toml`、`helper/Cargo.lock`、`src/helper-manifest.ts` 与 `.github/workflows/` 零改动，不创建 `helper-v0.2.5` tag。测试规模 24 个测试文件 / 840 个 Vitest 用例；Rust 单测不变。
 >
 > **v0.2.4 已发布状态（v0.2.4 两阶段发版 Stage 2 已通过 PR #53 合入 `main` 得 `M2_v024 = d731a7dcd3cff41c9d7a7796a83f082e364c251b`，Release `v0.2.4` 已发布、`v0.2.4` tag 已打；v0.2.5 复用 v0.2.4 Helper）：** Stage 1 PR #50 已 squash 合入 `main` 得到 **`M1_v024 = 1c3cf7ba92a7a391ee70ca7fb28a0d5a0a9f2c83`**（合并于 2026-12-29T05:47:43Z；Issue #45–#49 已自动关闭），`main` push CI run **`52459198699`** 7/7 jobs SUCCESS。在 `M1_v024` 上已创建并推送 annotated tag **`helper-v0.2.4`**（tag 对象 `059d9157b88cafabf85d94afa27a1d2e041b064d`，message `Release Agent Island helper v0.2.4`，解引用 `M1_v024`，只推一次），触发 `release.yml` run **`52459497647`** **4/4 jobs SUCCESS**（3 个 Build helper + Draft GitHub Release with checksums），创建 Draft Release **`v0.2.4`**（id **`501934080`**，name `Agent Island v0.2.4`，`tag_name: v0.2.4`、`draft: true`、`prerelease: false`、`target_commitish: main`，created_at `2026-12-29T05:54:01Z`，draft URL `https://github.com/williamscohen/orca-agent-island/releases/tag/untagged-5e808595678d564fc0d7`，4 个资产已上传、`state: uploaded`）；**该 Draft 后续在 PR #53 合入后已 Publish 为正式 Release `v0.2.4`（`v0.2.4` tag 已打），资产未改动**。`refs/tags/v0.2.4` 现已存在。Stage 2 回填（PR #53）已从 `SHA256SUMS.txt` 与 GitHub API `assets[].digest` 核验并把 `HELPER_SHA256['0.2.4']` 三项空占位回填为真实 64 位小写十六进制摘要（下载资产本地重算逐字节一致：`win32-x64` `76d6c90b5e63a07692bd7adf80751e60f89053c77bd35dac6c955682a8fd4a43`，704,000 字节；`darwin-arm64` `d57b2e8c610750f1565440ec41c3b688dd4646e059d4a836dbaf0e2d8000c9f4`，942,320 字节；`darwin-x64` `143c15eb2ba7335b08a49eebabf205b524b9e37aaaaa6a1eb376f5b330af74e3`，978,704 字节；`SHA256SUMS.txt` 311 字节、SHA-256 `de0777a25fa57c38eee0e3015d9fc3f6f24ff56775e30de335851e78a0804cd0`），默认 `HELPER_SHA256['0.2.4']` 已就绪（`detect()` 报告 `manifestReady: true`，默认下载可用并校验摘要），测试恢复为当前版本 ready 断言（同时保留显式注入空/畸形清单的 `manifest_placeholder` 拒绝回归），重建 `dist/` 并同步文档；`helper/`、`package.json`、`package-lock.json`、`orca-plugin.json` 与 `.github/workflows/` 相对 `M1_v024` 零 diff；版本号仍为 `0.2.4`；历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 摘要逐字不变且就绪。本版包含 Issue #45（岛面只显示 Bot）、#46（远程 Bot 服务器色 + 首字母占位）、#47（点击展开 + 按状态分组卡片 + 行内二级信息）、#48（等待中不再算待确认）、#49（Helper 区块置顶、默认折叠、未安装提醒）。测试规模 24 个测试文件 / 821 个 Vitest 用例；176 个 Rust 单测（Windows 本地；Linux/macOS 由 CI 矩阵运行）。**已发布：`v0.2.4` tag 已打、Release `v0.2.4` 已 Publish，历史 tag/Release 保持不动**
@@ -32,7 +34,7 @@ Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行�
 | `darwin-arm64` | macOS Apple Silicon | `aarch64-apple-darwin` | `orca-agent-island-helper-darwin-arm64` |
 | `darwin-x64` | macOS Intel | `x86_64-apple-darwin` | `orca-agent-island-helper-darwin-x64` |
 
-**v0.2.4 已发布版本（Stage 2 摘要已回填；Release `v0.2.4` 已发布、`v0.2.4` tag 已打；v0.2.5 原样复用同一 Helper；保持不动）：**
+**v0.2.4 已发布版本（Stage 2 摘要已回填；Release `v0.2.4` 已发布、`v0.2.4` tag 已打；v0.2.5 / v0.2.6 原样复用同一 Helper；保持不动）：**
 
 | 平台 | Release 资产 | 资产字节数 | SHA-256 |
 | --- | --- | ---: | --- |
@@ -48,7 +50,7 @@ d57b2e8c610750f1565440ec41c3b688dd4646e059d4a836dbaf0e2d8000c9f4  orca-agent-isl
 143c15eb2ba7335b08a49eebabf205b524b9e37aaaaa6a1eb376f5b330af74e3  orca-agent-island-helper-darwin-x64
 ```
 
-v0.2.4 的下载地址（Release `v0.2.4` 已发布，公开可用；v0.2.5 复用同一 Helper 资产）：
+v0.2.4 的下载地址（Release `v0.2.4` 已发布，公开可用；v0.2.5 / v0.2.6 复用同一 Helper 资产）：
 
 - `https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/orca-agent-island-helper-win32-x64.exe`
 - `https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/orca-agent-island-helper-darwin-arm64`
@@ -173,7 +175,7 @@ v0.1.1 历史下载地址：
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.1.1/orca-agent-island-helper-win32-x64.exe
 ```
 
-`<HELPER_VERSION>` 与资产名定义在 `src/helper-manifest.ts`（`HELPER_VERSION`、`HELPER_ASSET_NAMES`、`helperDownloadUrl`、`HELPER_CHECKSUM_ASSET`）。`HELPER_VERSION` 与 `helper/Cargo.toml` 的 `version` 保持一致；通常 `orca-plugin.json` 与 `package.json` 的 `version` 与之一致，但纯插件侧修复发布（如 v0.2.2）可仅升插件版本号并继续复用已公开的 `HELPER_VERSION`（`'0.2.1'`）Helper 二进制。v0.2.3 与 v0.2.4 均为插件与 Helper 同时升版的常规两阶段发布：当前 `HELPER_VERSION = '0.2.4'`，`helper/Cargo.toml` 与 `helper/Cargo.lock` 本包条目同步为 `0.2.4`（v0.2.3 历史条目为 `'0.2.3'`）。
+`<HELPER_VERSION>` 与资产名定义在 `src/helper-manifest.ts`（`HELPER_VERSION`、`HELPER_ASSET_NAMES`、`helperDownloadUrl`、`HELPER_CHECKSUM_ASSET`）。`HELPER_VERSION` 与 `helper/Cargo.toml` 的 `version` 保持一致；通常 `orca-plugin.json` 与 `package.json` 的 `version` 与之一致，但纯插件侧发布（如 v0.2.2 复用 `'0.2.1'`，v0.2.5 / v0.2.6 复用 `'0.2.4'`）可仅升插件版本号并继续复用已公开的 `HELPER_VERSION` Helper 二进制。v0.2.3 与 v0.2.4 均为插件与 Helper 同时升版的常规两阶段发布：当前 `HELPER_VERSION = '0.2.4'`，`helper/Cargo.toml` 与 `helper/Cargo.lock` 本包条目同步为 `0.2.4`（v0.2.3 历史条目为 `'0.2.3'`）。
 
 ## 2. 缓存位置与下载校验
 
@@ -263,6 +265,18 @@ Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.
        - 退出码非 0 且 stderr 匹配 `release not found` 或 `HTTP 404`（Release 尚不存在）：执行 `gh release create "$RELEASE_TAG" "${ASSETS[@]}" --draft --target main --title "Agent Island ${RELEASE_TAG}" --generate-notes`；
        - 退出码非 0 且为其它错误（鉴权失败如 `HTTP 401: Bad credentials`、网络/DNS 错误、API 报错/空错误等）：输出 `::error::Failed to query release ${RELEASE_TAG} (exit N): <stderr>` 并 `exit 1`，不创建、不上传、不覆盖任何 Release。
 3. **不会自动公开发布**：workflow 只创建/更新 draft 且拒绝覆盖已公开 Release；维护者确认资产完整后手动点击 Publish。
+
+### v0.2.6 纯插件侧功能发布清单（Issue #56；复用 v0.2.4 Helper，不发布新 Helper）
+
+- [x] 只升插件版本 `0.2.5` → `0.2.6`：`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json`（`version`；`cover.alt` 仅说明沿用 v0.2.4 截图，不作为 0.2.6 版本标记）、控制台顶栏四语言副标题（`v0.2.6`）与 `build.mjs` 的 `WORKER_BANNER`；零依赖增删或升级，capabilities 保持 7 项不变。
+- [x] 复用 v0.2.4 Helper：`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 三平台真实摘要与历史摘要逐字不变；`helper/`（含 `Cargo.toml` / `Cargo.lock` / 源码 / README）、`src/helper-manifest.ts` 与 `.github/workflows/` 相对 `main` 零 diff；不创建 `helper-v0.2.6` tag。
+- [x] Issue #56 重新下载 Helper：`HelperManager.redownload()` 先停止运行中的 Helper，只删除当前 `HELPER_VERSION` 缓存文件，再从该版本官方 Release 重新下载、校验 SHA-256 后写入缓存并启动；占位/缺失清单在删除与网络请求前拒绝；失败复用现有下载错误文案，旧文件已删除而下载失败时状态回到未安装并提供「下载并启用」入口；不下载其他版本、不跳过校验；下载/重下中按钮置灰并显示进度。
+- [x] Issue #56 清理旧版本：`HelperManager.cleanOldVersions()` 只列出/删除 `bin` 缓存根目录下名称形如版本号、非符号链接且不等于当前 `HELPER_VERSION` 的文件夹（删除前再次确认当前版本不在列表），不跟随符号链接、不删除 `bin` 之外内容；无法删除的条目跳过并在结果中说明，不中断；返回已删除/跳过版本与释放字节数；自定义 `helperBinaryPath` 指向的文件不受影响，运行中的 Helper 不受影响。
+- [x] 四语言文案（`en` / `zh-CN` / `ko` / `ja`）与面板 UI（`src/panel/render.ts`、`src/panel/main.ts`、`src/panel/format.ts`、`src/panel/styles.css`）同步。
+- [x] 单测：`test/helper-manager.test.ts` 新增重新下载成功/损坏恢复/下载失败回退/占位清单拒绝/自定义路径保护、清理保留当前版本且 Helper 继续运行/不跟随符号链接且不删 `bin` 外内容/跳过无法删除文件并报告/自定义路径不受影响等用例；`test/runtime.test.ts` 新增 `island.helper.redownload` 与 `island.helper.cleanup` 集成用例；`test/panel-render.test.ts` 新增按钮、旧版本列表、进度置灰、自定义路径、未安装入口与转义用例；版本绑定测试同步 `manifest.version === '0.2.6'` 与顶栏 `v0.2.6`。
+- [x] 文档同步：`README.md`、`README.zh-CN.md`、`docs/helper-release.md`、`docs/protocol.md` 标注 v0.2.6 纯插件侧功能发布、Issue #56 行为与测试计数（24 个测试文件 / 857 个 Vitest 用例）。
+- [x] `node build.mjs` 重建 `dist/` 且 `git diff --exit-code -- dist/` 退出码 0。
+- [x] 本地验证（Windows）：`orca plugin types .`、`npm run typecheck`、`npx vitest run`（24 个测试文件 / 857 个用例通过）、`node build.mjs` + `git diff --exit-code -- dist/`、`node --check helper/src/ui/app.js`、`node scripts/validate-plugin.mjs`（`agent-island@0.2.6`，7 capabilities，0 external URLs，LF clean）、`orca plugin validate .`、`git diff --check`、变更文件 LF 检查均退出码 0。
 
 ### v0.2.5 纯插件侧修复发布清单（Issue #51；复用 v0.2.4 Helper，不发布新 Helper）
 
@@ -523,7 +537,7 @@ v0.1.0 的三项摘要为已发布历史值，永不修改；v0.1.1 的三项摘
 
 ## 6. 未签名二进制的用户指引
 
-v0.1.0 的 Helper 未做 Windows 代码签名 / Apple 公证（macOS 仅 ad-hoc 签名）；v0.1.1 与后续 v0.2.0 / v0.2.1 构建沿用同样的未签名方案；v0.2.2 复用 v0.2.1 Helper 二进制，不产生新的未签名二进制；v0.2.3 Helper 已由 `helper-v0.2.3` 触发的 Release workflow run `52285177376` 在 `M1` 上构建并放入 Draft Release `v0.2.3`（历史快照：后续已 Publish 为正式 `v0.2.3`）；v0.2.4 Helper 已由 `helper-v0.2.4` 触发的 Release workflow run `52459497647` 在 `M1_v024` 上构建并放入 Release `v0.2.4`（已 Publish；v0.2.5 复用同一 v0.2.4 Helper），沿用同一未签名方案。Worker 会识别以下失败并在控制台展示**三步放行指引**（`src/helper-errors.ts` 的 `unsignedGuidance`）：
+v0.1.0 的 Helper 未做 Windows 代码签名 / Apple 公证（macOS 仅 ad-hoc 签名）；v0.1.1 与后续 v0.2.0 / v0.2.1 构建沿用同样的未签名方案；v0.2.2 复用 v0.2.1 Helper 二进制，不产生新的未签名二进制；v0.2.3 Helper 已由 `helper-v0.2.3` 触发的 Release workflow run `52285177376` 在 `M1` 上构建并放入 Draft Release `v0.2.3`（历史快照：后续已 Publish 为正式 `v0.2.3`）；v0.2.4 Helper 已由 `helper-v0.2.4` 触发的 Release workflow run `52459497647` 在 `M1_v024` 上构建并放入 Release `v0.2.4`（已 Publish；v0.2.5 / v0.2.6 复用同一 v0.2.4 Helper），沿用同一未签名方案。Worker 会识别以下失败并在控制台展示**三步放行指引**（`src/helper-errors.ts` 的 `unsignedGuidance`）：
 
 - **macOS Gatekeeper**（`macos_gatekeeper_killed`）：进程被 `SIGKILL`（stderr 常见 `zsh: killed ...` / `killed: 9`，或退出码 137 / signal 9）。控制台展示的三步指引：
   1. 打开「系统设置」→「隐私与安全性」，在「安全性」底部找到被阻止的 `orca-agent-island-helper`，点击「仍要打开」；

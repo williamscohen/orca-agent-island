@@ -56,6 +56,8 @@ export const PANEL_REQUEST_NAMES = [
   'island.theme.sync',
   'island.helper.download',
   'island.helper.restart',
+  'island.helper.redownload',
+  'island.helper.cleanup',
   'island.position.reset',
   'island.remoteBotAvatar.set'
 ] as const
@@ -83,6 +85,14 @@ declare module 'orca' {
       output: IslandActionResult
     }
     'island.helper.restart': {
+      input: Record<string, never> | undefined
+      output: IslandActionResult
+    }
+    'island.helper.redownload': {
+      input: Record<string, never> | undefined
+      output: IslandActionResult
+    }
+    'island.helper.cleanup': {
       input: Record<string, never> | undefined
       output: IslandActionResult
     }

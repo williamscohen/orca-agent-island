@@ -45,6 +45,14 @@ export function formatElapsed(ms: number, language: UiLanguage = 'zh-CN'): strin
   return formatElapsedIn(ms, language)
 }
 
+/** Compact byte size: "0 B", "512 B", "12.3 KiB", "4.25 MiB". */
+export function formatBytes(bytes: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+}
+
 /** Token counts as compact text: 950, 1.2k, 12.3k, 1.25M. */
 export function formatTokens(tokens: number | undefined | null): string {
   if (typeof tokens !== 'number' || !Number.isFinite(tokens) || tokens < 0) return '—'

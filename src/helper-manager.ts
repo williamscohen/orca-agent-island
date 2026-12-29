@@ -20,9 +20,21 @@
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { access, chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rmdir,
+  stat,
+  unlink,
+  writeFile
+} from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import {
   HELPER_REPO,
   HELPER_SHA256,
@@ -31,6 +43,7 @@ import {
   digestFor,
   helperAssetName,
   helperCachePath,
+  helperDataRoot,
   helperDownloadUrl,
   type ChecksumManifest
 } from './helper-manifest'
@@ -66,6 +79,8 @@ import {
   isAvatarKey,
   isUiLanguage,
   type DockEdge,
+  type HelperCacheVersionInfo,
+  type HelperCleanupResult,
   type HelperPhase,
   type HelperPlatform,
   type HelperStatusView,
@@ -183,6 +198,9 @@ export interface HelperManagerOptions {
   hashBytes?: (data: Buffer) => string
   /** Current UI language getter; defaults to zh-CN (tests/back-compat). */
   getLanguage?: () => UiLanguage
+  /** Low-level file/dir removal overrides for cache cleanup tests. */
+  deleteFile?: (path: string) => Promise<void>
+  deleteDir?: (path: string) => Promise<void>
 }
 
 interface ActiveProcess {
@@ -204,6 +222,13 @@ interface ActiveProcess {
 
 /** Maximum redirects followed while downloading a GitHub Release asset. */
 export const MAX_DOWNLOAD_REDIRECTS = 5
+
+/** Only version-looking folder names under the cache root may be listed/cleaned. */
+export const HELPER_VERSION_DIR_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
+
+export function isHelperVersionDirName(name: string): boolean {
+  return HELPER_VERSION_DIR_PATTERN.test(name)
+}
 
 /** True only for HTTPS GitHub Release asset URLs: exact `github.com` or a
  *  subdomain of `githubusercontent.com`, without embedded credentials. */
@@ -357,6 +382,8 @@ export class HelperManager {
   private readonly checkExecutable: ((path: string) => Promise<boolean>) | undefined
   private readonly hashBytes: (data: Buffer) => string
   private readonly getLanguage: () => UiLanguage
+  private readonly deleteFileImpl: (path: string) => Promise<void>
+  private readonly deleteDirImpl: (path: string) => Promise<void>
 
   private phase: HelperPhase
   private supported: boolean
@@ -371,6 +398,8 @@ export class HelperManager {
   private readyAt: number | null = null
   private helperVersion: string | null = null
   private lastError: ManagedErrorInfo | null = null
+  private oldCacheVersions: HelperCacheVersionInfo[] = []
+  private redownloading = false
 
   private active: ActiveProcess | null = null
   private config: ConfigMessage | null = null
@@ -407,6 +436,8 @@ export class HelperManager {
     this.checkExecutable = options.checkExecutable
     this.hashBytes = options.hashBytes ?? sha256Hex
     this.getLanguage = options.getLanguage ?? (() => DEFAULT_UI_LANGUAGE)
+    this.deleteFileImpl = options.deleteFile ?? ((path) => unlink(path))
+    this.deleteDirImpl = options.deleteDir ?? ((path) => rmdir(path))
     this.customPath = (options.customBinaryPath ?? '').trim()
     this.supported = this.platform !== null
     this.manifestDigest = this.platform ? digestFor(this.version, this.platform, this.manifest) : null
@@ -449,7 +480,8 @@ export class HelperManager {
       readyAt: this.readyAt,
       helperVersion: this.helperVersion,
       lastError,
-      summary: this.summary(language)
+      summary: this.summary(language),
+      oldCacheVersions: this.oldCacheVersions.map((entry) => ({ ...entry }))
     }
   }
 
@@ -527,6 +559,7 @@ export class HelperManager {
    * download is re-hashed against the embedded manifest and deleted on mismatch.
    */
   async detect(): Promise<HelperStatusView> {
+    await this.refreshCacheScan()
     if (this.running || this.phase === 'starting' || this.phase === 'downloading' || this.phase === 'verifying') {
       return this.getStatus()
     }
@@ -670,8 +703,364 @@ export class HelperManager {
   }
 
   // -------------------------------------------------------------------------
+  // Cache maintenance: old version folders (outside the plugin directory)
+  // -------------------------------------------------------------------------
+
+  private cacheRoot(): string | null {
+    if (!this.platform) return null
+    const platformName = this.platform.startsWith('win32') ? 'win32' : 'darwin'
+    return helperDataRoot({ platform: platformName, env: this.env, homeDir: this.homeDir })
+  }
+
+  private customPathResolved(): string | null {
+    return this.customPath ? resolve(this.customPath) : null
+  }
+
+  private isWithinRoot(root: string, target: string): boolean {
+    const rootResolved = resolve(root)
+    const targetResolved = resolve(target)
+    if (targetResolved === rootResolved) return false
+    const prefix = rootResolved.endsWith(sep) ? rootResolved : `${rootResolved}${sep}`
+    return targetResolved.startsWith(prefix)
+  }
+
+  private pathIsInsideDir(target: string, dir: string): boolean {
+    const dirResolved = resolve(dir)
+    if (target === dirResolved) return true
+    const prefix = dirResolved.endsWith(sep) ? dirResolved : `${dirResolved}${sep}`
+    return target.startsWith(prefix)
+  }
+
+  private async refreshCacheScan(): Promise<void> {
+    this.oldCacheVersions = await this.listOldCacheVersions()
+  }
+
+  /** Lists version-named, non-symlink folders under the cache root other than
+   *  the pinned version, with their recursive regular-file byte size. */
+  private async listOldCacheVersions(): Promise<HelperCacheVersionInfo[]> {
+    const root = this.cacheRoot()
+    if (!root) return []
+    let entries
+    try {
+      entries = await readdir(root, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const custom = this.customPathResolved()
+    const out: HelperCacheVersionInfo[] = []
+    for (const entry of entries) {
+      const name = entry.name
+      if (name === this.version) continue
+      if (!isHelperVersionDirName(name)) continue
+      const full = join(root, name)
+      if (!this.isWithinRoot(root, full)) continue
+      let info
+      try {
+        info = await lstat(full)
+      } catch {
+        continue
+      }
+      if (info.isSymbolicLink() || !info.isDirectory()) continue
+      if (custom && this.pathIsInsideDir(custom, full)) continue
+      out.push({ version: name, bytes: await this.directoryBytes(full) })
+    }
+    out.sort((a, b) => a.version.localeCompare(b.version))
+    return out
+  }
+
+  private async directoryBytes(dir: string): Promise<number> {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return 0
+    }
+    let total = 0
+    for (const entry of entries) {
+      const full = join(dir, entry.name)
+      let info
+      try {
+        info = await lstat(full)
+      } catch {
+        continue
+      }
+      if (info.isSymbolicLink()) continue
+      if (info.isDirectory()) total += await this.directoryBytes(full)
+      else if (info.isFile()) total += info.size
+    }
+    return total
+  }
+
+  private cleanupErrorReason(error: unknown): string {
+    const message = describeError(error, this.getLanguage())
+    const code = errorCodeOf(error)
+    const text = code && !message.includes(code) ? `${code}: ${message}` : message
+    return clipTail(text, 200)
+  }
+
+  private relativeToVersion(versionDir: string, target: string): string {
+    const rel = relative(versionDir, target)
+    return rel ? rel.split(sep).join('/') : '.'
+  }
+
+  private async removeSymlink(
+    path: string,
+    version: string,
+    file: string,
+    skippedFiles: HelperCleanupResult['skippedFiles']
+  ): Promise<boolean> {
+    try {
+      await this.deleteFileImpl(path)
+      return true
+    } catch (error) {
+      if (process.platform === 'win32') {
+        try {
+          await this.deleteDirImpl(path)
+          return true
+        } catch {
+          // Fall through and report the original failure.
+        }
+      }
+      skippedFiles.push({ version, file, reason: this.cleanupErrorReason(error) })
+      return false
+    }
+  }
+
+  /** Removes one old version folder without following symlinks and without
+   *  touching anything outside `root`. Unremovable entries are skipped and
+   *  reported instead of aborting the cleanup. */
+  private async removeVersionDir(
+    root: string,
+    version: string,
+    dir: string,
+    custom: string | null
+  ): Promise<{
+    removed: boolean
+    freedBytes: number
+    skippedFiles: HelperCleanupResult['skippedFiles']
+  }> {
+    const skippedFiles: HelperCleanupResult['skippedFiles'] = []
+    let freedBytes = 0
+
+    const walk = async (current: string): Promise<boolean> => {
+      let entries
+      try {
+        entries = await readdir(current, { withFileTypes: true })
+      } catch (error) {
+        skippedFiles.push({
+          version,
+          file: this.relativeToVersion(dir, current),
+          reason: this.cleanupErrorReason(error)
+        })
+        return false
+      }
+      let allRemoved = true
+      for (const entry of entries) {
+        const full = join(current, entry.name)
+        const rel = this.relativeToVersion(dir, full)
+        if (!this.isWithinRoot(root, full)) {
+          allRemoved = false
+          skippedFiles.push({ version, file: rel, reason: 'outside cache root' })
+          continue
+        }
+        if (custom && resolve(full) === custom) {
+          allRemoved = false
+          skippedFiles.push({ version, file: rel, reason: 'protected custom path' })
+          continue
+        }
+        let info
+        try {
+          info = await lstat(full)
+        } catch (error) {
+          if (errorCodeOf(error) === 'ENOENT') continue
+          allRemoved = false
+          skippedFiles.push({ version, file: rel, reason: this.cleanupErrorReason(error) })
+          continue
+        }
+        if (info.isSymbolicLink()) {
+          if (!(await this.removeSymlink(full, version, rel, skippedFiles))) allRemoved = false
+        } else if (info.isDirectory()) {
+          if (!(await walk(full))) allRemoved = false
+        } else {
+          try {
+            await this.deleteFileImpl(full)
+            freedBytes += info.size
+          } catch (error) {
+            allRemoved = false
+            skippedFiles.push({ version, file: rel, reason: this.cleanupErrorReason(error) })
+          }
+        }
+      }
+      if (allRemoved) {
+        try {
+          await this.deleteDirImpl(current)
+        } catch (error) {
+          allRemoved = false
+          skippedFiles.push({
+            version,
+            file: this.relativeToVersion(dir, current),
+            reason: this.cleanupErrorReason(error)
+          })
+        }
+      }
+      return allRemoved
+    }
+
+    const removed = await walk(dir)
+    return { removed, freedBytes, skippedFiles }
+  }
+
+  /** Deletes version-named cache folders other than the pinned version. Keeps
+   *  the current version and never touches a custom Helper path; the running
+   *  helper (if any) is left alone. */
+  async cleanOldVersions(): Promise<HelperCleanupResult> {
+    const result: HelperCleanupResult = {
+      removedVersions: [],
+      skippedVersions: [],
+      freedBytes: 0,
+      skippedFiles: []
+    }
+    const root = this.cacheRoot()
+    if (!root) {
+      await this.refreshCacheScan()
+      return result
+    }
+    let entries
+    try {
+      entries = await readdir(root, { withFileTypes: true })
+    } catch {
+      await this.refreshCacheScan()
+      return result
+    }
+    const custom = this.customPathResolved()
+    const names = entries
+      .map((entry) => entry.name)
+      .filter((name) => name !== this.version && isHelperVersionDirName(name))
+      .sort()
+    for (const name of names) {
+      // Re-confirm the pinned version is never part of the deletion list.
+      if (name === this.version || !isHelperVersionDirName(name)) continue
+      const full = join(root, name)
+      if (!this.isWithinRoot(root, full)) continue
+      let info
+      try {
+        info = await lstat(full)
+      } catch {
+        continue
+      }
+      if (info.isSymbolicLink() || !info.isDirectory()) continue
+      if (custom && this.pathIsInsideDir(custom, full)) {
+        result.skippedVersions.push(name)
+        continue
+      }
+      const outcome = await this.removeVersionDir(root, name, full, custom)
+      if (outcome.removed) result.removedVersions.push(name)
+      else result.skippedVersions.push(name)
+      result.freedBytes += outcome.freedBytes
+      result.skippedFiles.push(...outcome.skippedFiles)
+    }
+    await this.refreshCacheScan()
+    this.emitChange('cache-cleanup')
+    return result
+  }
+
+  // -------------------------------------------------------------------------
   // Download + verify + cache
   // -------------------------------------------------------------------------
+
+  /**
+   * User-triggered "重新下载 Helper": stops a running helper, deletes only the
+   * pinned version's cached binary, then re-downloads from that version's
+   * official Release, verifies SHA-256 and starts it. Never throws; failures
+   * land in `status.lastError` and leave the panel in the not-installed state
+   * when the old file was already removed.
+   */
+  async redownload(): Promise<HelperStatusView> {
+    if (
+      this.redownloading ||
+      this.phase === 'downloading' ||
+      this.phase === 'verifying' ||
+      this.phase === 'starting'
+    ) {
+      return this.getStatus()
+    }
+    if (!this.platform || !this.supported) {
+      await this.detect()
+      return this.getStatus()
+    }
+    if (this.customPath) {
+      // A custom path is never deleted or replaced by the cache download.
+      await this.detect()
+      if (this.phase === 'ready') return this.start()
+      return this.getStatus()
+    }
+    if (!this.manifestDigest) {
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.setError(
+        this.templateError('manifest_placeholder', {
+          titleKey: 'helper.error.manifestCache.title',
+          messageKey: 'helper.error.manifestDownload.message'
+        })
+      )
+      this.emitChange('download-refused')
+      return this.getStatus()
+    }
+    const cachePath = this.cachePath()
+    if (!cachePath) {
+      this.setError(
+        this.templateError('cache_unavailable', {
+          titleKey: 'helper.error.cacheDirUnknown.title',
+          messageKey: 'helper.error.cacheDirUnknown.messageShort'
+        })
+      )
+      this.emitChange('download-refused')
+      return this.getStatus()
+    }
+    this.redownloading = true
+    try {
+      if (this.running || this.active) {
+        await this.stop('redownload')
+      }
+      // Delete only the pinned version's cached binary; other version folders
+      // stay untouched.
+      try {
+        await unlink(cachePath)
+      } catch (error) {
+        if (errorCodeOf(error) !== 'ENOENT') {
+          this.binaryPath = null
+          this.source = 'none'
+          this.cached = false
+          this.setError(
+            this.templateError(
+              'cache_delete_failed',
+              {
+                titleKey: 'helper.error.cacheDelete.title',
+                messageKey: 'helper.error.cacheDelete.message',
+                messageVars: { detail: describeError(error, this.getLanguage()) }
+              },
+              { detail: cachePath }
+            )
+          )
+          this.emitChange('redownload-error')
+          return this.getStatus()
+        }
+      }
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.helperVersion = null
+      this.lastError = null
+      this.phase = 'idle'
+      this.emitChange('cache-removed')
+      await this.refreshCacheScan()
+      this.redownloading = false
+      return await this.downloadAndEnable()
+    } finally {
+      this.redownloading = false
+    }
+  }
 
   /**
    * User-triggered "下载并启用桌面悬浮岛": refuse while the digest manifest is a
@@ -680,6 +1069,7 @@ export class HelperManager {
    * start the helper. Never throws; failures land in `status.lastError`.
    */
   async downloadAndEnable(): Promise<HelperStatusView> {
+    if (this.redownloading) return this.getStatus()
     if (this.running) {
       this.phase = 'running'
       return this.getStatus()

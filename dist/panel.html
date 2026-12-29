@@ -1259,6 +1259,76 @@ html.light .brand-mark {
   margin-top: 12px;
 }
 
+.cache-old {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--orca-border, var(--ai-border-f));
+  min-width: 0;
+}
+
+.cache-old-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cache-old-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cache-old-size {
+  font-size: 11px;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+}
+
+.cache-old-list {
+  list-style: none;
+  margin: 7px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.cache-old-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: var(--orca-muted, var(--ai-muted-f));
+  min-width: 0;
+}
+
+.cache-old-bytes {
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  font-size: 11px;
+}
+
+.cache-old-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.cache-old-empty,
+.cache-old-note {
+  font-size: 11.5px;
+  color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
+  overflow-wrap: anywhere;
+}
+
+.cache-old-empty {
+  margin-top: 6px;
+}
+
 .hint-box {
   margin-top: 10px;
   padding: 9px 11px;
@@ -1783,7 +1853,7 @@ html.light .brand-mark {
     "lang.hint": "控制台、状态栏、桌面通知与悬浮岛 Helper 的显示语言；默认简体中文。",
     "topbar.running": "悬浮岛运行中",
     "topbar.degraded": "降级模式",
-    "topbar.subtitle": "v0.2.5 · 协议 v{version} · {platform}",
+    "topbar.subtitle": "v0.2.6 · 协议 v{version} · {platform}",
     "topbar.refresh": "刷新状态",
     "topbar.refreshing": "刷新中…",
     "notice.dismiss": "关闭提示",
@@ -1883,6 +1953,15 @@ html.light .brand-mark {
     "helper.processing": "处理中…",
     "helper.restart": "重启 Helper",
     "helper.redetect": "重新检测 / 启动 Helper",
+    "helper.redownload": "重新下载 Helper",
+    "helper.redownloading": "正在重新下载…",
+    "helper.redownloadCustomHint": "使用自定义 Helper 路径时不会重新下载缓存版本",
+    "helper.oldVersionsTitle": "旧版本缓存",
+    "helper.oldVersionsNone": "没有旧版本缓存",
+    "helper.cleanup": "清理旧版本",
+    "helper.cleaning": "正在清理…",
+    "helper.cleanupSize": "可释放 {size}",
+    "helper.cleanupNote": "仅清理缓存目录中的旧版本，不会触碰自定义路径。",
     "helper.pathLabel": "自定义 Helper 路径（高级）",
     "section.collapse": "收起",
     "section.expand": "展开",
@@ -1962,6 +2041,12 @@ html.light .brand-mark {
     "panel.helperStartFailed": "Helper 未能启动，请查看 Helper 状态与错误指引。",
     "panel.helperRestarted": "Helper 已启动。",
     "panel.helperRestartFailed": "Helper 未启动，请查看 Helper 状态与错误指引。",
+    "panel.helperRedownloaded": "Helper 已重新下载并启动。",
+    "panel.helperRedownloadFailed": "Helper 重新下载失败，请查看 Helper 状态与错误指引。",
+    "panel.helperCleanupDone": "已清理旧版本 {versions}，释放 {size}。",
+    "panel.helperCleanupPartial": "已清理旧版本 {versions}，释放 {size}；以下版本未能完全删除：{skipped}。",
+    "panel.helperCleanupNothing": "没有可清理的旧版本缓存。",
+    "panel.helperCleanupFailed": "清理旧版本失败，请重试。",
     "panel.refreshed": "已刷新 Agent 与 Bot 状态。",
     "panel.dismissFailed": "清除未读失败。",
     "panel.jumpPartial": "已跳转，但有步骤未完成：{detail}",
@@ -2159,6 +2244,8 @@ html.light .brand-mark {
     "helper.error.downloadChecksum.message": "下载文件的 SHA-256 与内置清单不一致，已立即删除临时文件并拒绝执行。可能下载被篡改或 Release 资产与插件版本不匹配。",
     "helper.error.cacheSave.title": "无法保存 Helper",
     "helper.error.cacheSave.message": "移动校验后的文件失败：{detail}",
+    "helper.error.cacheDelete.title": "无法删除旧的 Helper 缓存",
+    "helper.error.cacheDelete.message": "删除当前版本的缓存 Helper 失败：{detail}。请检查文件权限或是否被占用后重试。",
     "helper.error.downloadTimeout.title": "下载 Helper 超时",
     "helper.error.downloadTimeout.message": "下载超过 {seconds} 秒仍未完成，请检查网络后重试。",
     "helper.error.downloadFailed.title": "下载 Helper 失败",
@@ -2253,7 +2340,7 @@ html.light .brand-mark {
     "lang.hint": "Display language for the console, status bar, desktop notifications and floating-island helper. Defaults to Simplified Chinese.",
     "topbar.running": "Island running",
     "topbar.degraded": "Degraded mode",
-    "topbar.subtitle": "v0.2.5 · Protocol v{version} · {platform}",
+    "topbar.subtitle": "v0.2.6 · Protocol v{version} · {platform}",
     "topbar.refresh": "Refresh",
     "topbar.refreshing": "Refreshing…",
     "notice.dismiss": "Dismiss notice",
@@ -2353,6 +2440,15 @@ html.light .brand-mark {
     "helper.processing": "Working…",
     "helper.restart": "Restart helper",
     "helper.redetect": "Re-detect / start helper",
+    "helper.redownload": "Re-download helper",
+    "helper.redownloading": "Re-downloading…",
+    "helper.redownloadCustomHint": "The cached build is not re-downloaded while a custom helper path is set",
+    "helper.oldVersionsTitle": "Older cached versions",
+    "helper.oldVersionsNone": "No older cached versions",
+    "helper.cleanup": "Clean up old versions",
+    "helper.cleaning": "Cleaning…",
+    "helper.cleanupSize": "{size} can be freed",
+    "helper.cleanupNote": "Only old versions in the cache directory are removed; the custom path is untouched.",
     "helper.pathLabel": "Custom helper path (advanced)",
     "section.collapse": "Collapse",
     "section.expand": "Expand",
@@ -2432,6 +2528,12 @@ html.light .brand-mark {
     "panel.helperStartFailed": "The helper could not start; check the helper status and error guidance.",
     "panel.helperRestarted": "Helper started.",
     "panel.helperRestartFailed": "The helper did not start; check the helper status and error guidance.",
+    "panel.helperRedownloaded": "Helper re-downloaded and started.",
+    "panel.helperRedownloadFailed": "Helper re-download failed; check the Helper status and error guidance.",
+    "panel.helperCleanupDone": "Removed old versions {versions}; freed {size}.",
+    "panel.helperCleanupPartial": "Removed old versions {versions}; freed {size}; could not fully remove: {skipped}.",
+    "panel.helperCleanupNothing": "No older cached versions to clean up.",
+    "panel.helperCleanupFailed": "Failed to clean up old versions; try again.",
     "panel.refreshed": "Agent and Bot status refreshed.",
     "panel.dismissFailed": "Failed to clear unread items.",
     "panel.jumpPartial": "Jumped, but some steps did not complete: {detail}",
@@ -2629,6 +2731,8 @@ html.light .brand-mark {
     "helper.error.downloadChecksum.message": "The downloaded file SHA-256 does not match the built-in manifest; the temporary file was deleted immediately and will not run. The download may have been tampered with, or the Release asset may not match the plugin version.",
     "helper.error.cacheSave.title": "Could not save the Helper",
     "helper.error.cacheSave.message": "Failed to move the verified file: {detail}",
+    "helper.error.cacheDelete.title": "Could not delete the old cached Helper",
+    "helper.error.cacheDelete.message": "Failed to delete the current cached Helper: {detail}. Check file permissions or whether the file is in use, then retry.",
     "helper.error.downloadTimeout.title": "Helper download timed out",
     "helper.error.downloadTimeout.message": "The download did not finish within {seconds} seconds; check the network and retry.",
     "helper.error.downloadFailed.title": "Failed to download the Helper",
@@ -2723,7 +2827,7 @@ html.light .brand-mark {
     "lang.hint": "콘솔, 상태 표시줄, 데스크톱 알림 및 플로팅 아일랜드 Helper의 표시 언어입니다. 기본값은 중국어 간체입니다.",
     "topbar.running": "플로팅 아일랜드 실행 중",
     "topbar.degraded": "저하 모드",
-    "topbar.subtitle": "v0.2.5 · 프로토콜 v{version} · {platform}",
+    "topbar.subtitle": "v0.2.6 · 프로토콜 v{version} · {platform}",
     "topbar.refresh": "상태 새로고침",
     "topbar.refreshing": "새로고침 중…",
     "notice.dismiss": "알림 닫기",
@@ -2823,6 +2927,15 @@ html.light .brand-mark {
     "helper.processing": "처리 중…",
     "helper.restart": "Helper 재시작",
     "helper.redetect": "다시 감지 / Helper 시작",
+    "helper.redownload": "Helper 다시 다운로드",
+    "helper.redownloading": "다시 다운로드 중…",
+    "helper.redownloadCustomHint": "사용자 지정 Helper 경로를 사용하는 동안에는 캐시 버전을 다시 다운로드하지 않습니다",
+    "helper.oldVersionsTitle": "이전 버전 캐시",
+    "helper.oldVersionsNone": "이전 버전 캐시 없음",
+    "helper.cleanup": "이전 버전 정리",
+    "helper.cleaning": "정리 중…",
+    "helper.cleanupSize": "{size} 확보 가능",
+    "helper.cleanupNote": "캐시 디렉터리의 이전 버전만 정리하며 사용자 지정 경로는 건드리지 않습니다.",
     "helper.pathLabel": "사용자 지정 Helper 경로(고급)",
     "section.collapse": "접기",
     "section.expand": "펼치기",
@@ -2902,6 +3015,12 @@ html.light .brand-mark {
     "panel.helperStartFailed": "Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.",
     "panel.helperRestarted": "Helper가 시작되었습니다.",
     "panel.helperRestartFailed": "Helper가 시작되지 않았습니다. Helper 상태와 오류 안내를 확인하세요.",
+    "panel.helperRedownloaded": "Helper를 다시 다운로드하고 시작했습니다.",
+    "panel.helperRedownloadFailed": "Helper 다시 다운로드 실패. Helper 상태와 오류 안내를 확인하세요.",
+    "panel.helperCleanupDone": "이전 버전 {versions} 정리 완료, {size} 확보.",
+    "panel.helperCleanupPartial": "이전 버전 {versions} 정리 완료, {size} 확보. 완전히 삭제하지 못한 버전: {skipped}.",
+    "panel.helperCleanupNothing": "정리할 이전 버전 캐시가 없습니다.",
+    "panel.helperCleanupFailed": "이전 버전 정리 실패. 다시 시도하세요.",
     "panel.refreshed": "Agent 및 Bot 상태를 새로고침했습니다.",
     "panel.dismissFailed": "읽지 않음 항목 지우기에 실패했습니다.",
     "panel.jumpPartial": "이동했지만 일부 단계가 완료되지 않았습니다: {detail}",
@@ -3099,6 +3218,8 @@ html.light .brand-mark {
     "helper.error.downloadChecksum.message": "다운로드한 파일의 SHA-256이 내장 목록과 일치하지 않아 임시 파일을 즉시 삭제하고 실행을 거부했습니다. 다운로드가 변조되었거나 Release 자산이 플러그인 버전과 맞지 않을 수 있습니다.",
     "helper.error.cacheSave.title": "Helper를 저장할 수 없음",
     "helper.error.cacheSave.message": "검증된 파일 이동 실패: {detail}",
+    "helper.error.cacheDelete.title": "이전 Helper 캐시를 삭제할 수 없음",
+    "helper.error.cacheDelete.message": "현재 버전의 캐시된 Helper 삭제 실패: {detail}. 파일 권한 또는 사용 중 여부를 확인한 뒤 다시 시도하세요.",
     "helper.error.downloadTimeout.title": "Helper 다운로드 시간 초과",
     "helper.error.downloadTimeout.message": "{seconds}초 안에 다운로드가 완료되지 않았습니다. 네트워크를 확인한 후 다시 시도하세요.",
     "helper.error.downloadFailed.title": "Helper 다운로드 실패",
@@ -3193,7 +3314,7 @@ html.light .brand-mark {
     "lang.hint": "コンソール、ステータスバー、デスクトップ通知、フローティングアイランドヘルパーの表示言語です。デフォルトは簡体中国語です。",
     "topbar.running": "アイランド実行中",
     "topbar.degraded": "縮退モード",
-    "topbar.subtitle": "v0.2.5 · プロトコル v{version} · {platform}",
+    "topbar.subtitle": "v0.2.6 · プロトコル v{version} · {platform}",
     "topbar.refresh": "状態を更新",
     "topbar.refreshing": "更新中…",
     "notice.dismiss": "通知を閉じる",
@@ -3293,6 +3414,15 @@ html.light .brand-mark {
     "helper.processing": "処理中…",
     "helper.restart": "ヘルパーを再起動",
     "helper.redetect": "再検出 / ヘルパーを起動",
+    "helper.redownload": "ヘルパーを再ダウンロード",
+    "helper.redownloading": "再ダウンロード中…",
+    "helper.redownloadCustomHint": "カスタムヘルパーパスの設定中はキャッシュ版を再ダウンロードしません",
+    "helper.oldVersionsTitle": "旧バージョンのキャッシュ",
+    "helper.oldVersionsNone": "旧バージョンのキャッシュはありません",
+    "helper.cleanup": "旧バージョンを整理",
+    "helper.cleaning": "整理中…",
+    "helper.cleanupSize": "{size} 解放可能",
+    "helper.cleanupNote": "キャッシュディレクトリ内の旧バージョンのみを削除し、カスタムパスには触れません。",
     "helper.pathLabel": "カスタムヘルパーパス（詳細設定）",
     "section.collapse": "折りたたむ",
     "section.expand": "展開",
@@ -3372,6 +3502,12 @@ html.light .brand-mark {
     "panel.helperStartFailed": "ヘルパーを起動できませんでした。ヘルパーの状態とエラー案内を確認してください。",
     "panel.helperRestarted": "ヘルパーを起動しました。",
     "panel.helperRestartFailed": "ヘルパーが起動しませんでした。ヘルパーの状態とエラー案内を確認してください。",
+    "panel.helperRedownloaded": "ヘルパーを再ダウンロードして起動しました。",
+    "panel.helperRedownloadFailed": "ヘルパーの再ダウンロードに失敗しました。ヘルパーの状態とエラー案内を確認してください。",
+    "panel.helperCleanupDone": "旧バージョン {versions} を整理し、{size} を解放しました。",
+    "panel.helperCleanupPartial": "旧バージョン {versions} を整理し、{size} を解放しました。完全に削除できなかったバージョン：{skipped}。",
+    "panel.helperCleanupNothing": "整理する旧バージョンのキャッシュはありません。",
+    "panel.helperCleanupFailed": "旧バージョンの整理に失敗しました。再試行してください。",
     "panel.refreshed": "Agent と Bot の状態を更新しました。",
     "panel.dismissFailed": "未読のクリアに失敗しました。",
     "panel.jumpPartial": "移動しましたが、一部の手順が完了しませんでした：{detail}",
@@ -3569,6 +3705,8 @@ html.light .brand-mark {
     "helper.error.downloadChecksum.message": "ダウンロードしたファイルの SHA-256 が内蔵マニフェストと一致しないため、一時ファイルを直ちに削除して実行を拒否しました。ダウンロードが改ざんされたか、Release アセットがプラグインバージョンと一致しない可能性があります。",
     "helper.error.cacheSave.title": "ヘルパーを保存できません",
     "helper.error.cacheSave.message": "検証済みファイルの移動に失敗しました：{detail}",
+    "helper.error.cacheDelete.title": "旧ヘルパーキャッシュを削除できません",
+    "helper.error.cacheDelete.message": "現在のバージョンのキャッシュ済みヘルパーを削除できませんでした：{detail}。ファイルの権限または使用中でないかを確認して再試行してください。",
     "helper.error.downloadTimeout.title": "ヘルパーのダウンロードがタイムアウトしました",
     "helper.error.downloadTimeout.message": "ダウンロードが {seconds} 秒以内に完了しませんでした。ネットワークを確認して再試行してください。",
     "helper.error.downloadFailed.title": "ヘルパーのダウンロードに失敗しました",
@@ -3892,6 +4030,12 @@ html.light .brand-mark {
   }
   function formatElapsed(ms, language = "zh-CN") {
     return formatElapsedIn(ms, language);
+  }
+  function formatBytes(bytes) {
+    if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
   }
   function formatTokens(tokens) {
     if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return "—";
@@ -4649,6 +4793,7 @@ html.light .brand-mark {
     chat: '<path d="M4 5.5h16v10.5H10l-4.5 3.5V16H4V5.5z"/>',
     list: '<path d="M8 6.5h12"/><path d="M8 12h12"/><path d="M8 17.5h12"/><path d="M4 6.5h.01"/><path d="M4 12h.01"/><path d="M4 17.5h.01"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4"/><path d="M12 18.8v2.4"/><path d="M2.8 12h2.4"/><path d="M18.8 12h2.4"/><path d="M5.5 5.5l1.7 1.7"/><path d="M16.8 16.8l1.7 1.7"/><path d="M18.5 5.5l-1.7 1.7"/><path d="M7.2 16.8l-1.7 1.7"/>',
+    trash: '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 12.5h9l1-12.5"/><path d="M10 11v5"/><path d="M14 11v5"/>',
     arrow: '<path d="M5 12h13"/><path d="M13 6.5l5.5 5.5-5.5 5.5"/>'
   };
   function icon(name, size = 14) {
@@ -5219,7 +5364,17 @@ html.light .brand-mark {
   function helperDownloadDisabled(h, pending2) {
     const phaseBusy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
     const invalidCustomPath = h.customPath.trim() !== "" && h.phase === "error" && Boolean(h.lastError?.code.startsWith("custom_path"));
-    return pending2.has("helper-download") || phaseBusy || pending2.has("path") || !h.supported || invalidCustomPath;
+    return pending2.has("helper-download") || pending2.has("helper-redownload") || phaseBusy || pending2.has("path") || !h.supported || invalidCustomPath;
+  }
+  function helperRedownloadDisabled(h, pending2, hasCustomPath = h.customPath.trim() !== "") {
+    const phaseBusy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
+    const invalidCustomPath = hasCustomPath && h.phase === "error" && Boolean(h.lastError?.code.startsWith("custom_path"));
+    return pending2.has("helper-redownload") || pending2.has("helper-download") || pending2.has("helper-restart") || phaseBusy || pending2.has("path") || !h.supported || hasCustomPath || invalidCustomPath;
+  }
+  function helperCleanupDisabled(h, pending2) {
+    const phaseBusy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
+    const oldVersions = Array.isArray(h.oldCacheVersions) ? h.oldCacheVersions : [];
+    return pending2.has("helper-cleanup") || pending2.has("helper-download") || pending2.has("helper-redownload") || pending2.has("helper-restart") || pending2.has("path") || phaseBusy || !h.supported || oldVersions.length === 0;
   }
   function renderHelper(state, options = {}) {
     const h = state.helper;
@@ -5238,9 +5393,26 @@ html.light .brand-mark {
     else if (h.phase === "verifying") downloadLabel = t(language, "helper.verifying");
     else if (h.phase === "starting") downloadLabel = t(language, "helper.starting");
     else if (pending2.has("helper-download")) downloadLabel = t(language, "helper.processing");
+    let redownloadLabel = t(language, "helper.redownload");
+    if (h.phase === "downloading") redownloadLabel = t(language, "helper.redownloading");
+    else if (h.phase === "verifying") redownloadLabel = t(language, "helper.verifying");
+    else if (h.phase === "starting") redownloadLabel = t(language, "helper.starting");
+    else if (pending2.has("helper-redownload")) redownloadLabel = t(language, "helper.processing");
+    const oldVersions = Array.isArray(h.oldCacheVersions) ? h.oldCacheVersions : [];
+    const oldVersionsBytes = oldVersions.reduce(
+      (sum, entry) => sum + (typeof entry.bytes === "number" && Number.isFinite(entry.bytes) ? entry.bytes : 0),
+      0
+    );
+    const cleanupPending = pending2.has("helper-cleanup");
+    const cleanupLabel = cleanupPending ? t(language, "helper.cleaning") : t(language, "helper.cleanup");
+    const oldVersionItems = oldVersions.map(
+      (entry) => `<li data-old-version="${escapeHtml(entry.version)}"><span class="mono">${escapeHtml(entry.version)}</span><span class="cache-old-bytes">${escapeHtml(formatBytes(entry.bytes))}</span></li>`
+    ).join("");
     const manifestText = h.manifestDigest ? escapeHtml(h.manifestDigest) : escapeHtml(t(language, "helper.manifestUnavailable"));
     const placeholderHint = !h.manifestReady && !hasCustomPath ? `<div class="hint-box"><strong>${escapeHtml(t(language, "helper.manifestWarningStrong"))}</strong>${escapeHtml(t(language, "helper.manifestWarningText"))}</div>` : "";
     const downloadDisabled = helperDownloadDisabled(h, pending2);
+    const redownloadDisabled = helperRedownloadDisabled(h, pending2, hasCustomPath);
+    const cleanupDisabled = helperCleanupDisabled(h, pending2);
     const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported;
     const pathHint = `${t(language, "helper.pathHint")}${pathDirty2 ? t(language, "helper.pathDirty") : ""}`;
     const pathExpanded = options.pathExpanded ?? (pathDirty2 || pathValue.trim() !== "");
@@ -5263,7 +5435,19 @@ html.light .brand-mark {
     ${renderHelperError(h, language)}
     <div class="actions-row">
       ${!h.running ? `<button class="btn btn-primary" type="button" data-action="helper-download" ${downloadDisabled ? "disabled" : ""}>${icon(phaseBusy ? "refresh" : "download", 14)}${escapeHtml(downloadLabel)}</button>` : ""}
+      <button class="btn" type="button" data-action="helper-redownload" ${redownloadDisabled ? "disabled" : ""}${hasCustomPath ? ` title="${escapeHtml(t(language, "helper.redownloadCustomHint"))}"` : ""}>${icon(phaseBusy || pending2.has("helper-redownload") ? "refresh" : "download", 14)}${escapeHtml(redownloadLabel)}</button>
       <button class="btn" type="button" data-action="helper-restart" ${restartDisabled ? "disabled" : ""}>${icon("restart", 14)}${escapeHtml(restartPending ? t(language, "helper.processing") : h.running ? t(language, "helper.restart") : t(language, "helper.redetect"))}</button>
+    </div>
+    <div class="cache-old" data-helper-old-cache>
+      <div class="cache-old-head">
+        <span class="cache-old-title">${escapeHtml(t(language, "helper.oldVersionsTitle"))}</span>
+        ${oldVersions.length > 0 ? `<span class="cache-old-size">${escapeHtml(t(language, "helper.cleanupSize", { size: formatBytes(oldVersionsBytes) }))}</span>` : ""}
+      </div>
+      ${oldVersions.length > 0 ? `<ul class="cache-old-list">${oldVersionItems}</ul>` : `<div class="cache-old-empty">${escapeHtml(t(language, "helper.oldVersionsNone"))}</div>`}
+      <div class="cache-old-actions">
+        <button class="btn btn-sm" type="button" data-action="helper-cleanup" ${cleanupDisabled ? "disabled" : ""}>${icon(cleanupPending ? "refresh" : "trash", 13)}${escapeHtml(cleanupLabel)}</button>
+        ${hasCustomPath ? `<span class="cache-old-note">${escapeHtml(t(language, "helper.cleanupNote"))}</span>` : ""}
+      </div>
     </div>
     <div class="path-form">
       <div class="path-form-head">
@@ -6855,6 +7039,46 @@ html.light .brand-mark {
       else showNotice("danger", result.error || t(uiLanguage(), "panel.helperRestartFailed"));
     });
   }
+  async function redownloadHelper() {
+    await runAction("helper-redownload", async () => {
+      const result = await frame.plugin.request("island.helper.redownload");
+      adoptActionResult(result);
+      if (result.ok) showNotice("success", t(uiLanguage(), "panel.helperRedownloaded"));
+      else showNotice("danger", result.error || t(uiLanguage(), "panel.helperRedownloadFailed"));
+    });
+  }
+  async function cleanupOldHelpers() {
+    await runAction("helper-cleanup", async () => {
+      const result = await frame.plugin.request("island.helper.cleanup");
+      adoptActionResult(result);
+      const language = uiLanguage();
+      if (!result.ok) {
+        showNotice("danger", result.error || t(language, "panel.helperCleanupFailed"));
+        return;
+      }
+      const cleanup = result.cleanup;
+      const removed = Array.isArray(cleanup?.removedVersions) ? cleanup.removedVersions : [];
+      const skipped = Array.isArray(cleanup?.skippedVersions) ? cleanup.skippedVersions : [];
+      const size = formatBytes(cleanup?.freedBytes ?? 0);
+      if (removed.length === 0 && skipped.length === 0) {
+        showNotice("info", t(language, "panel.helperCleanupNothing"));
+      } else if (skipped.length > 0) {
+        showNotice(
+          "warning",
+          t(language, "panel.helperCleanupPartial", {
+            versions: removed.length > 0 ? removed.join(", ") : "—",
+            size,
+            skipped: skipped.join(", ")
+          })
+        );
+      } else {
+        showNotice(
+          "success",
+          t(language, "panel.helperCleanupDone", { versions: removed.join(", "), size })
+        );
+      }
+    });
+  }
   async function refresh() {
     await runAction("refresh", async () => {
       const state = await frame.plugin.request("island.refresh");
@@ -6997,6 +7221,12 @@ html.light .brand-mark {
           break;
         case "helper-restart":
           void restartHelper();
+          break;
+        case "helper-redownload":
+          void redownloadHelper();
+          break;
+        case "helper-cleanup":
+          void cleanupOldHelpers();
           break;
         case "save-path":
           void savePath();

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.4 商店封面（v0.2.5 原样沿用）：只显示 Bot 的深色右侧悬浮岛与点击展开的分组卡片、浅色底部悬浮岛，以及 Helper 区块置顶的控制台">
+  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.4 商店封面（v0.2.5 / v0.2.6 原样沿用）：只显示 Bot 的深色右侧悬浮岛与点击展开的分组卡片、浅色底部悬浮岛，以及 Helper 区块置顶的控制台">
 </p>
 
 Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以无边框胶囊悬浮岛实时展示 **Orca Bot**（本机与配对远程主机）的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应 Bot 对话；终端 Coding Agent 行保留在控制台面板默认折叠的「终端 Agent（追溯）」分组中。
@@ -21,7 +21,9 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败（远程机离线、`workspace_not_found`、`owned-by-other-window` 等）时回退到现有新窗口逻辑，存活主窗口已显示该精确远程工作区时仍优先聚焦主窗口。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。插件版本标记为 `0.2.5`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.5 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增网络请求/遥测/外链。测试规模：24 个测试文件 / 840 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；任一步失败复用现有下载错误文案；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：24 个测试文件 / 857 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+>
+> **上一版本：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败时回退到现有新窗口逻辑。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。
 >
 > **上一版本：v0.2.4（插件与 Helper 均为 `0.2.4`）。** 悬浮岛/Helper 只显示 Bot 行（终端 Agent 保留在控制台默认折叠的 Agent 分组）、远程 Bot 稳定的「服务器色 + Bot 名首字母」占位头像、点击展开的分组卡片（待你确认 → 等待中 → 进行中 → 已完成/失败）与行内二级信息、等待中不再计入待确认、控制台「桌面悬浮岛 Helper」区块置顶并默认折叠（未安装时显示「未安装 Helper」提醒标签）。`HELPER_SHA256['0.2.4']` 包含三项已回填真实摘要，历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 真实摘要逐字不变。
 
@@ -39,7 +41,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 | ![深色主题控制台面板，Helper 区块位于顶部并默认折叠、Bot 状态分组（含等待中分组）、默认折叠的终端 Agent 追溯分组与远程 Bot 占位头像](docs/screenshots/console-dark.png) | ![浅色主题控制台面板，Helper 区块位于顶部并默认折叠、Bot 状态分组、默认折叠的终端 Agent 追溯分组与远程 Bot 占位头像](docs/screenshots/console-light.png) |
 | 真实控制面板：顶部默认折叠的 Helper 区块、Bot 状态分组、默认折叠的终端 Agent 追溯分组、远程 Bot 占位头像、悬浮岛大小滑块与运行中的 Helper 状态。 | 同一真实控制面板的浅色主题，Helper 区块置顶并展示浅色中性占位。 |
 
-v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数据重新生成商店截图（只显示 Bot 的悬浮岛、点击展开的分组卡片、Helper 区块置顶、远程 Bot 占位头像），不含任何真实工作区/Bot 名、本机路径、IP 或私有数据；历史遗留的 `console-narrow-520.png` 保持不动。v0.2.5 为纯插件侧修复发布，沿用 v0.2.4 商店截图（封面图上的版本标记仍为 v0.2.4），未重新生成截图。
+v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数据重新生成商店截图（只显示 Bot 的悬浮岛、点击展开的分组卡片、Helper 区块置顶、远程 Bot 占位头像），不含任何真实工作区/Bot 名、本机路径、IP 或私有数据；历史遗留的 `console-narrow-520.png` 保持不动。v0.2.5 与 v0.2.6 为纯插件侧发布，沿用 v0.2.4 商店截图（封面图上的版本标记仍为 v0.2.4），未重新生成截图。
 
 ## 功能概览
 
@@ -65,6 +67,7 @@ v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数�
   - **控制台分区折叠**：「实时概览」「悬浮岛控制」「桌面悬浮岛 Helper」分区与「完工与失败」分组可通过标题切换按钮折叠/展开，偏好持久化在本地；每个分区标题实时显示本地化摘要（`{total} 个条目 · 待确认 {needsYou}`、`已开启 · {percent}%` / `已关闭 · {percent}%`、`{summary} · v{version}`、`{count} 条未读`）及本地化收起/展开 aria 标签。Helper 分区仅对真实故障（`error` 阶段、不支持的平台，或忙碌阶段之外的致命 `lastError`）自动展开一次并显示提醒徽标；`downloading/verifying/starting/stopped/idle/ready` 等正常阶段以及健康 → 停止 → 启动中 → 运行中的正常重启保持中性，不会误报降级警告。新增未读完工条目仍会自动展开一次完工分组。
   - **macOS 固定画布平滑悬浮岛**：可见状态下的 macOS 面板在整个生命周期内保持展开画布尺寸；原生阶段（`hidden / showing / collapsed-stable / expanding / expanded-stable / collapsing / hiding`）与槽位 CSS 变量通过 `window.__agentIsland.setPhase` / `setSlots` 下发，展开/收起仅切换合成层透明度/变换阶段而不调用 `SetFrame`。过渡时长（显示 120 ms、展开 160 ms、收起 140 ms、隐藏 120 ms，含 24 ms 显示延迟）在 `prefers-reduced-motion: reduce` 下归零。透明区域点击穿透（`ignoresMouseEvents` 加原生命中区域）；延迟窗口边框提交等待双 rAF `frame_applied` token 确认或 150 ms 兜底，仅在 token 匹配且目标矩形仍与期望布局一致时提交，过期帧直接丢弃，并将 CSS 槽位、命中区域与引擎度量随边框原子提交，使拖拽释放及换朝向/换卡片侧时保持一致。卡片问题气泡限制为 3 行，完整文本通过 title 提示展示。
 - **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。远程 Bot 会先 best-effort 打开远程对话、若本机存活窗口已显示匹配的 Bot 窗口或精确远程工作区则聚焦它，随后（v0.2.5，Issue #51）聚焦主窗口并调用宿主 `workspace.open { workspaceId: 'folder:<id>' }` 在当前主窗口打开该 Bot 首页，失败或宿主不支持时才回退 `orca open --new-window --bot <bot> --host runtime:<environmentId>` 新窗口逻辑。
+- **Helper 重新下载与旧版本清理（v0.2.6，Issue #56）**：控制台 Helper 区块新增 **重新下载 Helper** 与 **清理旧版本**。重新下载会先停止运行中的 Helper，只删除当前 `HELPER_VERSION` 的缓存文件，再从该版本官方 GitHub Release 重新下载、校验 SHA-256 并启动；不下载其他版本、不跳过校验，下载中按钮置灰并显示进度，失败复用现有下载错误文案，旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口。清理会列出缓存目录中除 `HELPER_VERSION` 外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹（删除前再次确认当前版本不在列表内），跳过并说明无法删除的条目，不中断且不影响运行中的 Helper；使用自定义 `helperBinaryPath` 时仍可清理缓存旧版本但不触碰自定义文件。
 - **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与点击展开的分组卡片 UI：
   - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
@@ -193,7 +196,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（840 个用例，24 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（857 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -265,6 +268,12 @@ orca plugin dev unload .
 - **Helper 构建**（矩阵 Windows x64、macOS arm64、macOS x64）：`cargo build --release --locked --target ...`，Windows 任务额外以 `HELPER_BIN=<矩阵二进制路径>` 运行 `node scripts/helper-smoke.mjs` 冒烟验证，macOS 二进制执行 ad-hoc `codesign --force --sign -` 并 `codesign --verify`，随后上传资产 artifact。
 
 **如实说明**：CI 中没有官方 `orca` CLI（它随 Orca 桌面端分发，不在 npm 上）。因此 `npm run typecheck`（依赖 `orca plugin types .` 生成的 `.orca/types`）与 `orca plugin validate .` 只在本地执行；CI 用 `scripts/validate-plugin.mjs` 对提交的 schema 副本做离线等价校验，并运行全部 Vitest 测试与构建可复现检查。macOS 二进制在 CI 上真实编译链接，但 macOS 运行时行为在本机（Windows）无法执行，只做了类型检查（`DOCS_RS=1 cargo check --target aarch64-apple-darwin`）。
+
+### v0.2.6 发布说明
+
+- **纯插件侧功能发布（Issue #56）：** 新增 **重新下载 Helper**（`island.helper.redownload` → `HelperManager.redownload()`）：运行中先停止，只删除 `<cache root>/bin/<HELPER_VERSION>/<asset>`，从同一固定版本的官方 Release 重新下载，校验 SHA-256 后写回缓存并启动；清单缺失/占位时在任何删除或网络请求前拒绝；失败复用现有下载错误文案，旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口。新增 **清理旧版本**（`island.helper.cleanup` → `HelperManager.cleanOldVersions()`）：列出 `bin` 缓存根目录中除 `HELPER_VERSION` 外的版本号非符号链接文件夹及递归普通文件大小（`state.helper.oldCacheVersions`），只删除这些文件夹（再次确认不含当前版本、不跟随符号链接、无法删除条目跳过并在结果中说明、不报错中断），返回已删除/跳过版本、跳过文件与释放字节数，保持运行中的 Helper 不受影响；使用自定义 `helperBinaryPath` 时仍可清理缓存旧版本但不触碰自定义文件。UI 增加进度/置灰状态与四语言文案（`en` / `zh-CN` / `ko` / `ja`），capabilities 保持 7 项不变。
+- **复用 v0.2.4 Helper：** 插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256` 保留已回填的 `0.2.4` 摘要与历史条目，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。
+- 测试规模：24 个测试文件 / 857 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 
 ### v0.2.5 发布说明
 
@@ -353,7 +362,7 @@ orca plugin dev unload .
 
 ## 下载与 SHA-256 校验（v0.2.4 已回填摘要；保留 v0.2.3 / v0.2.1 / v0.2.0 / v0.1.1 / v0.1.0 历史）
 
-支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。当前插件版本为 `0.2.5`，当前 Helper 版本为 `0.2.4`（v0.2.5 复用已发布的 v0.2.4 Helper）：`HELPER_SHA256['0.2.4']` 保留 Release `v0.2.4`（Release workflow run `52459497647`，`M1_v024`）的三项已核验摘要，因此 `digestFor('0.2.4', platform)` / `isDigestReady('0.2.4', platform)` 已就绪，默认 `detect()` 报告 `manifestReady: true`，下载与启用按内嵌摘要校验（显式注入的空或畸形清单仍以 `manifest_placeholder` 拒绝）。Release `Agent Island v0.2.4` 已发布（tag `v0.2.4`，4 个已上传资产），历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 摘要逐字不变。v0.2.4 资产（由 Release workflow run `52459497647` 在 `M1_v024` 上生成，已下载到仓库外并与本地 SHA-256 重算、`SHA256SUMS.txt` 及 GitHub API `assets[].digest` 逐字节核验一致）如下：
+支持平台：`win32-x64`、`darwin-arm64`、`darwin-x64`。当前插件版本为 `0.2.6`，当前 Helper 版本为 `0.2.4`（v0.2.5 与 v0.2.6 复用已发布的 v0.2.4 Helper）：`HELPER_SHA256['0.2.4']` 保留 Release `v0.2.4`（Release workflow run `52459497647`，`M1_v024`）的三项已核验摘要，因此 `digestFor('0.2.4', platform)` / `isDigestReady('0.2.4', platform)` 已就绪，默认 `detect()` 报告 `manifestReady: true`，下载与启用按内嵌摘要校验（显式注入的空或畸形清单仍以 `manifest_placeholder` 拒绝）。Release `Agent Island v0.2.4` 已发布（tag `v0.2.4`，4 个已上传资产），历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 摘要逐字不变。v0.2.4 资产（由 Release workflow run `52459497647` 在 `M1_v024` 上生成，已下载到仓库外并与本地 SHA-256 重算、`SHA256SUMS.txt` 及 GitHub API `assets[].digest` 逐字节核验一致）如下：
 
 ```text
 https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/<asset>
@@ -502,7 +511,7 @@ v0.1.0、v0.1.1、v0.2.0、v0.2.1 与 v0.2.3 的 Helper 二进制**未做 Window
 2. 若出现「Windows 已保护你的电脑」（SmartScreen），点击「更多信息」→「仍要运行」（信任本插件时也可在管理员 PowerShell 执行 `Add-MpPreference -ExclusionPath "<Helper 所在目录>"`）；
 3. 回到 Agent Island 控制台点击「重新检测 / 启动 Helper」。
 
-其他失败分类（`lastError.code`）：`manifest_placeholder`、`unsupported_platform`、`cache_unavailable`、`download_failed`、`checksum_mismatch`、`custom_path_missing`、`custom_path_not_executable`、`binary_missing`、`macos_not_executable`、`helper_exited`、`ready_timeout`、`spawn_failed` 等；无论哪种失败，Worker 都会进入降级模式（状态栏计数 + 控制台 + 系统通知继续可用）。详见 [`docs/helper-release.md`](docs/helper-release.md) 与 [`docs/protocol.md`](docs/protocol.md)。
+其他失败分类（`lastError.code`）：`manifest_placeholder`、`unsupported_platform`、`cache_unavailable`、`download_failed`、`checksum_mismatch`、`cache_delete_failed`、`custom_path_missing`、`custom_path_not_executable`、`binary_missing`、`macos_not_executable`、`helper_exited`、`ready_timeout`、`spawn_failed` 等；无论哪种失败，Worker 都会进入降级模式（状态栏计数 + 控制台 + 系统通知继续可用）。详见 [`docs/helper-release.md`](docs/helper-release.md) 与 [`docs/protocol.md`](docs/protocol.md)。
 
 ## 手动验收清单
 
@@ -521,6 +530,7 @@ v0.1.0、v0.1.1、v0.2.0、v0.2.1 与 v0.2.3 的 Helper 二进制**未做 Window
 13. 验证 v0.2.3 行为：控制台「实时概览 / 悬浮岛控制 / 桌面悬浮岛 Helper」分区与「完工与失败」分组可折叠/展开，偏好持久化且显示实时本地化摘要；仅真实 Helper 故障（`error` 阶段、不支持平台、致命 `lastError`）自动展开 Helper 分区，忙碌/停止/空闲/就绪阶段以及健康 → 停止 → 启动中 → 运行中的重启保持中性；macOS 上展开/收起使用固定画布合成层、无闪屏且不调用 `SetFrame`，遵循 `prefers-reduced-motion`，透明区域点击穿透，拖拽释放跨朝向/换卡片侧保持一致，长 Bot 提问截断为 3 行且完整文本可通过 tooltip 查看。
 14. 验证 v0.2.4 行为（Windows 真机冒烟覆盖仅鼠标交互）：悬浮岛只显示 Bot 行（结构化 Agent 行与实时 Bot 会话合并后即使关闭 Bot 监控也保持可见）；单击岛面展开/收起分组卡片，点击卡片外或切换到其他应用会收起（Windows 通过全局光标/按键采样加窗口失焦）；无头像的远程 Bot 显示可区分的服务器色与首字母（同服务器稳定，`远程办公` 不与 `办公` 混同）；控制台 Helper 区块置顶且默认折叠，未安装时显示提醒色标签与同样禁用条件的「下载并启用」入口；等待中独立中性分组，不显示提醒徽标也不发送 Needs you 通知；macOS 上胶囊/切换按钮聚焦时 `Enter`/`Space`/`Esc` 可用，Windows 明确仅支持鼠标。
 15. 验证 v0.2.5 行为：点击带任务项的远程 Bot 行（或 RemoteTracker Bot 首页行），现有主窗口切到该 Bot 首页且不新开窗口（聚焦主窗口 + 宿主 `workspace.open` 作用于该 Bot 的 folder 工作区）；远程机离线或 `workspace.open` 失败时回退到新开 Bot 窗口并给出可读错误；本机 Bot 跳转行为不变；`orca window focus main` 失败后仍继续尝试 `workspace.open`。
+16. 验证 v0.2.6 行为（Windows 与 macOS，配合本机已有的旧版本缓存如 `0.1.0`、`0.2.1`、`0.2.3`、`0.2.4`）：点击「重新下载 Helper」后运行中的 Helper 先停止、只替换 `0.2.4` 缓存文件、SHA-256 校验通过并重新启动，面板显示的 Helper 版本仍为 `0.2.4` 且内置清单摘要不变；手动损坏缓存文件后点击「重新下载 Helper」可恢复；删除旧文件后下载失败时给出可读错误并显示「未安装 Helper」提醒与「下载并启用」入口；点击「清理旧版本」后列出旧版本文件夹与占用空间，删除后旧版本文件夹消失、`0.2.4` 保留、运行中的 Helper 不受影响，并显示删除的版本与释放空间；使用自定义 `helperBinaryPath` 时缓存旧版本仍可清理且自定义文件不受影响；无法删除的文件被跳过并在结果中说明，不中断清理。
 
 ## 权限说明（capabilities）
 
@@ -543,7 +553,7 @@ v0.1.0、v0.1.1、v0.2.0、v0.2.1 与 v0.2.3 的 Helper 二进制**未做 Window
 - **零遥测**：不收集、不上报任何使用数据、崩溃数据、机器标识或统计信息；没有第三方 SDK。Helper 同样不发起任何网络请求。
 - **零端口**：不监听任何 TCP/UDP 端口，不运行本地 HTTP 服务；Worker 与 Helper 仅通过子进程管道交换 NDJSON。Helper 的 WebView 通过 `wry` 的 `with_html` 直接加载内联 HTML 字符串，并使用自定义 IPC（`window.ipc.postMessage`），不加载任何远程 URL。
 - **面板与 Helper UI 零外链**：`dist/panel.html` 与 `helper/src/ui/` 不包含任何外部资源引用、`fetch`/XHR/WebSocket 或跳转链接；品牌图标为内联 SVG 与构建期从本地 `assets/agent-icons/*.png` 离线嵌入的 base64 PNG data URI。Rust 单测与 `validate-plugin.mjs` 会扫描资源与 UI 脚本。
-- **唯一网络访问**：仅当用户明确点击「下载并启用桌面悬浮岛」时，从 `github.com/williamscohen/orca-agent-island` 的 Release 下载 Helper 资产；校验 SHA-256 通过后才执行。Helper 可执行文件本身只在构建/发布时从源码产出，运行时不联网。
+- **唯一网络访问**：仅当用户明确点击「下载并启用桌面悬浮岛」或「重新下载 Helper」时，从 `github.com/williamscohen/orca-agent-island` 的 Release 下载 Helper 资产；校验 SHA-256 通过后才执行。Helper 可执行文件本身只在构建/发布时从源码产出，运行时不联网。
 - **CLI 安全**：`orca` CLI 调用使用参数数组、`shell: false`；Windows 的 `.cmd` 启动器经 `cmd.exe /d /s /c` 时会先按规则转义参数；每次调用有超时与输出上限。
 - **最小权限**：不申请 `terminal:send`、`secrets:own`；不读写其它插件的数据或配置。
 - **不可信输入**：Worker 与 Helper 双向校验协议字段（含拒绝跳转目标 ID 中的控制字符）、限制行长（256 KiB），丢弃非法消息而不崩溃；`orca.panels.post` 状态推送通过 Worker 200 KiB 预算稳定落在宿主 256 KiB 上限内，面板状态缓存可恢复被裁剪的吉祥物/头像；Helper 页面脚本完全通过 `textContent`/DOM API 渲染数据，状态通过转义后的内联脚本注入，头像 data URI 经严格 PNG/WebP base64 校验后通过 `setAvatar` 独立注入并在 `<img>` 加载失败时回退到 emoji / 静态内联品牌 SVG / 首字母；控制台面板所有拼入 `innerHTML` 的动态字段与 Bot 提示文本均经 `escapeHtml` 转义；面板增量更新按转义后的稳定签名逐分区比较，`slot-items` 使用 keyed DOM 协调与递增游标顺序协调，`data-elapsed-id`/`data-relative-ts` 属性与文本仅通过属性和 `textContent` 原位更新；品牌 SVG 图形为编译内联静态常量，PNG 品牌标在构建期由本地原始文件离线嵌入（无外部资源、无 `xmlns`），仅通过严格校验的 `brand:<key>` `setAvatar` / `state.avatars` data URI 下发；归属声明见 `assets/agent-icons/NOTICE.md`。

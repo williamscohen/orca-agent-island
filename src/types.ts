@@ -149,6 +149,23 @@ export interface HelperErrorInfo {
   at: number
 }
 
+/** One cached Helper version folder under `<cache root>/bin/<version>/`. */
+export interface HelperCacheVersionInfo {
+  version: string
+  /** Total bytes of regular files inside the folder (symlinks are not followed). */
+  bytes: number
+}
+
+/** Outcome of cleaning old cached Helper versions (never includes the pinned version). */
+export interface HelperCleanupResult {
+  removedVersions: string[]
+  /** Versions whose folder could not be fully removed (partial or failed). */
+  skippedVersions: string[]
+  freedBytes: number
+  /** Individual entries that could not be deleted; the rest of the cleanup continued. */
+  skippedFiles: { version: string; file: string; reason: string }[]
+}
+
 export interface HelperStatusView {
   phase: HelperPhase
   platform: HelperPlatform | null
@@ -169,6 +186,8 @@ export interface HelperStatusView {
   lastError: HelperErrorInfo | null
   /** Human readable one-line status for the panel. */
   summary: string
+  /** Version folders in the cache directory other than the pinned `version`. */
+  oldCacheVersions?: HelperCacheVersionInfo[]
 }
 
 export interface BotMonitorView {
@@ -279,6 +298,8 @@ export interface IslandActionResult {
   ok: boolean
   error?: string
   state: IslandStateView
+  /** Present on `island.helper.cleanup` responses. */
+  cleanup?: HelperCleanupResult
 }
 
 export interface JumpResponse {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { JsonValue, OrcaWorkerApi } from 'orca/worker'
@@ -36,6 +36,13 @@ import {
   type RuntimeOverrides
 } from '../src/main'
 import { t } from '../src/i18n'
+import { sha256Hex } from '../src/helper-manager'
+import {
+  HELPER_VERSION,
+  helperCachePath,
+  helperDataRoot,
+  type ChecksumManifest
+} from '../src/helper-manifest'
 import { PANEL_REQUEST_NAMES, PANEL_STATE_EVENT } from '../src/panel-contract'
 import {
   DEFAULT_MASCOT_BG,
@@ -57,6 +64,7 @@ import {
   createFakeFetch,
   createFakeSpawn,
   createMockOrca,
+  makeResponse,
   waitFor,
   type FakeChild as FakeChildType,
   type MockOrca
@@ -1313,6 +1321,162 @@ describe('helper integration (custom binary path)', () => {
     expect(runtime.getState().helper.running).toBe(false)
     // No storage flag was persisted for a failed start.
     expect(mock.storageStore[HELPER_ENABLED_STORAGE_KEY]).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Helper redownload and old-version cleanup (Issue #56)
+// ---------------------------------------------------------------------------
+
+describe('helper redownload and old-version cleanup (Issue #56)', () => {
+  const GOOD_BYTES = Buffer.from('runtime-helper-binary-v0.2.4')
+  const GOOD_DIGEST = sha256Hex(GOOD_BYTES)
+
+  function manifest(): ChecksumManifest {
+    return {
+      [HELPER_VERSION]: {
+        'win32-x64': GOOD_DIGEST,
+        'darwin-arm64': GOOD_DIGEST,
+        'darwin-x64': GOOD_DIGEST
+      }
+    }
+  }
+
+  function cacheFile(): string {
+    const result = helperCachePath('win32-x64', HELPER_VERSION, {
+      env: { LOCALAPPDATA: tempRoot, HOME: tempRoot },
+      homeDir: tempRoot
+    })
+    if (!result) throw new Error('cache path unavailable')
+    return result
+  }
+
+  function cacheRoot(): string {
+    const result = helperDataRoot({
+      platform: 'win32',
+      env: { LOCALAPPDATA: tempRoot, HOME: tempRoot },
+      homeDir: tempRoot
+    })
+    if (!result) throw new Error('cache root unavailable')
+    return result
+  }
+
+  async function seedCache(bytes: Buffer = GOOD_BYTES): Promise<string> {
+    const dest = cacheFile()
+    await mkdir(path.dirname(dest), { recursive: true })
+    await writeFile(dest, bytes)
+    return dest
+  }
+
+  it('island.helper.redownload stops the running helper, replaces the cache and restarts', async () => {
+    const dest = await seedCache()
+    const oldFile = path.join(cacheRoot(), '0.1.0', 'old-helper.exe')
+    await mkdir(path.dirname(oldFile), { recursive: true })
+    await writeFile(oldFile, 'old')
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const runtime = await boot(mock, createFakeCli(), {
+      manifest: manifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    expect(runtime.getState().helper).toMatchObject({
+      phase: 'ready',
+      source: 'cache',
+      version: HELPER_VERSION
+    })
+    expect(runtime.getState().helper.oldCacheVersions).toEqual([{ version: '0.1.0', bytes: 3 }])
+
+    const first = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(first.ok).toBe(true)
+    expect(spawn.records).toHaveLength(1)
+    await writeFile(dest, Buffer.from('corrupted'))
+
+    const result = (await mock.request('island.helper.redownload')) as IslandActionResult
+    expect(result.ok).toBe(true)
+    expect(result.error).toBeUndefined()
+    expect(result.state.helper).toMatchObject({
+      phase: 'running',
+      running: true,
+      version: HELPER_VERSION,
+      manifestDigest: GOOD_DIGEST,
+      helperVersion: '0.2.4'
+    })
+    expect(spawn.records).toHaveLength(2)
+    expect(spawn.records[0].child.stdinEnded).toBe(true)
+    expect(spawn.records[1].child.stdinEnded).toBe(false)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await expect(readFile(oldFile, 'utf8')).resolves.toBe('old')
+    expect(fetch.urls).toHaveLength(2)
+    expect(mock.storageStore[HELPER_ENABLED_STORAGE_KEY]).toBe(true)
+    expect(mock.storageStore[VISIBLE_STORAGE_KEY]).toBe(true)
+    await runtime.dispose()
+  })
+
+  it('island.helper.redownload failure leaves the helper not installed with a readable error', async () => {
+    await seedCache()
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const fetch = createFakeFetch(() =>
+      makeResponse(Buffer.from('not found'), { ok: false, status: 404, contentLength: '9' })
+    )
+    const spawn = createFakeSpawn()
+    const runtime = await boot(mock, createFakeCli(), {
+      manifest: manifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const result = (await mock.request('island.helper.redownload')) as IslandActionResult
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('下载 Helper 失败')
+    expect(result.state.helper).toMatchObject({
+      phase: 'error',
+      running: false,
+      binaryPath: null,
+      source: 'none',
+      cached: false
+    })
+    expect(result.state.helper.lastError?.code).toBe('download_failed')
+    await expect(stat(cacheFile())).rejects.toThrow()
+    expect(spawn.records).toEqual([])
+    expect(runtime.getState().helper.running).toBe(false)
+  })
+
+  it('island.helper.cleanup removes old versions, reports freed bytes and keeps the helper running', async () => {
+    const dest = await seedCache()
+    const oldDir = path.join(cacheRoot(), '0.1.0')
+    await mkdir(oldDir, { recursive: true })
+    await writeFile(path.join(oldDir, 'old-helper.exe'), Buffer.alloc(128, 1))
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const runtime = await boot(mock, createFakeCli(), {
+      manifest: manifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    expect(started.state.helper.oldCacheVersions).toEqual([{ version: '0.1.0', bytes: 128 }])
+
+    const result = (await mock.request('island.helper.cleanup')) as IslandActionResult
+    expect(result.ok).toBe(true)
+    expect(result.cleanup).toEqual({
+      removedVersions: ['0.1.0'],
+      skippedVersions: [],
+      freedBytes: 128,
+      skippedFiles: []
+    })
+    expect(result.state.helper.running).toBe(true)
+    expect(result.state.helper.oldCacheVersions).toEqual([])
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].child.stdinEnded).toBe(false)
+    await expect(stat(oldDir)).rejects.toThrow()
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await runtime.dispose()
   })
 })
 

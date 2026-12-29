@@ -10703,12 +10703,12 @@ function itemBotChatKey(item) {
   return `remote\0${environment}\0${botName}\0${chatId}`;
 }
 function remoteBotTargetEnvironmentMatches(a, b) {
-  const aSelector = (a.environment ?? "").trim().toLowerCase();
-  const bSelector = (b.environment ?? "").trim().toLowerCase();
-  if (aSelector && bSelector && aSelector === bSelector) return true;
-  const aId = (a.environmentId ?? "").trim().toLowerCase();
-  const bId = (b.environmentId ?? "").trim().toLowerCase();
-  return Boolean(aId && bId && aId === bId);
+  const aId = (a.environmentId ?? "").trim();
+  const bId = (b.environmentId ?? "").trim();
+  if (aId && bId) return aId === bId;
+  const aSelector = (a.environment ?? "").trim();
+  const bSelector = (b.environment ?? "").trim();
+  return Boolean(aSelector && bSelector && aSelector === bSelector);
 }
 function remoteBotWorkspaceIdForTarget(item, target, remoteItems) {
   if (!target.environment && !target.environmentId) return void 0;
@@ -10725,6 +10725,8 @@ function remoteBotWorkspaceIdForTarget(item, target, remoteItems) {
     const homeChatId = canonicalBotChatId(home.chatId);
     const homeBotId = (home.botId ?? "").trim();
     const homeBotName = (candidate.botName ?? home.bot ?? "").trim().toLowerCase();
+    if (botId && homeBotId && botId !== homeBotId) continue;
+    if (botName && homeBotName && botName !== homeBotName) continue;
     let score = 0;
     if (chatId && homeChatId && chatId === homeChatId) score = 3;
     else if (botId && homeBotId && botId === homeBotId) score = 2;

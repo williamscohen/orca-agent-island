@@ -1018,7 +1018,7 @@ describe('executeJump — remote Bot main-window workspace.open (Issue #51)', ()
     expect(callNames(h)).not.toContain('workspace.open')
   })
 
-  it('does not focus main or call workspace.open when main already shows the remote workspace', async () => {
+  it('focuses main by window key without calling workspace.open when main already shows the remote workspace', async () => {
     const h = makeWindowHarness({
       windows: [
         win({

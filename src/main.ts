@@ -761,17 +761,20 @@ function remoteBotTargetEnvironmentMatches(
   a: Extract<JumpTarget, { type: 'bot_chat' }>,
   b: Extract<JumpTarget, { type: 'bot_chat' }>
 ): boolean {
-  const aSelector = (a.environment ?? '').trim().toLowerCase()
-  const bSelector = (b.environment ?? '').trim().toLowerCase()
-  if (aSelector && bSelector && aSelector === bSelector) return true
-  const aId = (a.environmentId ?? '').trim().toLowerCase()
-  const bId = (b.environmentId ?? '').trim().toLowerCase()
-  return Boolean(aId && bId && aId === bId)
+  const aId = (a.environmentId ?? '').trim()
+  const bId = (b.environmentId ?? '').trim()
+  if (aId && bId) return aId === bId
+  const aSelector = (a.environment ?? '').trim()
+  const bSelector = (b.environment ?? '').trim()
+  return Boolean(aSelector && bSelector && aSelector === bSelector)
 }
 
 /** Finds the folder `workspaceId` of the remote Bot home row that matches a
- *  BotTracker remote target. Matching prefers the exact conversation chat id,
- *  then the Bot id, then the Bot name within the same paired environment. */
+ *  BotTracker remote target. Environment ids take precedence when both rows
+ *  carry one; otherwise names are compared case-sensitively. Candidates whose
+ *  Bot id or Bot name conflicts with the target are excluded before scoring;
+ *  remaining candidates are scored by exact conversation chat id, then Bot id,
+ *  then Bot name. */
 export function remoteBotWorkspaceIdForTarget(
   item: IslandItemView,
   target: Extract<JumpTarget, { type: 'bot_chat' }>,
@@ -791,6 +794,10 @@ export function remoteBotWorkspaceIdForTarget(
     const homeChatId = canonicalBotChatId(home.chatId)
     const homeBotId = (home.botId ?? '').trim()
     const homeBotName = (candidate.botName ?? home.bot ?? '').trim().toLowerCase()
+    // Reject a candidate that clearly belongs to a different Bot before
+    // scoring; a shared chat id must never bridge two Bots.
+    if (botId && homeBotId && botId !== homeBotId) continue
+    if (botName && homeBotName && botName !== homeBotName) continue
     let score = 0
     if (chatId && homeChatId && chatId === homeChatId) score = 3
     else if (botId && homeBotId && botId === homeBotId) score = 2

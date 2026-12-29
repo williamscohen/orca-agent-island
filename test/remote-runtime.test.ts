@@ -13,10 +13,12 @@ import type {
 import {
   activateWith,
   deactivate,
+  remoteBotWorkspaceIdForTarget,
+  withRemoteBotWorkspace,
   type AgentIslandRuntime,
   type RuntimeOverrides
 } from '../src/main'
-import type { IslandActionResult, IslandStateView, JumpResponse } from '../src/types'
+import type { IslandActionResult, IslandItemView, IslandStateView, JumpResponse, JumpTarget } from '../src/types'
 import { createFakeSpawn, createMockOrca, waitFor, type MockOrca } from './helpers/fakes'
 
 let tempRoot = ''
@@ -189,6 +191,229 @@ function item(number: number, overrides: Record<string, unknown> = {}): OrcaCliI
     ...overrides
   } as OrcaCliItem
 }
+
+
+describe('remote Bot workspace matching identity rules (Issue #51)', () => {
+  function itemView(
+    id: string,
+    target: JumpTarget,
+    extra: Partial<IslandItemView> = {}
+  ): IslandItemView {
+    return {
+      id,
+      kind: 'bot',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: id,
+      startedAt: 0,
+      updatedAt: 100,
+      elapsedMs: 0,
+      target,
+      ...extra
+    }
+  }
+
+  it('never attaches another Bot home workspace when chat ids collide across Bots', () => {
+    const homeAlpha = itemView(
+      'home-alpha',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        chatId: 'chat-shared',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-alpha',
+        workspaceId: 'wt-alpha'
+      },
+      { botName: 'RemoteAlpha' }
+    )
+    const homeBeta = itemView(
+      'home-beta',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteBeta',
+        chatId: 'chat-other',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-beta',
+        workspaceId: 'wt-beta'
+      },
+      { botName: 'RemoteBeta' }
+    )
+    const betaTarget: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteBeta',
+      chatId: 'chat-shared',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-beta'
+    }
+    const betaItem = itemView('beta-item', betaTarget, { botName: 'RemoteBeta' })
+    expect(remoteBotWorkspaceIdForTarget(betaItem, betaTarget, [homeAlpha, homeBeta])).toBe(
+      'wt-beta'
+    )
+    expect(remoteBotWorkspaceIdForTarget(betaItem, betaTarget, [homeAlpha])).toBeUndefined()
+
+    const nameOnlyAlpha = itemView('home-alpha-name', {
+      type: 'bot_chat',
+      bot: 'RemoteAlpha',
+      chatId: 'chat-shared',
+      environment: 'remote-a',
+      workspaceId: 'wt-alpha'
+    })
+    const nameOnlyTarget: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteBeta',
+      chatId: 'chat-shared',
+      environment: 'remote-a'
+    }
+    const nameOnlyItem = itemView('beta-name-item', nameOnlyTarget, { botName: 'RemoteBeta' })
+    expect(
+      remoteBotWorkspaceIdForTarget(nameOnlyItem, nameOnlyTarget, [nameOnlyAlpha])
+    ).toBeUndefined()
+  })
+
+  it('matches by botId alone when chat id and Bot name are absent', () => {
+    const home = itemView('home-gamma', {
+      type: 'bot_chat',
+      bot: '',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-gamma',
+      workspaceId: 'wt-gamma'
+    })
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: '',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-gamma'
+    }
+    const item = itemView('gamma-item', target)
+    expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBe('wt-gamma')
+    expect(withRemoteBotWorkspace(item, [home]).target).toMatchObject({
+      type: 'bot_chat',
+      workspaceId: 'wt-gamma'
+    })
+  })
+
+  it('matches by Bot name alone when chat id and botId are absent', () => {
+    const home = itemView(
+      'home-delta',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteDelta',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        workspaceId: 'wt-delta'
+      },
+      { botName: 'RemoteDelta' }
+    )
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteDelta',
+      environment: 'remote-a',
+      environmentId: 'env-a'
+    }
+    const item = itemView('delta-item', target, { botName: 'RemoteDelta' })
+    expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBe('wt-delta')
+  })
+
+  it('matches when botId is equal even if Bot display names differ', () => {
+    const home = itemView(
+      'home-uniform',
+      {
+        type: 'bot_chat',
+        bot: ' Remote Uniform ',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-uniform',
+        chatId: 'chat-other',
+        workspaceId: 'wt-uniform'
+      },
+      { botName: 'Remote  Uniform' }
+    )
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'Remote Uniform',
+      chatId: 'chat-shared',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-uniform'
+    }
+    const item = itemView('uniform-item', target, { botName: 'Remote Uniform' })
+    expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBe('wt-uniform')
+  })
+
+  it('rejects a candidate with the same Bot name but a different botId', () => {
+    const home = itemView(
+      'home-same-name',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteHotel',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-other',
+        workspaceId: 'wt-other'
+      },
+      { botName: 'RemoteHotel' }
+    )
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteHotel',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-hotel'
+    }
+    const item = itemView('hotel-item', target, { botName: 'RemoteHotel' })
+    expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBeUndefined()
+  })
+
+  it('prefers environmentId when both rows have one and compares environment names case-sensitively otherwise', () => {
+    const homeDifferentId = itemView(
+      'home-id',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteEcho',
+        environment: 'remote-a',
+        environmentId: 'env-other',
+        botId: 'bot-echo',
+        workspaceId: 'wt-wrong'
+      },
+      { botName: 'RemoteEcho' }
+    )
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteEcho',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-echo'
+    }
+    const item = itemView('echo-item', target, { botName: 'RemoteEcho' })
+    expect(remoteBotWorkspaceIdForTarget(item, target, [homeDifferentId])).toBeUndefined()
+
+    const homeCase = itemView(
+      'home-case',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteFoxtrot',
+        environment: 'Remote-A',
+        botId: 'bot-foxtrot',
+        workspaceId: 'wt-case'
+      },
+      { botName: 'RemoteFoxtrot' }
+    )
+    const lowerTarget: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteFoxtrot',
+      environment: 'remote-a',
+      botId: 'bot-foxtrot'
+    }
+    const foxtrot = itemView('foxtrot-item', lowerTarget, { botName: 'RemoteFoxtrot' })
+    expect(remoteBotWorkspaceIdForTarget(foxtrot, lowerTarget, [homeCase])).toBeUndefined()
+  })
+})
 
 describe('remote server runtime integration', () => {
   it('monitors remote worktrees and remote bots, labels rows and falls back on remote jump', async () => {
@@ -488,19 +713,24 @@ describe('remote Bot home rows in runtime state and jumps (Issue #21)', () => {
     backend.state.chats = { RemoteAlpha: [] }
     backend.state.worktrees = {
       'remote-a': [
-        botHomeWorktree('wt-shared', 'RemoteAlpha', [
-          {
-            paneKey: 'pane-shared',
-            address: 'term_shared',
-            state: 'working',
-            agentType: 'claude',
-            displayName: null,
-            conversationName: '会话标题',
-            taskTitle: null,
-            activityTitle: 'Home',
-            orcaSessionId: 'chat-shared'
-          }
-        ]),
+        botHomeWorktree(
+          'wt-shared',
+          'RemoteAlpha',
+          [
+            {
+              paneKey: 'pane-shared',
+              address: 'term_shared',
+              state: 'working',
+              agentType: 'claude',
+              displayName: null,
+              conversationName: '会话标题',
+              taskTitle: null,
+              activityTitle: 'Home',
+              orcaSessionId: 'chat-shared'
+            }
+          ],
+          { botOwner: { botId: 'bot-shared' } }
+        ),
         botHomeWorktree('wt-solo', 'RemoteBeta', [
           {
             paneKey: 'pane-solo',
@@ -549,7 +779,8 @@ describe('remote Bot home rows in runtime state and jumps (Issue #21)', () => {
         chatId: 'chat-shared',
         environment: 'remote-a',
         environmentId: 'env-a',
-        botId: 'bot-shared'
+        botId: 'bot-shared',
+        workspaceId: 'wt-shared'
       }
     })
     expect(state.items.some((row) => row.id === 'remote:agent:remote-a:pane-shared')).toBe(false)
@@ -813,6 +1044,246 @@ describe('round 2 chatless remote open_bot_chat helper messages (Issue #21)', ()
     expect(backend.calls.openBotChat.length).toBe(callsBefore.openChat)
     expect(extraCalls.focusWindow.length).toBe(callsBefore.focusWindow)
     expect(extraCalls.openBotWindow.length).toBe(callsBefore.openWindow)
+    expect(runtime.getState().helper.running).toBe(true)
+  })
+})
+
+describe('v0.2.5 remote Bot task rows open in the main window (Issue #51)', () => {
+  function setupScenario(mock: MockOrca) {
+    addBaseHost(mock)
+    mock.host.on('workspace.open', () => ({ opened: true }))
+    const backend = createFakeBackend()
+    const extraCalls = {
+      listWindows: 0,
+      focusWindow: [] as string[],
+      openBotWindow: [] as (string | undefined)[][]
+    }
+    Object.assign(backend.cli as object, {
+      async listWindows() {
+        extraCalls.listWindows += 1
+        return []
+      },
+      async focusWindow(windowKey: string) {
+        extraCalls.focusWindow.push(windowKey)
+      },
+      async openBotWindow(bot: string, host?: string) {
+        extraCalls.openBotWindow.push([bot, host])
+      }
+    })
+    backend.state.environments = [
+      { id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }
+    ]
+    backend.state.bots = [
+      {
+        id: 'bot-shared',
+        name: 'RemoteAlpha',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      },
+      {
+        id: 'bot-solo',
+        name: 'RemoteBeta',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      },
+      {
+        id: 'bot-decoy',
+        name: 'RemoteDecoy',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      }
+    ]
+    backend.state.items = {
+      RemoteAlpha: [
+        item(5, {
+          owner: { botId: 'bot-shared', name: 'RemoteAlpha' },
+          title: '远程 Bot 任务',
+          question: '继续吗？',
+          chat: { id: 'chat-shared', title: '共享会话' }
+        })
+      ],
+      RemoteBeta: [],
+      RemoteDecoy: []
+    }
+    backend.state.chats = { RemoteAlpha: [], RemoteBeta: [], RemoteDecoy: [] }
+    const home = (
+      worktreeId: string,
+      botName: string,
+      botId: string,
+      worktreeAgents: OrcaRemoteWorktree['agents']
+    ): OrcaRemoteWorktree =>
+      remoteWorktree({
+        worktreeId,
+        displayName: botName,
+        repo: `${botName.toLowerCase()}-home`,
+        workspaceKind: 'bot-home',
+        bot: botName,
+        botHome: true,
+        botOwner: { botId },
+        status: 'working',
+        agents: worktreeAgents
+      })
+    backend.state.worktrees = {
+      'remote-a': [
+        home('wt-shared', 'RemoteAlpha', 'bot-shared', [
+          {
+            paneKey: 'pane-shared',
+            address: 'term_shared',
+            state: 'working',
+            agentType: 'claude',
+            displayName: null,
+            conversationName: '会话标题',
+            taskTitle: null,
+            activityTitle: 'Home',
+            orcaSessionId: 'chat-shared'
+          }
+        ]),
+        home('wt-solo', 'RemoteBeta', 'bot-solo', [
+          {
+            paneKey: 'pane-solo',
+            address: 'term_solo',
+            state: 'working',
+            agentType: 'claude',
+            displayName: null,
+            conversationName: null,
+            taskTitle: null,
+            activityTitle: null,
+            orcaSessionId: 'chat-solo'
+          }
+        ]),
+        // Decoy home row: same environment and chat id, but a different Bot.
+        home('wt-decoy', 'RemoteDecoy', 'bot-decoy', [
+          {
+            paneKey: 'pane-decoy',
+            address: 'term_decoy',
+            state: 'working',
+            agentType: 'claude',
+            displayName: null,
+            conversationName: null,
+            taskTitle: null,
+            activityTitle: null,
+            orcaSessionId: 'chat-shared'
+          }
+        ])
+      ]
+    }
+    return { backend, extraCalls }
+  }
+
+  it('opens a bot_item row in the main window via workspace.open from the panel (no new window)', async () => {
+    const mock = createMockOrca()
+    const { backend, extraCalls } = setupScenario(mock)
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+    const row = runtime.getState().items.find(
+      (item) => item.id === 'bot:item:remote-a:RemoteAlpha:5'
+    )!
+    // A decoy home row in the same environment shares `chat-shared` but
+    // belongs to a different Bot and must not be selected.
+    expect(row.target).toMatchObject({ type: 'bot_chat', workspaceId: 'wt-shared' })
+    expect(
+      runtime
+        .getState()
+        .items.find((item) => item.id === 'remote:agent:remote-a:pane-decoy')?.target
+    ).toMatchObject({ type: 'bot_chat', workspaceId: 'wt-decoy' })
+
+    const jump = (await mock.request('island.jump', { id: row.id })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(jump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'window-focus', ok: true },
+      { step: 'workspace-open', ok: true }
+    ])
+    expect(mock.host.callsOf('workspace.open')).toEqual([{ workspaceId: 'wt-shared' }])
+    expect(backend.calls.focusMainWindow).toBe(1)
+    expect(backend.calls.openBotChat).toEqual([
+      { chatId: 'chat-shared', bot: 'RemoteAlpha', environment: 'remote-a' }
+    ])
+    expect(extraCalls.focusWindow).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([])
+  })
+
+  it('opens a RemoteTracker home row in the main window via workspace.open from the panel (no new window)', async () => {
+    const mock = createMockOrca()
+    const { backend, extraCalls } = setupScenario(mock)
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-solo')
+    )
+    const row = runtime.getState().items.find(
+      (item) => item.id === 'remote:agent:remote-a:pane-solo'
+    )!
+    expect(row.kind).toBe('bot')
+    expect(row.target).toMatchObject({ type: 'bot_chat', workspaceId: 'wt-solo' })
+
+    const jump = (await mock.request('island.jump', { id: row.id })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(jump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'window-focus', ok: true },
+      { step: 'workspace-open', ok: true }
+    ])
+    expect(mock.host.callsOf('workspace.open')).toEqual([{ workspaceId: 'wt-solo' }])
+    expect(backend.calls.focusMainWindow).toBe(1)
+    expect(backend.calls.openBotChat).toEqual([
+      { chatId: 'chat-solo', bot: 'RemoteBeta', environment: 'remote-a' }
+    ])
+    expect(extraCalls.focusWindow).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([])
+  })
+
+  it('opens bot_item and RemoteTracker home rows in the main window via workspace.open from Helper open_bot_chat', async () => {
+    const file = path.join(tempRoot, 'issue51-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    const mock = createMockOrca({ settings: { helperBinaryPath: file } })
+    const { backend, extraCalls } = setupScenario(mock)
+    const spawn = createFakeSpawn((child) => {
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const runtime = await boot(mock, backend, { spawn: spawn.spawn })
+    const started = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(started.ok).toBe(true)
+    const child = spawn.records[0].child
+
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'remote:agent:remote-a:pane-solo')
+    )
+
+    child.emitStdout(
+      `${JSON.stringify({ type: 'open_bot_chat', itemId: 'bot:item:remote-a:RemoteAlpha:5', bot: 'RemoteAlpha' })}\n`
+    )
+    await waitFor(() => mock.host.callsOf('workspace.open').length === 1)
+    expect(mock.host.callsOf('workspace.open')).toEqual([{ workspaceId: 'wt-shared' }])
+    expect(backend.calls.focusMainWindow).toBe(1)
+    expect(extraCalls.focusWindow).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([])
+
+    child.emitStdout(
+      `${JSON.stringify({ type: 'open_bot_chat', itemId: 'remote:agent:remote-a:pane-solo', bot: 'RemoteBeta' })}\n`
+    )
+    await waitFor(() => mock.host.callsOf('workspace.open').length === 2)
+    expect(mock.host.callsOf('workspace.open')).toEqual([
+      { workspaceId: 'wt-shared' },
+      { workspaceId: 'wt-solo' }
+    ])
+    expect(backend.calls.focusMainWindow).toBe(2)
+    expect(extraCalls.focusWindow).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([])
     expect(runtime.getState().helper.running).toBe(true)
   })
 })

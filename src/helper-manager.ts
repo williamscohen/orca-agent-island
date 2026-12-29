@@ -19,7 +19,7 @@
 
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { constants as fsConstants, type Dirent } from 'node:fs'
+import { constants as fsConstants, realpathSync, type Dirent } from 'node:fs'
 import {
   access,
   chmod,
@@ -60,7 +60,7 @@ import {
   type HelperErrorTemplate,
   type ManagedErrorInfo
 } from './helper-errors'
-import { cleanupReasonText, t } from './i18n'
+import { cleanupReasonText, t, type MessageKey } from './i18n'
 import {
   MAX_LINE_BYTES,
   PROTOCOL_VERSION,
@@ -204,6 +204,8 @@ export interface HelperManagerOptions {
   deleteFile?: (path: string) => Promise<void>
   deleteDir?: (path: string) => Promise<void>
 }
+
+type StopOperation = 'generic' | 'redownload' | 'restart' | 'download' | 'customPath'
 
 interface ActiveProcess {
   child: SpawnedProcess
@@ -442,6 +444,8 @@ export class HelperManager {
   private redownloading = false
   private cleaning = false
   private restarting = false
+  /** Incremented to cancel an in-flight start (stop or custom-path change). */
+  private startToken = 0
 
   private active: ActiveProcess | null = null
   private config: ConfigMessage | null = null
@@ -538,6 +542,19 @@ export class HelperManager {
     return this.maintenanceBusy()
   }
 
+  /** True while a spawned child is still tracked (including stop failures). */
+  get hasTrackedProcess(): boolean {
+    return this.active !== null
+  }
+
+  /** Waits for the tracked child's real exit event (used after stop failure). */
+  async waitForTrackedProcessExit(timeoutMs = 5000): Promise<boolean> {
+    const proc = this.active
+    if (!proc) return true
+    await this.waitForExit(proc, timeoutMs)
+    return proc.exitedByEvent && this.active === null
+  }
+
   private maintenanceBusy(): boolean {
     return this.downloading || this.redownloading || this.cleaning || this.restarting
   }
@@ -616,12 +633,24 @@ export class HelperManager {
     return this.detectInternal()
   }
 
-  private async detectInternal(): Promise<HelperStatusView> {
-    await this.refreshCacheScan()
-    if (this.running || this.phase === 'starting' || this.phase === 'downloading' || this.phase === 'verifying') {
-      return this.getStatus()
+  private async detectInternal(
+    options: { startToken?: number } = {}
+  ): Promise<HelperStatusView> {
+    const startToken = options.startToken
+    const blocked = (): boolean => {
+      if (startToken !== undefined) {
+        return this.startToken !== startToken || this.active !== null || this.running
+      }
+      return (
+        this.running ||
+        this.active !== null ||
+        this.phase === 'starting' ||
+        this.phase === 'downloading' ||
+        this.phase === 'verifying'
+      )
     }
-    this.lastError = null
+    await this.refreshCacheScan()
+    if (blocked()) return this.getStatus()
     if (!this.platform || !this.supported) {
       this.phase = 'error'
       this.lastError = this.templateError('unsupported_platform', {
@@ -633,14 +662,21 @@ export class HelperManager {
     }
 
     if (this.customPath) {
-      const ok = await this.checkCustomExecutable(this.customPath)
-      this.binaryPath = this.customPath
-      this.source = 'custom'
-      this.cached = false
+      const custom = this.customPath
+      const ok = await this.checkCustomExecutable(custom)
+      if (blocked()) return this.getStatus()
       if (!ok) {
-        const exists = await this.pathIsFile(this.customPath)
-        this.setError(exists ? customPathNotExecutable(this.customPath) : customPathMissing(this.customPath))
+        const exists = await this.pathIsFile(custom)
+        if (blocked()) return this.getStatus()
+        this.binaryPath = custom
+        this.source = 'custom'
+        this.cached = false
+        this.setError(exists ? customPathNotExecutable(custom) : customPathMissing(custom))
       } else {
+        this.binaryPath = custom
+        this.source = 'custom'
+        this.cached = false
+        this.lastError = null
         this.phase = 'ready'
       }
       this.emitChange('detect')
@@ -662,9 +698,10 @@ export class HelperManager {
       return this.getStatus()
     }
 
-    // Safety boundary: inspect the pinned version folder before checking or
-    // reading the cache file; never read/delete through a symlink or junction.
+    // Safety boundary: inspect the whole cache chain and version folder before
+    // checking or reading the cache file; never read/delete through a link.
     const safety = await this.inspectCacheVersionDir(cachePath)
+    if (blocked()) return this.getStatus()
     if (!safety.ok) {
       this.binaryPath = null
       this.source = 'none'
@@ -674,10 +711,22 @@ export class HelperManager {
       return this.getStatus()
     }
 
-    if (!(await this.pathIsFile(cachePath))) {
+    const fileSafety = await this.inspectCacheFile(cachePath)
+    if (blocked()) return this.getStatus()
+    if (!fileSafety.ok) {
       this.binaryPath = null
       this.source = 'none'
       this.cached = false
+      this.setError(this.cacheUnsafeError(fileSafety))
+      this.emitChange('detect')
+      return this.getStatus()
+    }
+
+    if (!fileSafety.exists) {
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      this.lastError = null
       this.phase = 'idle'
       this.emitChange('detect')
       return this.getStatus()
@@ -705,9 +754,12 @@ export class HelperManager {
       actual = ''
       this.log(`读取缓存 Helper 失败：${describeError(error)}`)
     }
+    if (blocked()) return this.getStatus()
     if (actual !== this.manifestDigest) {
       const unlinkSafety = await this.inspectCacheVersionDir(cachePath)
+      if (blocked()) return this.getStatus()
       if (unlinkSafety.ok) await unlink(cachePath).catch(() => {})
+      if (blocked()) return this.getStatus()
       this.binaryPath = null
       this.source = 'none'
       this.cached = false
@@ -728,6 +780,7 @@ export class HelperManager {
     this.binaryPath = cachePath
     this.source = 'cache'
     this.cached = true
+    this.lastError = null
     this.phase = 'ready'
     this.emitChange('detect')
     return this.getStatus()
@@ -735,7 +788,12 @@ export class HelperManager {
 
   /** Updates the custom binary path (empty clears it) without starting. */
   setCustomPath(path: string): void {
-    this.customPath = (path ?? '').trim()
+    const next = (path ?? '').trim()
+    if (next !== this.customPath) {
+      this.customPath = next
+      // Cancel any in-progress start so the path-change flow can take over.
+      this.startToken += 1
+    }
   }
 
   private cachePath(): string | null {
@@ -833,6 +891,102 @@ export class HelperManager {
     })()
   }
 
+  /** Walks from the trusted base directory (LOCALAPPDATA / Library/Application
+   *  Support) down to the bin cache root, realpath'ing first and then lstat'ing
+   *  every level to reject symlinks, junctions or non-directories. */
+  private async inspectCacheChain(): Promise<
+    | { ok: true; root: string; rootCanonical: string; missingAt: string | null }
+    | { ok: false; code: string; detail?: string }
+  > {
+    const root = this.cacheRoot()
+    if (!root) return { ok: false, code: 'cache_root_unavailable' }
+    const mid = dirname(root)
+    const base = dirname(mid)
+    const levels = [base, mid, root]
+    let rootCanonical = ''
+    for (let i = 0; i < levels.length; i += 1) {
+      const level = levels[i]
+      const isRoot = i === levels.length - 1
+      let canonical: string
+      try {
+        canonical = normalizePathForComparison(await realpath(level), this.nodePlatform)
+      } catch (error) {
+        const code = errorCodeOf(error)
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { ok: true, root, rootCanonical: '', missingAt: level }
+        }
+        return {
+          ok: false,
+          code: isRoot ? 'cache_root_inspect_failed' : 'cache_ancestor_inspect_failed',
+          detail: this.osErrorDetail(error)
+        }
+      }
+      let info
+      try {
+        info = await lstat(level)
+      } catch (error) {
+        const code = errorCodeOf(error)
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+          return { ok: true, root, rootCanonical: '', missingAt: level }
+        }
+        return {
+          ok: false,
+          code: isRoot ? 'cache_root_inspect_failed' : 'cache_ancestor_inspect_failed',
+          detail: this.osErrorDetail(error)
+        }
+      }
+      if (info.isSymbolicLink()) {
+        return { ok: false, code: isRoot ? 'cache_root_symlink' : 'cache_ancestor_symlink' }
+      }
+      if (!info.isDirectory()) {
+        return {
+          ok: false,
+          code: isRoot ? 'cache_root_not_directory' : 'cache_ancestor_not_directory'
+        }
+      }
+      if (!canonical) {
+        return { ok: false, code: isRoot ? 'cache_root_unresolvable' : 'could_not_resolve' }
+      }
+      if (isRoot) rootCanonical = canonical
+    }
+    return { ok: true, root, rootCanonical, missingAt: null }
+  }
+
+  private syncCanonicalPath(raw: string): string | null {
+    let candidate = raw
+    try {
+      candidate = realpathSync(raw)
+    } catch (error) {
+      const code = errorCodeOf(error)
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') return null
+      candidate = resolve(raw)
+    }
+    return normalizePathForComparison(candidate, this.nodePlatform)
+  }
+
+  /** Synchronous last-moment check right before a destructive call: re-reads
+   *  the current custom/running helper path and compares it without awaiting. */
+  private syncProtectionIssueForVersionDir(
+    versionDir: string
+  ): { code: string; detail?: string } | null {
+    const versionDirCanonical = normalizePathForComparison(resolve(versionDir), this.nodePlatform)
+    const candidates: { code: string; raw: string }[] = []
+    const customRaw = this.customPath.trim()
+    if (customRaw) candidates.push({ code: 'protected_custom_path', raw: customRaw })
+    if (this.binaryPath) candidates.push({ code: 'protected_running_path', raw: this.binaryPath })
+    for (const { code, raw } of candidates) {
+      const canonical = this.syncCanonicalPath(raw)
+      if (!canonical) return { code: 'could_not_resolve' }
+      if (
+        normalizedPathIsInside(canonical, versionDirCanonical) ||
+        normalizedPathIsInside(versionDirCanonical, canonical)
+      ) {
+        return { code }
+      }
+    }
+    return null
+  }
+
   /** Verifies the pinned version cache folder is a real directory (not a
    *  symlink/junction) whose realpath stays inside the cache root. */
   private async inspectCacheVersionDir(
@@ -841,26 +995,10 @@ export class HelperManager {
     | { ok: true; dir: string; dirExists: boolean }
     | { ok: false; code: string; detail?: string }
   > {
-    const root = this.cacheRoot()
-    if (!root) return { ok: false, code: 'cache_root_unavailable' }
-    const rootCanonical = await this.canonicalizePath(root)
-    if (!rootCanonical) return { ok: false, code: 'cache_root_unresolvable' }
-    let rootInfo
-    try {
-      rootInfo = await lstat(root)
-    } catch (error) {
-      if (errorCodeOf(error) !== 'ENOENT') {
-        return { ok: false, code: 'cache_root_inspect_failed', detail: this.osErrorDetail(error) }
-      }
-      rootInfo = null
-    }
-    if (rootInfo && rootInfo.isSymbolicLink()) {
-      return { ok: false, code: 'cache_root_symlink' }
-    }
-    if (rootInfo && !rootInfo.isDirectory()) {
-      return { ok: false, code: 'cache_root_not_directory' }
-    }
+    const chain = await this.inspectCacheChain()
+    if (!chain.ok) return { ok: false, code: chain.code, detail: chain.detail }
     const dir = dirname(cachePath)
+    if (chain.missingAt) return { ok: true, dir, dirExists: false }
     let dirInfo
     try {
       dirInfo = await lstat(dir)
@@ -873,10 +1011,28 @@ export class HelperManager {
     }
     const dirCanonical = await this.canonicalizePath(dir)
     if (!dirCanonical) return { ok: false, code: 'could_not_resolve' }
-    if (!normalizedPathIsStrictlyInside(dirCanonical, rootCanonical)) {
+    if (!normalizedPathIsStrictlyInside(dirCanonical, chain.rootCanonical)) {
       return { ok: false, code: 'outside_cache_root' }
     }
     return { ok: true, dir, dirExists: true }
+  }
+
+  /** lstat check for the cached binary itself: symlinks/junctions and
+   *  non-regular files are refused before any read, hash or spawn. */
+  private async inspectCacheFile(
+    cachePath: string
+  ): Promise<{ ok: true; exists: boolean } | { ok: false; code: string; detail?: string }> {
+    let info
+    try {
+      info = await lstat(cachePath)
+    } catch (error) {
+      const code = errorCodeOf(error)
+      if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: true, exists: false }
+      return { ok: false, code: 'lstat_failed', detail: this.osErrorDetail(error) }
+    }
+    if (info.isSymbolicLink()) return { ok: false, code: 'cache_file_symlink' }
+    if (!info.isFile()) return { ok: false, code: 'cache_file_not_regular' }
+    return { ok: true, exists: true }
   }
 
   /** Non-destructive cache probe: records the cached state when the pinned
@@ -905,51 +1061,35 @@ export class HelperManager {
     })
   }
 
-  /** Reads the cache root entries only after lstat confirms the root itself is
-   *  a real directory (not a symlink/junction). A missing root is treated as
-   *  empty; unsafe roots return a localizable error code and nothing is read
-   *  or deleted. */
+  /** Reads the cache root entries only after the whole base→bin chain is
+   *  confirmed to be real directories; re-confirms the root identity after
+   *  readdir. A missing chain is treated as empty; unsafe roots return a
+   *  localizable error code and nothing is read or deleted. */
   private async inspectCacheRootForEntries(): Promise<
     | { ok: true; root: string; rootCanonical: string; entries: Dirent[]; missing: boolean }
     | { ok: false; errorCode: string; errorDetail?: string }
   > {
-    const root = this.cacheRoot()
-    if (!root) return { ok: false, errorCode: 'cache_root_unavailable' }
-    let info
-    try {
-      info = await lstat(root)
-    } catch (error) {
-      if (errorCodeOf(error) === 'ENOENT') {
-        return {
-          ok: true,
-          root,
-          rootCanonical: normalizePathForComparison(root, this.nodePlatform),
-          entries: [],
-          missing: true
-        }
-      }
-      return { ok: false, errorCode: 'cache_root_inspect_failed', errorDetail: this.osErrorDetail(error) }
-    }
-    if (info.isSymbolicLink()) {
-      return { ok: false, errorCode: 'cache_root_symlink' }
-    }
-    if (!info.isDirectory()) {
-      return { ok: false, errorCode: 'cache_root_not_directory' }
-    }
-    const rootCanonical = await this.canonicalizePath(root)
-    if (!rootCanonical) {
-      return { ok: false, errorCode: 'cache_root_unresolvable' }
+    const chain = await this.inspectCacheChain()
+    if (!chain.ok) return { ok: false, errorCode: chain.code, errorDetail: chain.detail }
+    if (chain.missingAt) {
+      return { ok: true, root: chain.root, rootCanonical: '', entries: [], missing: true }
     }
     let entries: Dirent[]
     try {
-      entries = await readdir(root, { withFileTypes: true })
+      entries = await readdir(chain.root, { withFileTypes: true })
     } catch (error) {
-      if (errorCodeOf(error) === 'ENOENT') {
-        return { ok: true, root, rootCanonical, entries: [], missing: true }
+      const code = errorCodeOf(error)
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        return { ok: true, root: chain.root, rootCanonical: '', entries: [], missing: true }
       }
       return { ok: false, errorCode: 'cache_root_read_failed', errorDetail: this.osErrorDetail(error) }
     }
-    return { ok: true, root, rootCanonical, entries, missing: false }
+    const recheck = await this.inspectCacheChain()
+    if (!recheck.ok) return { ok: false, errorCode: recheck.code, errorDetail: recheck.detail }
+    if (recheck.missingAt || recheck.rootCanonical !== chain.rootCanonical) {
+      return { ok: false, errorCode: 'cache_root_changed' }
+    }
+    return { ok: true, root: chain.root, rootCanonical: chain.rootCanonical, entries, missing: false }
   }
 
   private async refreshCacheScan(): Promise<void> {
@@ -1230,6 +1370,12 @@ export class HelperManager {
           break
         }
         if (info.isSymbolicLink()) {
+          const lateProtection = this.syncProtectionIssueForVersionDir(dir)
+          if (lateProtection) {
+            abortVersion(lateProtection)
+            allRemoved = false
+            break
+          }
           if (!(await this.removeSymlink(full, version, rel, skippedFiles))) allRemoved = false
           continue
         }
@@ -1268,6 +1414,12 @@ export class HelperManager {
           allRemoved = false
           break
         }
+        const lateProtection = this.syncProtectionIssueForVersionDir(dir)
+        if (lateProtection) {
+          abortVersion(lateProtection)
+          allRemoved = false
+          break
+        }
         try {
           await this.deleteFileImpl(full)
           freedBytes += latest.size
@@ -1286,6 +1438,11 @@ export class HelperManager {
         const finalDirIssue = await verifyRealDirectory(current)
         if (finalDirIssue) {
           abortVersion(finalDirIssue)
+          return false
+        }
+        const lateDirProtection = this.syncProtectionIssueForVersionDir(dir)
+        if (lateDirProtection) {
+          abortVersion(lateDirProtection)
           return false
         }
         try {
@@ -1397,10 +1554,28 @@ export class HelperManager {
   // Download + verify + cache
   // -------------------------------------------------------------------------
 
-  private stopFailedError(): ManagedErrorInfo {
+  private stopOperationForReason(reason: string): StopOperation {
+    if (reason === 'redownload') return 'redownload'
+    if (reason === 'restart') return 'restart'
+    if (reason === 'download') return 'download'
+    if (reason === 'custom-path-changed') return 'customPath'
+    return 'generic'
+  }
+
+  private stopFailedError(operation: StopOperation = 'generic'): ManagedErrorInfo {
+    const messageKey: MessageKey =
+      operation === 'redownload'
+        ? 'helper.error.stopFailed.messageRedownload'
+        : operation === 'restart'
+          ? 'helper.error.stopFailed.messageRestart'
+          : operation === 'download'
+            ? 'helper.error.stopFailed.messageDownload'
+            : operation === 'customPath'
+              ? 'helper.error.stopFailed.messageCustomPath'
+              : 'helper.error.stopFailed.message'
     return this.templateError('stop_failed', {
       titleKey: 'helper.error.stopFailed.title',
-      messageKey: 'helper.error.stopFailed.message'
+      messageKey
     })
   }
 
@@ -1423,16 +1598,11 @@ export class HelperManager {
   }
 
   private async failRedownload(
-    code: 'stop_failed' | 'custom_path_changed' | 'helper_busy'
+    code: 'custom_path_changed' | 'helper_busy'
   ): Promise<HelperRedownloadResult> {
     this.readyAt = null
     await this.probeCachedBinaryStateReadOnly()
-    const info =
-      code === 'stop_failed'
-        ? this.stopFailedError()
-        : code === 'custom_path_changed'
-          ? this.customPathChangedError()
-          : this.helperBusyError()
+    const info = code === 'custom_path_changed' ? this.customPathChangedError() : this.helperBusyError()
     this.setErrorInfo(info, 'error')
     this.emitChange('redownload-error')
     return { ok: false, status: this.getStatus() }
@@ -1450,10 +1620,19 @@ export class HelperManager {
     return null
   }
 
-  private async abortDownloadIfProcessActive(): Promise<HelperStatusView | null> {
+  private async abortDownloadIfNeeded(
+    expectedCustomPath: string
+  ): Promise<HelperStatusView | null> {
     if (this.redownloadProcessActive()) {
       this.readyAt = null
       this.setErrorInfo(this.helperBusyError(), 'error')
+      this.emitChange('download-error')
+      return this.getStatus()
+    }
+    if (this.customPath !== expectedCustomPath) {
+      this.readyAt = null
+      await this.probeCachedBinaryStateReadOnly()
+      this.setErrorInfo(this.customPathChangedError(), 'error')
       this.emitChange('download-error')
       return this.getStatus()
     }
@@ -1522,7 +1701,7 @@ export class HelperManager {
       if (this.running || this.active) {
         const stopped = await this.stopWithConfirmation('redownload')
         if (!stopped.exited) {
-          return await this.failRedownload('stop_failed')
+          return { ok: false, status: this.getStatus() }
         }
       }
       const afterStop = await this.abortRedownloadIfNeeded()
@@ -1620,17 +1799,24 @@ export class HelperManager {
     }
     // Claim the operation synchronously before the first await so concurrent
     // downloads/redownloads cannot interleave.
+    const expectedCustomPath = this.customPath
     this.downloading = true
     try {
-      return await this.downloadAndEnableInternal('download')
+      return await this.downloadAndEnableInternal('download', expectedCustomPath)
     } finally {
       this.downloading = false
     }
   }
 
   private async downloadAndEnableInternal(
-    owner: 'download' | 'redownload' = 'download'
+    owner: 'download' | 'redownload' = 'download',
+    expectedCustomPath: string = this.customPath
   ): Promise<HelperStatusView> {
+    if (owner === 'download' && this.active && !this.running) {
+      // A tracked child (fatal/stop-failed) must be stopped before download.
+      const stopped = await this.stopWithConfirmation('download')
+      if (!stopped.exited) return this.getStatus()
+    }
     if (!this.platform || !this.supported) {
       await this.detectInternal()
       return this.getStatus()
@@ -1642,7 +1828,7 @@ export class HelperManager {
         const aborted = await this.abortRedownloadIfNeeded()
         if (aborted) return aborted
       } else {
-        const aborted = await this.abortDownloadIfProcessActive()
+        const aborted = await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
       if (this.phase === 'ready') return this.startInternal()
@@ -1688,7 +1874,7 @@ export class HelperManager {
       const aborted = await this.abortRedownloadIfNeeded()
       if (aborted) return aborted
     } else {
-      const aborted = await this.abortDownloadIfProcessActive()
+      const aborted = await this.abortDownloadIfNeeded(expectedCustomPath)
       if (aborted) return aborted
     }
 
@@ -1723,7 +1909,7 @@ export class HelperManager {
       const aborted =
         owner === 'redownload'
           ? await this.abortRedownloadIfNeeded()
-          : await this.abortDownloadIfProcessActive()
+          : await this.abortDownloadIfNeeded(expectedCustomPath)
       if (aborted) return aborted
     }
 
@@ -1733,7 +1919,7 @@ export class HelperManager {
         const aborted =
           owner === 'redownload'
             ? await this.abortRedownloadIfNeeded()
-            : await this.abortDownloadIfProcessActive()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
 
@@ -1770,7 +1956,7 @@ export class HelperManager {
         const aborted =
           owner === 'redownload'
             ? await this.abortRedownloadIfNeeded()
-            : await this.abortDownloadIfProcessActive()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
 
@@ -1799,7 +1985,7 @@ export class HelperManager {
         const aborted =
           owner === 'redownload'
             ? await this.abortRedownloadIfNeeded()
-            : await this.abortDownloadIfProcessActive()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
 
@@ -1840,7 +2026,7 @@ export class HelperManager {
         const aborted =
           owner === 'redownload'
             ? await this.abortRedownloadIfNeeded()
-            : await this.abortDownloadIfProcessActive()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
 
@@ -1856,7 +2042,7 @@ export class HelperManager {
         const aborted =
           owner === 'redownload'
             ? await this.abortRedownloadIfNeeded()
-            : await this.abortDownloadIfProcessActive()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
 
@@ -2160,26 +2346,55 @@ export class HelperManager {
 
   private async startInternal(): Promise<HelperStatusView> {
     if (this.running || this.phase === 'starting' || this.active) return this.getStatus()
-    if (this.phase !== 'ready' || !this.binaryPath) {
-      await this.detectInternal()
-      if (this.phase !== 'ready' || !this.binaryPath) return this.getStatus()
-    }
-    const binaryPath = this.binaryPath!
-    // Mark "starting" synchronously before reading the cached binary so a
-    // concurrent start/redownload cannot interleave.
+    const token = ++this.startToken
+    const wasReady = this.phase === 'ready' && Boolean(this.binaryPath)
+    // Claim "starting" synchronously before any await (including the detect
+    // branch) so two starts/detects cannot interleave.
     this.phase = 'starting'
     this.lastError = null
     this.running = false
     this.emitChange('starting')
 
+    const cancelled = (): boolean => {
+      if (this.startToken === token) return false
+      if (this.phase === 'starting') {
+        this.phase = this.binaryPath ? 'ready' : 'idle'
+        this.emitChange('start-cancelled')
+      }
+      return true
+    }
+
+    if (!wasReady) {
+      await this.detectInternal({ startToken: token })
+      if (cancelled()) return this.getStatus()
+      if ((this.phase as HelperPhase) !== 'ready' || !this.binaryPath || this.active || this.running) {
+        return this.getStatus()
+      }
+      // Re-claim "starting" after detection updated phase to ready.
+      this.phase = 'starting'
+      this.emitChange('starting')
+    }
+    const binaryPath = this.binaryPath!
+
     if (this.source === 'cache') {
       // Safety boundary: never read or delete through a symlink/junction.
       const safety = await this.inspectCacheVersionDir(binaryPath)
+      if (cancelled()) return this.getStatus()
       if (!safety.ok) {
         this.binaryPath = null
         this.source = 'none'
         this.cached = false
         this.setError(this.cacheUnsafeError(safety))
+        this.emitChange('launch-error')
+        return this.getStatus()
+      }
+      const fileSafety = await this.inspectCacheFile(binaryPath)
+      if (cancelled()) return this.getStatus()
+      if (!fileSafety.ok) {
+        this.binaryPath = null
+        this.source = 'none'
+        this.cached = false
+        this.setError(this.cacheUnsafeError(fileSafety))
         this.emitChange('launch-error')
         return this.getStatus()
       }
@@ -2200,6 +2415,7 @@ export class HelperManager {
         actual = ''
         this.log(`启动前读取缓存 Helper 失败：${describeError(error)}`)
       }
+      if (cancelled()) return this.getStatus()
       if (this.redownloading && this.customPath.trim() !== '') {
         this.readyAt = null
         await this.probeCachedBinaryStateReadOnly()
@@ -2209,7 +2425,9 @@ export class HelperManager {
       }
       if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
         const unlinkSafety = await this.inspectCacheVersionDir(binaryPath)
+        if (cancelled()) return this.getStatus()
         if (unlinkSafety.ok) await unlink(binaryPath).catch(() => {})
+        if (cancelled()) return this.getStatus()
         this.binaryPath = null
         this.source = 'none'
         this.cached = false
@@ -2226,6 +2444,12 @@ export class HelperManager {
         this.emitChange('checksum-mismatch')
         return this.getStatus()
       }
+    }
+
+    // Final synchronous guard immediately before spawning: no other start,
+    // tracked child or cancellation may be active.
+    if (cancelled() || this.active || this.running || (this.phase as HelperPhase) !== 'starting') {
+      return this.getStatus()
     }
 
     let child: SpawnedProcess
@@ -2332,6 +2556,7 @@ export class HelperManager {
   private async stopWithConfirmation(
     reason = 'stop'
   ): Promise<{ status: HelperStatusView; exited: boolean }> {
+    this.startToken += 1
     const proc = this.active
     this.stopRequested = true
     if (!proc) {
@@ -2380,26 +2605,32 @@ export class HelperManager {
       }
       return { status: this.getStatus(), exited: true }
     }
-    // Unconfirmed exit: keep `this.active` (and the child record) so later
-    // starts/restarts/re-downloads are refused or wait until the real exit.
+    // Unconfirmed exit: keep `this.active` (and the child record) plus the
+    // original source/path information, and mark the stop failure visibly.
     this.running = false
+    this.setErrorInfo(
+      this.stopFailedError(this.stopOperationForReason(reason)),
+      'error'
+    )
+    this.emitChange('stop-failed')
     return { status: this.getStatus(), exited: false }
   }
 
   /** Stops, re-detects (custom path may have changed) and starts again if ready. */
   async restart(): Promise<HelperStatusView> {
-    if (this.maintenanceBusy()) return this.getStatus()
+    if (
+      this.maintenanceBusy() ||
+      this.phase === 'starting' ||
+      this.phase === 'downloading' ||
+      this.phase === 'verifying'
+    ) {
+      return this.getStatus()
+    }
     this.restarting = true
     try {
       if (this.active) {
         const stopped = await this.stopWithConfirmation('restart')
-        if (!stopped.exited) {
-          this.readyAt = null
-          await this.probeCachedBinaryStateReadOnly()
-          this.setErrorInfo(this.stopFailedError(), 'error')
-          this.emitChange('launch-error')
-          return this.getStatus()
-        }
+        if (!stopped.exited) return this.getStatus()
       }
       await this.detectInternal()
       if (this.phase === 'ready') return this.startInternal()
@@ -2627,7 +2858,18 @@ export class HelperManager {
   }
 
   private handleHelperMessage(proc: ActiveProcess, message: HelperToWorkerMessage): void {
-    if (this.active !== proc) return
+    // Ignore late ready/business messages from a child that is stopping,
+    // failed, errored or already exited.
+    if (
+      this.active !== proc ||
+      proc.exited ||
+      proc.exitedByEvent ||
+      proc.stopping ||
+      proc.fatal ||
+      this.phase === 'error'
+    ) {
+      return
+    }
     if (message.type === 'ready') {
       if (proc.ready) return
       proc.ready = true

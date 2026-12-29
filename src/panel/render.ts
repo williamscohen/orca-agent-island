@@ -85,6 +85,15 @@ export interface PanelRenderContext {
   advancedPathExpanded?: boolean
 }
 
+const INVALID_CUSTOM_PATH_CODES: ReadonlySet<string> = new Set([
+  'custom_path_missing',
+  'custom_path_not_executable'
+])
+
+export function isInvalidCustomPathCode(code: string | null | undefined): boolean {
+  return typeof code === 'string' && INVALID_CUSTOM_PATH_CODES.has(code)
+}
+
 export const PANEL_MAIN_SECTION_IDS = ['overview', 'settings', 'helper'] as const
 
 export type PanelMainSectionId = (typeof PANEL_MAIN_SECTION_IDS)[number]
@@ -125,7 +134,7 @@ export function isHelperNotInstalled(h: HelperStatusView): boolean {
     if (!h.binaryPath) return true
     const code = h.lastError?.code ?? ''
     if (
-      code.startsWith('custom_path') ||
+      isInvalidCustomPathCode(code) ||
       code === 'binary_missing' ||
       code === 'manifest_placeholder' ||
       code === 'cache_unavailable' ||
@@ -1061,7 +1070,7 @@ export function helperDownloadDisabled(
   const invalidCustomPath =
     h.customPath.trim() !== '' &&
     h.phase === 'error' &&
-    Boolean(h.lastError?.code.startsWith('custom_path'))
+    isInvalidCustomPathCode(h.lastError?.code)
   return (
     pending.has('helper-download') ||
     pending.has('helper-redownload') ||
@@ -1085,7 +1094,7 @@ export function helperRedownloadDisabled(
   const invalidCustomPath =
     hasCustomPath &&
     h.phase === 'error' &&
-    Boolean(h.lastError?.code.startsWith('custom_path'))
+    isInvalidCustomPathCode(h.lastError?.code)
   return (
     pending.has('helper-redownload') ||
     pending.has('helper-download') ||

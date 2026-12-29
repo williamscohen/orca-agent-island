@@ -1487,7 +1487,7 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
   it('waits for an in-flight maintenance operation before applying a custom path change', async () => {
     const custom = path.join(tempRoot, 'switched-helper.exe')
     await writeFile(custom, Buffer.from('switched custom helper'))
-    const mock = createMockOrca()
+    const mock = createMockOrca({ storage: { [HELPER_ENABLED_STORAGE_KEY]: true } })
     addSnapshotHost(mock)
     let releaseFetch: (() => void) | null = null
     const fetch = createFakeFetch(
@@ -1503,7 +1503,11 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
       spawn: spawn.spawn
     })
     const downloadPromise = mock.request('island.helper.download') as Promise<IslandActionResult>
+    // A second maintenance operation is started concurrently and rejected.
+    const redownloadPromise = mock.request('island.helper.redownload') as Promise<IslandActionResult>
     await waitFor(() => releaseFetch !== null)
+    const rejected = await redownloadPromise
+    expect(rejected.ok).toBe(false)
 
     mock.settingsStore.helperBinaryPath = custom
     await mock.triggerSettingsChange('helperBinaryPath')
@@ -1513,12 +1517,13 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
 
     releaseFetch!()
     const downloaded = await downloadPromise
-    expect(downloaded.ok).toBe(true)
+    // The download aborts on the new custom path and hands off to the path flow.
+    expect(downloaded.ok).toBe(false)
+    expect(downloaded.error).toContain('自定义 Helper 路径')
     await waitFor(
-      () => spawn.records.length === 2 && runtime.getState().helper.running
+      () => spawn.records.length === 1 && runtime.getState().helper.running
     )
-    expect(spawn.records[0].command).toBe(cacheFile())
-    expect(spawn.records[1].command).toBe(custom)
+    expect(spawn.records[0].command).toBe(custom)
     expect(runtime.getState().helper).toMatchObject({ source: 'custom', running: true })
     await runtime.dispose()
   })
@@ -1626,15 +1631,71 @@ describe('settings change listener', () => {
     await mock.triggerSettingsChange('helperBinaryPath')
     // Path switch waits for the non-exiting old child; no new process starts yet.
     await waitFor(() => first.kills.includes('SIGKILL'))
+    await waitFor(() => runtime.getState().helper.lastError?.code === 'stop_failed')
     expect(spawn.records).toHaveLength(1)
     expect(runtime.getState().helper.running).toBe(false)
+    expect(runtime.getState().helper.lastError?.message).toContain('自定义 Helper 路径')
 
     first.exit(null, 'SIGTERM')
-    await waitFor(() => runtime.getState().helper.pid === null)
+    // Once the old child really exits, the path flow retries once and auto-starts.
+    await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
+    expect(spawn.records[1].command).toBe(other)
+    expect(runtime.getState().helper).toMatchObject({ source: 'custom', running: true })
+    await runtime.dispose()
+  })
+
+  it('retries auto-start once after a tracked fatal child really exits', async () => {
+    const custom = path.join(tempRoot, 'auto-helper.exe')
+    await writeFile(custom, Buffer.from('helper bytes'))
+    const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child, index) => {
+      if (index === 0) {
+        child.autoExitOnStdinEnd = false
+        child.autoExitOnKill = false
+      }
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     const started = (await mock.request('island.helper.download')) as IslandActionResult
     expect(started.ok).toBe(true)
-    expect(spawn.records).toHaveLength(2)
-    expect(spawn.records[1].command).toBe(other)
+    const first: FakeChildType = spawn.records[0].child
+    first.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => runtime.getState().helper.phase === 'error')
+    await mock.request('island.toggle', { visible: false })
+    const togglePromise = mock.request('island.toggle', { visible: true }) as Promise<IslandActionResult>
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(spawn.records).toHaveLength(1)
+    first.exit(null, 'SIGTERM')
+    const toggled = await togglePromise
+    expect(toggled.ok).toBe(true)
+    await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
+    expect(spawn.records[1].command).toBe(custom)
+    expect(runtime.getState().helper.source).toBe('custom')
+    await runtime.dispose()
+  })
+
+  it('launches only one process when path change and enabling the island interleave', async () => {
+    const custom = path.join(tempRoot, 'interleaved-helper.exe')
+    await writeFile(custom, Buffer.from('interleaved helper'))
+    const mock = createMockOrca({
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true, [VISIBLE_STORAGE_KEY]: false }
+    })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    mock.settingsStore.helperBinaryPath = custom
+    const togglePromise = mock.request('island.toggle', { visible: true }) as Promise<IslandActionResult>
+    await mock.triggerSettingsChange('helperBinaryPath')
+    const toggled = await togglePromise
+    expect(toggled.ok).toBe(true)
+    await waitFor(() => runtime.getState().helper.running)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(spawn.records).toHaveLength(1)
+    expect(runtime.getState().helper).toMatchObject({ source: 'custom', running: true })
+    await runtime.dispose()
   })
 })
 

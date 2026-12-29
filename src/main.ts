@@ -1278,7 +1278,7 @@ export class AgentIslandRuntime {
   private lastAgentBurstAt = new Map<string, { at: number; entryId: string }>()
   private cliResolveError: unknown = null
   private actionInFlight: Promise<unknown> | null = null
-  private helperMaintenanceInFlight: Promise<unknown> | null = null
+  private helperMaintenanceInFlight = new Set<Promise<unknown>>()
 
   constructor(orca: OrcaWorkerApi, overrides: RuntimeOverrides = {}) {
     this.orca = orca
@@ -1724,28 +1724,53 @@ export class AgentIslandRuntime {
 
   private trackHelperMaintenance<T>(run: () => Promise<T>): Promise<T> {
     const promise = run()
-    this.helperMaintenanceInFlight = promise
+    this.helperMaintenanceInFlight.add(promise)
     const clear = (): void => {
-      if (this.helperMaintenanceInFlight === promise) this.helperMaintenanceInFlight = null
+      this.helperMaintenanceInFlight.delete(promise)
     }
     void promise.then(clear, clear)
     return promise
   }
 
+  private async waitForHelperMaintenanceIdle(): Promise<void> {
+    // Wait for every in-flight maintenance operation AND the manager's own
+    // maintenance flags before applying a path change.
+    while (this.helperMaintenanceInFlight.size > 0 || this.helper.isMaintenanceBusy) {
+      const pending = [...this.helperMaintenanceInFlight]
+      if (pending.length > 0) {
+        await Promise.allSettled(pending)
+        continue
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+
   private async handleCustomPathChanged(): Promise<void> {
     // Serialize path changes behind any in-flight download/redownload/cleanup/restart.
-    while (this.helperMaintenanceInFlight) {
-      try {
-        await this.helperMaintenanceInFlight
-      } catch {
-        // Re-check manager state after a failed maintenance operation.
-      }
-    }
+    await this.waitForHelperMaintenanceIdle()
     const before = this.helper.getStatus()
-    if (before.running || before.phase === 'starting') {
-      await this.helper.stop('custom-path-changed')
+    if (before.running || before.phase === 'starting' || this.helper.hasTrackedProcess) {
+      const stopped = await this.helper.stop('custom-path-changed')
+      if (this.helper.hasTrackedProcess) {
+        // Stop was not confirmed: wait once for the real exit, then retry once.
+        await this.helper.waitForTrackedProcessExit(5000)
+      }
+      if (this.helper.hasTrackedProcess) {
+        // Still tracked: keep the visible stop_failed state and do not start.
+        this.pushState('custom-path')
+        return
+      }
+      void stopped
     }
-    const status = await this.helper.detect()
+    let status = await this.helper.detect()
+    if (this.helper.hasTrackedProcess) {
+      await this.helper.waitForTrackedProcessExit(5000)
+      if (this.helper.hasTrackedProcess) {
+        this.pushState('custom-path')
+        return
+      }
+      status = await this.helper.detect()
+    }
     if (status.phase === 'ready' && this.helperEnabled && this.islandVisible) {
       const started = await this.helper.start()
       if (started.phase === 'running') {
@@ -1928,7 +1953,17 @@ export class AgentIslandRuntime {
     ) {
       return status
     }
+    if (this.helper.hasTrackedProcess) {
+      await this.helper.waitForTrackedProcessExit(5000)
+      status = this.helper.getStatus()
+      if (this.helper.hasTrackedProcess) return status
+    }
     if (status.phase !== 'ready') {
+      status = await this.helper.detect()
+    }
+    if (this.helper.hasTrackedProcess) {
+      await this.helper.waitForTrackedProcessExit(5000)
+      if (this.helper.hasTrackedProcess) return this.helper.getStatus()
       status = await this.helper.detect()
     }
     if (status.phase === 'ready') {

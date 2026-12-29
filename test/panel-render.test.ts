@@ -8,7 +8,10 @@ import {
   PANEL_SLOT_IDS,
   REMOTE_BOT_AVATAR_COLORS,
   itemRowSignature,
+  helperDownloadDisabled,
+  helperRedownloadDisabled,
   isHelperErrorForPanel,
+  isInvalidCustomPathCode,
   isHelperNotInstalled,
   keyedItemRowSnapshots,
   normalizePanelSectionHtml,
@@ -3446,6 +3449,52 @@ describe('Helper re-download and old-version cleanup UI (Issue #56)', () => {
     expect(header.summary).not.toBe('未安装 Helper')
     const html = renderHelper(state)
     expect(html).toContain('无法删除当前版本的 Helper 缓存')
+  })
+
+  it('does not treat custom_path_changed as an invalid custom path or not-installed', () => {
+    const changed = helperState(
+      cleanHelper({
+        phase: 'error',
+        running: false,
+        source: 'cache',
+        cached: true,
+        binaryPath: '/cache/0.2.4/helper.exe',
+        lastError: {
+          code: 'custom_path_changed',
+          title: '检测到新的自定义 Helper 路径',
+          message: '维护操作过程中设置了新的自定义 Helper 路径，已中止',
+          unsignedGuidance: false,
+          at: NOW
+        }
+      })
+    )
+    expect(isHelperNotInstalled(changed.helper)).toBe(false)
+    expect(isInvalidCustomPathCode('custom_path_changed')).toBe(false)
+    expect(isInvalidCustomPathCode('custom_path_missing')).toBe(true)
+    expect(isInvalidCustomPathCode('custom_path_not_executable')).toBe(true)
+    expect(helperDownloadDisabled(changed.helper, new Set())).toBe(false)
+    expect(helperRedownloadDisabled(changed.helper, new Set(), false)).toBe(false)
+
+    const invalid = helperState(
+      cleanHelper({
+        phase: 'error',
+        running: false,
+        source: 'custom',
+        cached: false,
+        customPath: '/missing/helper',
+        binaryPath: '/missing/helper',
+        lastError: {
+          code: 'custom_path_missing',
+          title: '自定义 Helper 路径不存在',
+          message: '自定义 Helper 路径不存在',
+          unsignedGuidance: false,
+          at: NOW
+        }
+      }),
+      '/missing/helper'
+    )
+    expect(isHelperNotInstalled(invalid.helper)).toBe(true)
+    expect(helperDownloadDisabled(invalid.helper, new Set())).toBe(true)
   })
 
   it('escapes old version names and tolerates malformed byte counts', () => {

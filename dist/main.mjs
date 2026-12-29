@@ -7477,6 +7477,113 @@ function describeError3(error, language = "zh-CN") {
   return clipText(String(error ?? t(language, "panel.unknownError")), 300);
 }
 
+// src/server-avatar.ts
+function stripRemotePrefix(label) {
+  const trimmed = String(label ?? "").trim();
+  const match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
+}
+function hashString(value) {
+  let hash = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    hash = hash * 31 + value.charCodeAt(i) >>> 0;
+  }
+  return hash;
+}
+function hslToHex(hue, saturation, lightness) {
+  const s = saturation / 100;
+  const l = lightness / 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hPrime = hue / 60;
+  const x = c * (1 - Math.abs(hPrime % 2 - 1));
+  const m = l - c / 2;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hPrime < 1) {
+    r = c;
+    g = x;
+  } else if (hPrime < 2) {
+    r = x;
+    g = c;
+  } else if (hPrime < 3) {
+    g = c;
+    b = x;
+  } else if (hPrime < 4) {
+    g = x;
+    b = c;
+  } else if (hPrime < 5) {
+    r = x;
+    b = c;
+  } else {
+    r = c;
+    b = x;
+  }
+  const channel = (value) => Math.round(Math.max(0, Math.min(1, value + m)) * 255).toString(16).padStart(2, "0");
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+function botInitialOf(name) {
+  const chars = Array.from(typeof name === "string" ? name.trim() : "");
+  return chars.length > 0 ? chars[0].toUpperCase() : "?";
+}
+function mixHash(hash) {
+  let value = hash >>> 0;
+  value ^= value >>> 16;
+  value = Math.imul(value, 2146121005) >>> 0;
+  value ^= value >>> 15;
+  value = Math.imul(value, 2221713035) >>> 0;
+  value ^= value >>> 16;
+  return value >>> 0;
+}
+function serverAvatarColor(serverKey) {
+  const value = typeof serverKey === "string" ? serverKey : "";
+  const mixed = mixHash(hashString(value));
+  const hue = mixed % 360;
+  const saturation = 55 + (mixed >>> 9) % 12;
+  const lightness = 38 + (mixed >>> 17) % 9;
+  return hslToHex(hue, saturation, lightness);
+}
+function selectorFromRemoteId(id) {
+  if (!id.startsWith("remote:")) return "";
+  const parts = id.split(":");
+  if (parts[1] === "bot" && parts.length >= 4) return parts[2] ?? "";
+  if (parts[1] === "agent" && parts.length >= 4) return parts[2] ?? "";
+  return "";
+}
+function remoteServerKeyForItem(item) {
+  if (item.kind !== "bot") return "";
+  const rawHostLabel = typeof item.hostLabel === "string" ? item.hostLabel.trim() : "";
+  const host = stripRemotePrefix(rawHostLabel);
+  if (host) return host;
+  const target = item.target;
+  if (target && target.type === "bot_chat") {
+    const environment = typeof target.environment === "string" ? target.environment.trim() : "";
+    if (environment) return environment;
+  }
+  const trimmedId = typeof item.id === "string" ? item.id.trim() : "";
+  if (trimmedId) {
+    if (trimmedId.startsWith("remote:")) return selectorFromRemoteId(trimmedId) || trimmedId;
+    if (rawHostLabel) return rawHostLabel;
+  }
+  return "";
+}
+function remotePlaceholderLabel(item) {
+  for (const candidate of [item.botName, item.agent, item.title, item.workspaceName]) {
+    const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+    if (trimmed) return trimmed;
+  }
+  return "Bot";
+}
+function remoteBotPlaceholder(item) {
+  const serverKey = remoteServerKeyForItem(item);
+  if (!serverKey) return null;
+  return {
+    text: botInitialOf(remotePlaceholderLabel(item)),
+    color: serverAvatarColor(serverKey),
+    serverKey
+  };
+}
+
 // src/item-rows.ts
 function isSemanticBotItem(item) {
   if (!item || typeof item !== "object") return false;
@@ -10261,7 +10368,7 @@ function sanitizeRemoteBotAvatars(raw) {
   }
   return out;
 }
-function stripRemotePrefix(label) {
+function stripRemotePrefix2(label) {
   const trimmed = String(label ?? "").trim();
   const match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed);
   return match ? match[1].trim() : trimmed;
@@ -10339,7 +10446,7 @@ function describeRemoteBotItem(item, metas = []) {
   const target = item.target;
   const targetSelector = target && "environment" in target && typeof target.environment === "string" && isValidEnvironmentSelector(target.environment.trim()) ? target.environment.trim() : "";
   const hostLabel = typeof item.hostLabel === "string" ? item.hostLabel.trim() : "";
-  const strippedHostLabel = stripRemotePrefix(hostLabel);
+  const strippedHostLabel = stripRemotePrefix2(hostLabel);
   const selector = targetSelector || parsed?.selector || (strippedHostLabel && isValidEnvironmentSelector(strippedHostLabel) ? strippedHostLabel : "");
   const botName = (typeof item.botName === "string" ? item.botName.trim() : "") || (parsed?.botName ? parsed.botName.trim() : "") || (item.title ? item.title.trim() : "") || "Bot";
   const rawServerName = strippedHostLabel || selector;
@@ -10365,12 +10472,22 @@ function describeRemoteBotItem(item, metas = []) {
     name: finalName,
     itemId: item.id
   });
+  const placeholder = remoteBotPlaceholder({ ...item, kind: "bot" });
+  const fallbackServerKey = stripRemotePrefix2(finalServerName || finalSelector);
+  const placeholderServerKey = placeholder?.serverKey || fallbackServerKey;
+  const placeholderText = placeholder?.text || botInitialOf(remotePlaceholderLabel(item));
+  const placeholderColor = placeholderServerKey ? placeholder?.color || serverAvatarColor(placeholderServerKey) : "";
   return {
     key,
     ...finalBotId ? { botId: finalBotId } : {},
     name: finalName,
     serverName: finalServerName,
     selector: finalSelector,
+    ...placeholderServerKey ? {
+      placeholderText,
+      placeholderColor,
+      placeholderServerKey
+    } : {},
     ...meta ? { meta } : {}
   };
 }
@@ -10427,6 +10544,11 @@ function remoteBotSummary(descriptor, visual) {
     name: descriptor.name,
     serverName: descriptor.serverName,
     selector: descriptor.selector,
+    ...descriptor.placeholderServerKey ? {
+      placeholderText: descriptor.placeholderText,
+      placeholderColor: descriptor.placeholderColor,
+      placeholderServerKey: descriptor.placeholderServerKey
+    } : {},
     ...descriptor.meta ? {
       autoAvatar: descriptor.meta.avatar ?? null,
       autoAvatarColor: descriptor.meta.avatarColor ?? null
@@ -11584,11 +11706,9 @@ var AgentIslandRuntime = class {
       item = applyBotAvatarFields(raw, record);
       if (!item.botName) item = { ...item, botName: record.name };
       const target = item.target;
-      if (!target || target.type === "workspace") {
-        const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id));
-        if (chatId) {
-          item = { ...item, target: { type: "bot_chat", bot: record.name, chatId } };
-        }
+      const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id));
+      if (chatId && (!target || target.type !== "bot_chat")) {
+        item = { ...item, target: { type: "bot_chat", bot: record.name, chatId } };
       }
     }
     return withBrandAvatarFallback(item);
@@ -11627,6 +11747,15 @@ var AgentIslandRuntime = class {
       });
       if (summaries.has(key)) continue;
       const visual = visualFor(key, meta.avatar, meta.avatarColor);
+      const metaServerName = (meta.server.name || meta.selector || "").trim() || meta.selector || "";
+      const metaPlaceholder = remoteBotPlaceholder({
+        id: `remote:bot:${meta.selector}:${meta.name}`,
+        kind: "bot",
+        title: "",
+        botName: meta.name,
+        hostLabel: metaServerName,
+        target: { type: "bot_chat", bot: meta.name, environment: meta.selector }
+      });
       summaries.set(
         key,
         remoteBotSummary(
@@ -11634,8 +11763,13 @@ var AgentIslandRuntime = class {
             key,
             ...meta.id ? { botId: meta.id } : {},
             name: meta.name,
-            serverName: (meta.server.name || meta.selector || "").trim() || meta.selector || "",
+            serverName: metaServerName,
             selector: meta.selector,
+            ...metaPlaceholder ? {
+              placeholderText: metaPlaceholder.text,
+              placeholderColor: metaPlaceholder.color,
+              placeholderServerKey: metaPlaceholder.serverKey
+            } : {},
             meta
           },
           visual
@@ -12329,7 +12463,7 @@ export {
   sanitizeRemoteBotAvatars,
   sanitizeStoredPosition,
   setRuntimeOverrides,
-  stripRemotePrefix,
+  stripRemotePrefix2 as stripRemotePrefix,
   toSnapshotItem,
   withBrandAvatarFallback
 };

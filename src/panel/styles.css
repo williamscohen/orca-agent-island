@@ -1554,15 +1554,11 @@ html.light .brand-mark {
 
 /* Remote Bot placeholders: stable server colour + Bot initial (same colour
    contract as the floating-island helper). */
-.item-avatar-remote-initial,
-.remote-bot-avatar-placeholder {
+.item-avatar-remote-initial {
   color: #fff;
   font-weight: 700;
   letter-spacing: 0.01em;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
-}
-
-.item-avatar-remote-initial {
   font-size: 10.5px;
 }
 
@@ -1625,6 +1621,13 @@ html.light .brand-mark {
   color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
   font-size: 15px;
   line-height: 1;
+}
+
+.remote-bot-avatar-preview.remote-bot-avatar-placeholder {
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
 }
 
 .remote-bot-avatar-preview .item-avatar-img {

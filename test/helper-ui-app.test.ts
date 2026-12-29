@@ -3445,3 +3445,220 @@ describe('helper app.js PR #50 review fixes (H3/H5/M1/M2/M4/M7/M8)', () => {
     expect(css).not.toContain('.row[data-priority="1"]')
   })
 })
+
+describe('helper app.js PR #50 round-2 review fixes (R2-H1, R2-M1, R2-M4, focus order)', () => {
+  it('R2-H1: a drag longer than 600ms still suppresses the click dispatched after pointerup', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toContainEqual({ type: 'drag_start' })
+    // Hold the drag well past the suppression window from threshold crossing.
+    app.clock.now += 750
+    app.pointerUp()
+    app.sent.length = 0
+    const trailingClick = { value: false }
+    app.capsule.dispatch('click', slotEvent(trailingClick))
+    expect(trailingClick.value).toBe(true)
+    expect(app.sent).toEqual([])
+    // A later click (suppression consumed) toggles normally.
+    app.capsule.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+  })
+
+  it('R2-H1: suppression window starts at release time and still expires after 600ms', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    app.pointerUp()
+    app.clock.now += 650
+    app.sent.length = 0
+    app.capsule.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+  })
+
+  it('R2-H1: a long drag that releases on a slot suppresses the slot jump too', () => {
+    const app = bootApp()
+    app.applyState(itemsPayload(app, [makeItem('slot-a')], { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    app.clock.now += 900
+    app.pointerUp()
+    app.sent.length = 0
+    const slot = app.capsule.querySelector('.slot')!
+    const click = { value: false }
+    slot.dispatch('click', slotEvent(click))
+    expect(click.value).toBe(true)
+    expect(app.sent).toEqual([])
+  })
+
+  it('R2-M1: native dock/position settle before pointerup keeps click suppression', () => {
+    const app = bootApp()
+    app.applyState(
+      makePayload(app, {
+        dockEdge: 'right',
+        position: { x: 10, y: 20 },
+        expanded: false,
+        visible: true
+      })
+    )
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
+    app.sent.length = 0
+    app.applyState(
+      makePayload(app, {
+        dockEdge: 'left',
+        position: { x: 200, y: 240 },
+        expanded: false,
+        visible: true
+      })
+    )
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: false },
+      { type: 'drag_end' }
+    ])
+    // Real pointerup arrives after the settle while dragging is already false.
+    app.clock.now += 800
+    app.pointerUp()
+    app.sent.length = 0
+    const click = { value: false }
+    app.capsule.dispatch('click', slotEvent(click))
+    expect(click.value).toBe(true)
+    expect(app.sent).toEqual([])
+  })
+
+  it('M4: keyboard/AT click (detail 0) is never consumed; blur clears suppression', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    app.pointerUp()
+    app.sent.length = 0
+    // detail === 0 marks keyboard/assistive activation: let it through.
+    app.capsule.dispatch('click', {
+      detail: 0,
+      preventDefault(): void {},
+      stopPropagation(): void {}
+    })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+
+    // Suppression left by a drag is cleared by blur (no click follows blur).
+    const app2 = bootApp()
+    app2.applyState(makePayload(app2, { expanded: true, visible: true }))
+    app2.sent.length = 0
+    app2.pointerDown()
+    app2.pointerMove(20, 10)
+    app2.windowEvent('blur', {})
+    app2.sent.length = 0
+    const click2 = { value: false }
+    app2.capsule.dispatch('click', slotEvent(click2))
+    // Not suppressed: the click handler ran (and toggled the expanded card).
+    expect(app2.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+  })
+
+  it('M1: capsule keydown ignores an overflow-button target and native overflow click still works', () => {
+    const app = bootApp()
+    const manyItems = Array.from({ length: 11 }, (_, index) =>
+      makeItem(`ov-${index}`, { title: `任务 ${index}` })
+    )
+    app.applyState(itemsPayload(app, manyItems, { expanded: false, visible: true }))
+    app.sent.length = 0
+    const overflow = app.capsule.querySelector('.overflow')!
+    const prevented = { value: false }
+    const stopped = { value: false }
+    app.capsule.dispatch('keydown', {
+      key: ' ',
+      target: overflow,
+      preventDefault: () => {
+        prevented.value = true
+      },
+      stopPropagation: () => {
+        stopped.value = true
+      }
+    })
+    expect(prevented.value).toBe(false)
+    expect(stopped.value).toBe(false)
+    expect(app.sent).toEqual([])
+    overflow.dispatch('click', { preventDefault(): void {}, stopPropagation(): void {} })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+  })
+
+  it('R2-M4: merged terminal→Bot snapshot rows keep the Agent SVG brand, then Bot fallback', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('merged-claude', {
+        kind: 'bot',
+        source: 'terminal',
+        agent: 'claude',
+        botName: 'Tao',
+        target: { type: 'bot_chat', bot: 'Tao', chatId: 'chat-1' }
+      }),
+      makeItem('merged-unknown', {
+        kind: 'bot',
+        source: 'terminal',
+        agent: 'mystery-agent',
+        botName: 'Tao',
+        target: { type: 'bot_chat', bot: 'Tao', chatId: 'chat-2' }
+      })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const rowFor = (id: string) =>
+      app.card.querySelectorAll('.row').find((row) => row.getAttribute('data-id') === id)!
+    const claudeAvatar = rowFor('merged-claude').querySelector('.row-avatar')!
+    expect(claudeAvatar.className).toContain('avatar-brand')
+    expect(claudeAvatar.querySelector('.avatar-glyph')?.innerHTML).toContain('<svg')
+    expect(claudeAvatar.className).not.toContain('avatar-bot-fallback')
+    const slotClaude = app.capsule
+      .querySelectorAll('.slot')
+      .find((slot) => slot.getAttribute('data-id') === 'merged-claude')!
+      .querySelector('.avatar')!
+    expect(slotClaude.className).toContain('avatar-brand')
+    const unknownAvatar = rowFor('merged-unknown').querySelector('.row-avatar')!
+    expect(unknownAvatar.className).toContain('avatar-bot-fallback')
+    expect(unknownAvatar.querySelector('.row-avatar')).toBeNull()
+    // Local regular Bot rows (source bot_item) keep the dedicated Bot glyph.
+    const app2 = bootApp()
+    app2.applyState(
+      itemsPayload(
+        app2,
+        [makeItem('regular-bot', { kind: 'bot', source: 'bot_item', agent: 'claude', botName: 'Local' })],
+        { expanded: true, visible: true }
+      )
+    )
+    expect(app2.card.querySelectorAll('.row')[0].querySelector('.row-avatar')!.className).toContain(
+      'avatar-bot-fallback'
+    )
+  })
+
+  it('Low: collapse moves focus to capsule before applying inert/aria-hidden', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    const row = app.card.querySelector('.row')!
+    row.focus()
+    let inertAtFocus: boolean | null = null
+    let ariaHiddenAtFocus: string | null = null
+    app.setFocusHook((element) => {
+      if (element === app.capsule) {
+        inertAtFocus = app.card.inert
+        ariaHiddenAtFocus = app.card.getAttribute('aria-hidden')
+      }
+    })
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    expect(inertAtFocus).toBe(false)
+    expect(ariaHiddenAtFocus).toBe('false')
+    expect(app.card.inert).toBe(true)
+    expect(app.card.getAttribute('aria-hidden')).toBe('true')
+    expect(app.document.activeElement).toBe(app.capsule)
+  })
+})

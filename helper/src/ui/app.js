@@ -1037,6 +1037,15 @@
           bg: colorForServer(serverKey)
         };
       }
+      /* A structured terminal Agent pane merged with a Bot chat arrives
+         normalized as kind:'bot' with source:'terminal'; keep its own Agent
+         SVG brand (matching the console panel) before the Bot fallback. */
+      if (item.source === 'terminal' && item.agent) {
+        var mergedBrand = brandSvgFor(item.agent);
+        if (mergedBrand) {
+          return { kind: 'brand', key: mergedBrand.key, svg: mergedBrand.svg };
+        }
+      }
       return { kind: 'bot-fallback' };
     }
     var brand = brandSvgFor(item.agent);
@@ -2098,27 +2107,34 @@
     // Keep the card mounted for compositing. The `hidden` boolean preserves
     // scroll-memory / state checks; native phase CSS controls visual hiding,
     // while aria-hidden and inert handle accessibility and focus isolation.
-    card.setAttribute('aria-hidden', state.expanded ? 'false' : 'true');
-    card.inert = !state.expanded;
+    // Capture the focused descendant and move focus to the capsule BEFORE
+    // applying inert/aria-hidden: a real engine may synchronously evict focus
+    // from an inert subtree, which would otherwise skip capsule.focus().
+    var activeInCard = null;
     if (!state.expanded && document.activeElement) {
       var active = document.activeElement;
       if (active === card || (typeof card.contains === 'function' && card.contains(active))) {
-        if (typeof active.blur === 'function') {
-          active.blur();
-        }
-        if (state.visible && capsule && typeof capsule.focus === 'function') {
+        activeInCard = active;
+      }
+    }
+    if (activeInCard) {
+      if (typeof activeInCard.blur === 'function') {
+        activeInCard.blur();
+      }
+      if (state.visible && capsule && typeof capsule.focus === 'function') {
+        try {
+          capsule.focus({ preventScroll: true });
+        } catch (err) {
           try {
-            capsule.focus({ preventScroll: true });
-          } catch (err) {
-            try {
-              capsule.focus();
-            } catch (fallbackErr) {
-              /* Focus is best-effort on teardown. */
-            }
+            capsule.focus();
+          } catch (fallbackErr) {
+            /* Focus is best-effort on teardown. */
           }
         }
       }
     }
+    card.setAttribute('aria-hidden', state.expanded ? 'false' : 'true');
+    card.inert = !state.expanded;
     if (state.expanded) {
       card.hidden = false;
       renderCard(snapshot, items);
@@ -2205,7 +2221,9 @@
       positionKey(nextPosition) !== dragStartPosition;
     if (edgeChangedDuringDrag || positionChangedDuringDrag) {
       var notifyEnd = dragStarted;
-      clearDragState();
+      /* Native settle can arrive before WebView pointerup; preserve and
+         refresh the click-suppression window for the trailing click. */
+      clearDragState(notifyEnd);
       if (notifyEnd) {
         send({ type: 'drag_end' });
       }
@@ -2296,7 +2314,10 @@
       return false;
     }
     if (event && event.detail === 0) {
-      /* Keyboard / assistive activation never comes from a drag release. */
+      /* Keyboard / assistive activation never comes from a drag release;
+         let it through and end the stale suppression window. */
+      suppressNextClick = false;
+      suppressNextClickUntil = 0;
       return false;
     }
     suppressNextClick = false;
@@ -2310,7 +2331,13 @@
   }
 
   function clearDragState(keepClickSuppression) {
-    if (keepClickSuppression !== true) {
+    if (keepClickSuppression === true) {
+      /* Start the one-shot click-suppression window at release time, not at
+         drag threshold crossing: a long drag must still swallow the click
+         browsers dispatch immediately after pointerup. */
+      suppressNextClick = true;
+      suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
+    } else {
       suppressNextClick = false;
       suppressNextClickUntil = 0;
     }
@@ -2389,6 +2416,11 @@
 
   function endDrag(event, keepClickSuppression) {
     if (!dragging) {
+      /* A native settle may have ended the drag before WebView pointerup;
+         refresh the pending click-suppression window at release time. */
+      if (keepClickSuppression === true && suppressNextClick) {
+        suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
+      }
       return;
     }
     if (

@@ -378,12 +378,22 @@ function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string
   if (isAvatarEmoji(item.avatarEmoji)) {
     return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`
   }
-  if (item.kind === 'bot') {
+  if (isSemanticBotItem(item)) {
     // Remote Bots without an override or auto avatar get a stable server-colour
     // + Bot-initial placeholder instead of an empty grey slot.
-    const placeholder = remoteBotPlaceholder(item)
+    const placeholder = remoteBotPlaceholder({ ...item, kind: 'bot' })
     if (placeholder) {
       return `<span class="item-avatar item-avatar-initial item-avatar-remote-initial" aria-hidden="true" style="background-color:${placeholder.color}">${escapeHtml(placeholder.text)}</span>`
+    }
+    if (isBrandKey && item.kind !== 'bot') {
+      const label = item.agent || item.botName || item.title || '?'
+      return `<span class="item-avatar item-avatar-brand-pending" aria-hidden="true">${escapeHtml(initialOf(label))}</span>`
+    }
+    // A semantic structured pane merged with a Bot chat keeps its own Agent
+    // SVG brand (matching the floating-island Helper) before Bot fallback.
+    if (item.source === 'terminal' && item.agent) {
+      const brand = renderAgentBrandSvg(item.agent, bgStyle)
+      if (brand) return brand
     }
     // Local Bots never fall back to a Coding Agent brand mark; use the
     // dedicated Bot glyph on a soft circular badge (theme-aware via CSS).
@@ -580,7 +590,7 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
       <div class="item-title-row">
         <span class="item-title">${escapeHtml(item.title || t(language, 'item.untitled'))}</span>
         <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state, language))}</span>
-        ${item.kind === 'bot' ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ''}</span>` : ''}
+        ${isSemanticBotItem(item) ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ''}</span>` : ''}
         ${item.hostLabel ? `<span class="badge" data-tone="neutral">${escapeHtml(t(language, 'item.remoteBadge', { host: item.hostLabel }))}</span>` : ''}
         ${unread ? `<span class="badge" data-tone="success">${escapeHtml(t(language, 'item.unread'))}</span>` : ''}
       </div>
@@ -1181,10 +1191,10 @@ function renderRemoteBotPreview(
   if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
     return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`
   }
-  const serverKey = stripRemotePrefix(bot.serverName || bot.selector || '')
+  const serverKey = bot.placeholderServerKey || stripRemotePrefix(bot.serverName || bot.selector || '')
   if (serverKey) {
-    const color = serverAvatarColor(serverKey)
-    const initial = botInitialOf(bot.name || 'Bot')
+    const color = bot.placeholderColor || serverAvatarColor(serverKey)
+    const initial = bot.placeholderText || botInitialOf(bot.name || 'Bot')
     return `<span class="remote-bot-avatar-preview remote-bot-avatar-placeholder" aria-hidden="true" style="background-color:${color}">${escapeHtml(initial)}</span>`
   }
   return renderBotFallbackGlyph('remote-bot-avatar-preview remote-bot-avatar-fallback')

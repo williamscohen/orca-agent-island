@@ -6028,4 +6028,200 @@ describe('Helper snapshot semantic Bot filter (H1)', () => {
     })
     expect(last.counts).toMatchObject({ total: 2, working: 1, done: 1, failed: 0, unreadDone: 1 })
   })
+  function taoWorkspaceData() {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    return {
+      workspaces: [
+        {
+          id: 'w1',
+          kind: 'worktree',
+          name: 'tao',
+          path: path.join(botsRoot, 'tao'),
+          branch: 'feat/x',
+          status: {
+            state: 'working',
+            unread: false,
+            terminalCount: 1,
+            lastActivityAt: clock.t - 1000
+          }
+        }
+      ],
+      agents: {},
+      sessions: []
+    }
+  }
+
+  const structuredPaneKey = (suffix: string) => `structured-agent-session-${UUID}:${suffix}`
+  const structuredTerminalId = `structured-agent-session-${UUID}:term-1`
+
+  it('R2-H2: structured Bot pane with terminalId from the initial event stays on the island (monitor on)', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: true,
+      withCliChats: true,
+      snapshotData: taoWorkspaceData()
+    })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = structuredPaneKey('pane-term-on')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    runtime.pushState('r2-h2-initial-term-on')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.terminalId === structuredTerminalId)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    expect(state.items.filter((row) => row.target?.type === 'bot_chat')).toHaveLength(1)
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: merged!.id,
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
+  it('R2-H2: structured Bot pane with terminalId stays on the island (monitor off) and plain terminal Agents with botName are excluded', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: false,
+      snapshotData: taoWorkspaceData()
+    })
+    const paneKey = structuredPaneKey('pane-term-off')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    // Counterexample: a plain terminal Agent in the Bot workspace gets a
+    // botName from the Bot record but keeps a terminal target and MUST stay off
+    // the floating island.
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey: 'plain-terminal-pane',
+      terminalId: 'term-plain',
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    runtime.pushState('r2-h2-initial-term-off')
+    const state = runtime.getState()
+    expect(state.botMonitor.enabled).toBe(false)
+    const structured = state.items.find((row) => row.terminalId === structuredTerminalId)
+    expect(structured).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const plain = state.items.find((row) => row.terminalId === 'term-plain')
+    expect(plain).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'terminal', workspaceId: 'w1', terminalId: 'term-plain' }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items.map((item) => item.id)).toEqual([structured!.id])
+    expect(last.items[0]).toMatchObject({ kind: 'bot', target: { type: 'bot_chat', bot: 'Tao', chatId: UUID } })
+  })
+
+  it('R2-H2: a later event that adds terminalId still keeps the structured Bot pane on the island (monitor on)', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: true,
+      withCliChats: true,
+      snapshotData: taoWorkspaceData()
+    })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = structuredPaneKey('pane-late-term-on')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    runtime.pushState('r2-h2-late-term-on')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
+  it('R2-H2: a later event that adds terminalId keeps the structured Bot pane (monitor off)', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: false,
+      snapshotData: taoWorkspaceData()
+    })
+    const paneKey = structuredPaneKey('pane-late-term-off')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    runtime.pushState('r2-h2-late-term-off')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
 })

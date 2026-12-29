@@ -4,8 +4,8 @@
 
 use std::io::{self, Write};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -305,6 +305,23 @@ fn left_button_down() -> bool {
     (state as u16 & 0x8000) != 0
 }
 
+/// Poll cadence: sample at 20 ms only while the island is shown and expanded,
+/// backing off to 250 ms when hidden, collapsed or dragging.
+const HOVER_POLL_ACTIVE_MS: u64 = 20;
+const HOVER_POLL_IDLE_MS: u64 = 250;
+
+fn hover_poll_active_for(shown: bool, expanded: bool) -> bool {
+    shown && expanded
+}
+
+fn hover_poll_interval_ms(active: bool) -> u64 {
+    if active {
+        HOVER_POLL_ACTIVE_MS
+    } else {
+        HOVER_POLL_IDLE_MS
+    }
+}
+
 /// Pure helper shared by the Windows hover poller and its unit tests: feed a
 /// global cursor/button sample into the click-outside collapse state machine.
 fn hover_poll_transition(
@@ -337,6 +354,7 @@ struct WinApp {
     drag_scheduler: DragTickScheduler,
     native_hover: NativeHoverTracker,
     webview_pointer_pressed: bool,
+    hover_polling_active: Arc<AtomicBool>,
 }
 
 fn build_webview(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Result<WebView, String> {
@@ -467,6 +485,7 @@ impl WinApp {
         if self.drag.is_some() {
             // Cursor-tracked drag owns the window position and size until it
             // finishes; syncing layout here would snap the island back.
+            self.hover_polling_active.store(false, Ordering::Relaxed);
             return;
         }
         let should_show = self.engine.state.should_show();
@@ -534,6 +553,10 @@ impl WinApp {
             }
             self.last_rect = None;
         }
+        self.hover_polling_active.store(
+            hover_poll_active_for(self.shown, self.engine.state.expanded),
+            Ordering::Relaxed,
+        );
     }
 
     fn rebuild_webview(&mut self, now: f64) {
@@ -559,6 +582,7 @@ impl WinApp {
     /// button is released or the 30s safety timeout ends.
     fn start_drag(&mut self) {
         self.native_hover.reset();
+        self.hover_polling_active.store(false, Ordering::Relaxed);
         if self.drag.is_some() {
             return;
         }
@@ -840,12 +864,15 @@ pub fn run() -> ! {
             }
         });
     }
+    let hover_polling_active = Arc::new(AtomicBool::new(false));
     {
-        // 20 ms global cursor/button sampler for click-outside collapse while
-        // the card is expanded (same cadence as macOS).
+        // Global cursor/button sampler gated like macOS: 20 ms only while the
+        // island is shown and expanded, 250 ms while hidden/collapsed/dragging.
         let hover_proxy = proxy.clone();
+        let active_flag = Arc::clone(&hover_polling_active);
         thread::spawn(move || loop {
-            thread::sleep(Duration::from_millis(20));
+            let active = active_flag.load(Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(hover_poll_interval_ms(active)));
             if hover_proxy.send_event(UserEvent::HoverPoll).is_err() {
                 break;
             }
@@ -943,6 +970,7 @@ pub fn run() -> ! {
         drag_scheduler: DragTickScheduler::new(),
         native_hover: NativeHoverTracker::new(),
         webview_pointer_pressed: false,
+        hover_polling_active,
     };
 
     // Optional local preview: show an idle island without waiting for a worker.
@@ -1067,5 +1095,14 @@ mod tests {
             None,
             "a fresh press on the boundary is inside, not outside"
         );
+    }
+    #[test]
+    fn hover_poll_cadence_is_gated_by_shown_and_expanded() {
+        assert!(hover_poll_active_for(true, true));
+        assert!(!hover_poll_active_for(true, false));
+        assert!(!hover_poll_active_for(false, true));
+        assert!(!hover_poll_active_for(false, false));
+        assert_eq!(hover_poll_interval_ms(true), 20);
+        assert_eq!(hover_poll_interval_ms(false), 250);
     }
 }

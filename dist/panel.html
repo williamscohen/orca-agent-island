@@ -1561,15 +1561,11 @@ html.light .brand-mark {
 
 /* Remote Bot placeholders: stable server colour + Bot initial (same colour
    contract as the floating-island helper). */
-.item-avatar-remote-initial,
-.remote-bot-avatar-placeholder {
+.item-avatar-remote-initial {
   color: #fff;
   font-weight: 700;
   letter-spacing: 0.01em;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
-}
-
-.item-avatar-remote-initial {
   font-size: 10.5px;
 }
 
@@ -1632,6 +1628,13 @@ html.light .brand-mark {
   color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
   font-size: 15px;
   line-height: 1;
+}
+
+.remote-bot-avatar-preview.remote-bot-avatar-placeholder {
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
 }
 
 .remote-bot-avatar-preview .item-avatar-img {
@@ -4711,10 +4714,18 @@ html.light .brand-mark {
     if (isAvatarEmoji(item.avatarEmoji)) {
       return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`;
     }
-    if (item.kind === "bot") {
-      const placeholder = remoteBotPlaceholder(item);
+    if (isSemanticBotItem(item)) {
+      const placeholder = remoteBotPlaceholder({ ...item, kind: "bot" });
       if (placeholder) {
         return `<span class="item-avatar item-avatar-initial item-avatar-remote-initial" aria-hidden="true" style="background-color:${placeholder.color}">${escapeHtml(placeholder.text)}</span>`;
+      }
+      if (isBrandKey && item.kind !== "bot") {
+        const label2 = item.agent || item.botName || item.title || "?";
+        return `<span class="item-avatar item-avatar-brand-pending" aria-hidden="true">${escapeHtml(initialOf(label2))}</span>`;
+      }
+      if (item.source === "terminal" && item.agent) {
+        const brand = renderAgentBrandSvg(item.agent, bgStyle);
+        if (brand) return brand;
       }
       return renderBotFallbackGlyph("item-avatar item-avatar-bot-fallback");
     }
@@ -4871,7 +4882,7 @@ html.light .brand-mark {
       <div class="item-title-row">
         <span class="item-title">${escapeHtml(item.title || t(language, "item.untitled"))}</span>
         <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state, language))}</span>
-        ${item.kind === "bot" ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ""}</span>` : ""}
+        ${isSemanticBotItem(item) ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ""}</span>` : ""}
         ${item.hostLabel ? `<span class="badge" data-tone="neutral">${escapeHtml(t(language, "item.remoteBadge", { host: item.hostLabel }))}</span>` : ""}
         ${unread ? `<span class="badge" data-tone="success">${escapeHtml(t(language, "item.unread"))}</span>` : ""}
       </div>
@@ -5300,10 +5311,10 @@ html.light .brand-mark {
     if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
       return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`;
     }
-    const serverKey = stripRemotePrefix(bot.serverName || bot.selector || "");
+    const serverKey = bot.placeholderServerKey || stripRemotePrefix(bot.serverName || bot.selector || "");
     if (serverKey) {
-      const color = serverAvatarColor(serverKey);
-      const initial = botInitialOf(bot.name || "Bot");
+      const color = bot.placeholderColor || serverAvatarColor(serverKey);
+      const initial = bot.placeholderText || botInitialOf(bot.name || "Bot");
       return `<span class="remote-bot-avatar-preview remote-bot-avatar-placeholder" aria-hidden="true" style="background-color:${color}">${escapeHtml(initial)}</span>`;
     }
     return renderBotFallbackGlyph("remote-bot-avatar-preview remote-bot-avatar-fallback");

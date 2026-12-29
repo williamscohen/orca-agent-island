@@ -35,7 +35,7 @@ src/platform/stub.rs 其他平台（Linux 等）无窗口 stub，仅用于单测
 ```bash
 cd helper
 
-cargo test --locked                # 175 个 Rust 单测（当前 Windows 本地，含 win.rs 平台测试；macOS/Linux 由 CI 矩阵验证）
+cargo test --locked                # 176 个 Rust 单测（当前 Windows 本地，含 win.rs 平台测试；macOS/Linux 由 CI 矩阵验证）
 cargo fmt --all -- --check
 cargo build --release --locked     # 当前平台 Release 构建
 ```
@@ -97,7 +97,7 @@ node scripts/helper-smoke.mjs path/to/orca-agent-island-helper  # 指定二进�
 
 - 协议输入全部按不可信数据校验：未知字段忽略，非法 JSON / 未知 `type` / 字段不合法 / 超长行丢弃且不退出；不执行任何外部命令或网络请求。
 - 页面只处理已经过 `escape_script_json` 转义的状态 JSON；DOM 渲染使用 `textContent`（品牌 SVG 常量除外，为静态编译内容），不拼接 HTML；状态脚本与资源均内嵌，无 `http(s)`、`fetch`、XHR、WebSocket 或 `xmlns`/外链（`ui.rs` 单测会扫描）；10 个原版 SVG 品牌图形是 `app.js` 内的静态常量（与 `src/agent-brand-data.json` 路径/颜色一致，清爽中性圆底 + `currentColor`/原版品牌色），其余 35 个原版 PNG 品牌标由 Worker 以 `brand:<key>` 键通过既有 `avatar` 消息下发，WebView 仅接受严格校验的 PNG/WebP data URI 并按 68% `object-fit: contain` 渲染；Bot 真实头像仍保持满铺 `object-fit: cover`。
-- WebView IPC 命令白名单：`ready / heartbeat / hover / pointer_press / drag_start / drag_end / jump / dismiss / dismiss_all`（另含 v0.2.3 起的 `reduced_motion` / `frame_applied`）；`hover` 仅由点击/键盘/溢出切换触发并带 `manual:true`（不再有悬停展开），`pointer_press` 的 `pressed` 必须为布尔值否则忽略；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息；拖拽真正启动后状态清理会补发 `drag_end`。悬浮岛只显示语义 Bot 行（Worker 侧已按 `target.type === 'bot_chat'` + `botName` 等语义判定过滤并统一规范为 `kind: 'bot'`，UI 再按 `kind === 'bot'` 防御性过滤），按状态分组为「待你确认 → 等待中（中性色）→ 进行中 → 已完成/失败（默认折叠）」，行内二级信息在行下方展开。
+- WebView IPC 命令白名单：`ready / heartbeat / hover / pointer_press / drag_start / drag_end / jump / dismiss / dismiss_all`（另含 v0.2.3 起的 `reduced_motion` / `frame_applied`）；`hover` 由点击/键盘/溢出/点击卡片外触发并带 `manual:true`（不再有悬停展开），仅拖拽越过阈值和窗口 `blur` 发送不带 `manual` 的 `{ hovered: false }`，`pointer_press` 的 `pressed` 必须为布尔值否则忽略；`jump` 与 `dismiss` 的 `itemId` 长度上限 512，Engine 只对当前快照中合法条目生成跳转/清除消息；拖拽真正启动后状态清理会补发 `drag_end`。悬浮岛只显示语义 Bot 行（Worker 侧已按 `target.type === 'bot_chat'` + `botName` 等语义判定过滤并统一规范为 `kind: 'bot'`，UI 再按 `kind === 'bot'` 防御性过滤），按状态分组为「待你确认 → 等待中（中性色）→ 进行中 → 已完成/失败（默认折叠）」，行内二级信息在行下方展开。
 - `stdin` 读到 EOF 立即退出并清理全局钩子；`shutdown` 消息使进程正常退出；WebView 心跳 2 s，8 s 无心跳或 10 s 页面未就绪触发重建（300 ms → 1000 ms 退避，最多连续 4 次后上报 `error { fatal: true }` 并退出）。
 
 ## 已知限制

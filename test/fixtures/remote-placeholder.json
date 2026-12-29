@@ -77,7 +77,7 @@
     {
       "name": "only target.environment identifies the server",
       "item": {
-        "id": "remote:bot:remote-e:Beta",
+        "id": "local-bot-r2-environment-only",
         "kind": "bot",
         "source": "bot_item",
         "botName": "Beta",

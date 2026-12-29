@@ -233,6 +233,10 @@ export interface RemoteBotSummary {
   effectiveAvatarKey?: string
   effectiveAvatarBg?: string
   effectiveAvatarEmoji?: string
+  /** Shared placeholder identity for remote Bots without an effective avatar. */
+  placeholderText?: string
+  placeholderColor?: string
+  placeholderServerKey?: string
   hasOverride: boolean
 }
 

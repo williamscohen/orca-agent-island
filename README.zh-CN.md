@@ -53,7 +53,7 @@ v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数�
 - **v0.2.0 Helper 与面板行为**：
   - **贴边吸附与零位移展开**：停靠或磁性吸附的边缘会把该侧阴影边距收拢为贴边内边距，使胶囊与工作区边缘齐平；展开卡片（v0.2.0–v0.2.3 为悬停、v0.2.4 起为点击）时保持胶囊屏幕坐标不变（零位移）；卡片列表在状态推送期间保留 `.card-list` 节点与滚动偏移，不再回到顶部；未变化的状态推送在重绘前去重。
   - **macOS Dock 行为**：Helper 以辅助应用（`NSApplicationActivationPolicyAccessory`）运行并隐藏 Dock 图标（`set_dock_visibility(false)`），在 tao delegate 运行后重新断言 `Accessory` 策略，因此 Dock 中不会出现通用 `exec` 图标；拖拽轮询与定时器保持协作，拖动更平滑。
-  - **Remote Orca Server 监控**：只读调用 `orca worktree ps --environment <selector> --json`，把配对的 Remote Orca Server 工作区、远程 Agent 与远程 Bot Home 工作区投影为带服务器标识的常规悬浮岛条目；远程 Bot 条目可聚焦或打开其本地桌面 Bot 窗口；`enableRemoteMonitor`（默认 `true`）控制远程轮询，失败时静默降级。远程 Bot 可从离线本地吉祥物目录手动选择头像与可选 `#rrggbb` 背景（按 Bot 持久化到 `storage:own` 的 `remoteBotAvatars`），无可用头像的 Bot 回退到专属内联 Bot 图形而非 Agent 品牌图标。
+  - **Remote Orca Server 监控**：只读调用 `orca worktree ps --environment <selector> --json`，把配对的 Remote Orca Server 工作区、远程 Agent 与远程 Bot Home 工作区投影为带服务器标识的常规悬浮岛条目；远程 Bot 条目可聚焦或打开其本地桌面 Bot 窗口；`enableRemoteMonitor`（默认 `true`）控制远程轮询，失败时静默降级。远程 Bot 可从离线本地吉祥物目录手动选择头像与可选 `#rrggbb` 背景（按 Bot 持久化到 `storage:own` 的 `remoteBotAvatars`），无可用头像的 Bot 回退到稳定的「服务器色 + Bot 名首字母」占位（v0.2.4，Issue #46）而非 Agent 品牌图标。
   - **统一排序与胶囊历史窗口**：Worker 与 Helper 共用一套基于真实活动时间戳的确定性排序；`sortMode` 默认 `status-recent`（另支持 `unread-first`、`recent`），`capsuleHistoryWindow` 控制悬浮胶囊中已读完工条目的保留时长（默认 `24h`，另支持 `7d`、`all`）。
   - **离线四语言界面**：控制台面板、状态栏、桌面通知与悬浮岛 Helper 可在 `en`、`zh-CN`、`ko`、`ja` 之间离线切换（设置项 `language`，默认 `zh-CN`）；Worker 向 Helper 下发 `config.language`，面板本地缓存选择并由 `island.settings.update` 持久化。
   - **控制台顶栏标识**：控制台顶栏使用自定义内联 Agent Island SVG 标识（无外部资源、无 `xmlns`、无旧版悬浮岛图形）。
@@ -67,7 +67,7 @@ v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数�
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与点击展开的分组卡片 UI：
   - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
   - 胶囊按 `dockEdge` 停靠左 / 右（垂直居中）或上 / 下（水平居中，默认 `right`，`bottom` 贴底居中、卡片向上展开），也可从胶囊/槽位任意位置自由拖拽到屏幕任意位置（4 px 启动阈值，松手或 30 秒超时后钳制到所在显示器工作区并上报 `dock_moved { edge, x, y }`）；松手时按自由拖拽落点智能定边（`settle_free_drag`）：落在顶部/底部 96 px（乘 DPI 缩放）横带内且比左右更近则切换水平 `top`/`bottom`，否则按屏幕左右半区保持垂直 `left`/`right`；换向时保留落点的水平中心或垂直中心（贴近边缘时保留侧边位置，切到底部时对齐原底边），**绝不强制回弹到屏幕中心**。自由位置持久化到 `storage:own` 的 `islandPosition`，重启/显示器移除后钳制到最近或主显示器工作区，面板“重置居中”或用户主动更改 `dockEdge` 可恢复边缘居中（拖拽触发的 `dock_moved` 设置回写不会误清自由位置）。展开卡片时保持胶囊屏幕坐标不变，按胶囊中心相对工作区中心自动选择卡片在左/右/上/下哪一侧（底部贴边时卡片向上展开）。双端均使用光标跟踪与非阻塞事件循环轮询（16 ms `WaitUntil`，Windows/macOS 均不阻塞主事件循环），不依赖易竞态的窗口原生拖拽；多显示器与混合 DPI 下按包含光标/目标点的显示器工作区（不含任务栏/Dock）定位，Windows WebView2 以物理像素显式重设尺寸。
-  - 显示缩放：设置项 `islandScale`（0.6–1.3，0.01 精度，默认 0.8，面板滑块 `step=1` 实时调节且不静默取整）；同一份 `ScaledMetrics` 用于窗口布局尺寸与内嵌 UI 的 CSS 变量/卡片尺寸，0.8 参考比例下胶囊厚度 48、槽 36、头像 28、徽标 13、卡片 286×286，0.6/0.8/1.0/1.3 单调缩放且不裁切。窗口四周阴影透明边距 `SHADOW_PAD` 固定为 16 逻辑像素（不随 UI 缩放缩小）；内联 CSS 的阴影最大传播范围严格小于该值、移除 `backdrop-filter` 并提高表面不透明度，溢出按钮盒与槽位尺寸对齐，避免卡片阴影与控件在窗口边缘被裁切。
+  - 显示缩放：设置项 `islandScale`（0.6–1.3，0.01 精度，默认 0.8，面板滑块 `step=1` 实时调节且不静默取整）；同一份 `ScaledMetrics` 用于窗口布局尺寸与内嵌 UI 的 CSS 变量/卡片尺寸，0.8 参考比例下胶囊厚度 48、槽 36、头像 28、徽标 13、卡片 370×482，0.6/0.8/1.0/1.3 单调缩放且不裁切。窗口四周阴影透明边距 `SHADOW_PAD` 固定为 16 逻辑像素（不随 UI 缩放缩小）；内联 CSS 的阴影最大传播范围严格小于该值、移除 `backdrop-filter` 并提高表面不透明度，溢出按钮盒与槽位尺寸对齐，避免卡片阴影与控件在窗口边缘被裁切。
   - 严格逐字段实现 `docs/protocol.md`（256 KiB 行上限、CRLF 剥离、空行忽略、未知字段忽略、非法消息丢弃不退出），首条 stdout 消息为 `ready`。
   - WebView 心跳（2 s）、页面就绪超时（10 s）与进程失败看门狗：自动重建并退避，多次失败后上报 `error { fatal: true }`。
   - 不监听端口、无外链、无遥测；不打包 Chromium。
@@ -191,7 +191,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（804 个用例，24 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（818 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -209,7 +209,7 @@ npm run verify
 ```bash
 cd helper
 
-# Rust 单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描及平台测试；Windows 本地 175 个用例，macOS/Linux 由 CI 矩阵运行）
+# Rust 单测（协议/状态/布局/引擎/Orca 识别/拖拽/UI 资源扫描及平台测试；Windows 本地 176 个用例，macOS/Linux 由 CI 矩阵运行）
 cargo test --locked
 
 # 格式检查
@@ -518,7 +518,7 @@ v0.1.0、v0.1.1、v0.2.0、v0.2.1 与 v0.2.3 的 Helper 二进制**未做 Window
 - **Windows 悬浮岛点击激活**：已通过 `WS_EX_NOACTIVATE`、`WS_EX_TOOLWINDOW`、子类化拦截 `WM_MOUSEACTIVATE` 与 `ShowWindow(SW_SHOWNOACTIVATE)` 尽量防止抢焦点；WebView2 子窗口在部分系统上仍可能短暂获得焦点，若出现可在实机反馈。
 - **Bot 监控依赖本机 `orca` CLI**：找不到 CLI、未登录或命令失败时，`botMonitor.lastError` 会展示原因，其余功能不受影响。
 - **历史会话字段**：`agent.listSessions` 需要 host API 1.9；旧版 Orca 上 Token / 消息数显示为 `—`。
-- **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响 Agent/Bot 条目展示；远程 Bot 优先使用手动设置的吉祥物覆盖，未设置时回退到专属内联 Bot 图形。
+- **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响 Agent/Bot 条目展示；远程 Bot 优先使用手动设置的吉祥物覆盖，未设置时回退到稳定的「服务器色 + Bot 名首字母」占位。
 - **远程监控依赖本机 `orca` CLI 与配对的 Remote Orca Server 连接**：`orca worktree ps --environment <selector>` 失败时本地 Agent/Bot 监控仍正常工作并静默降级；远程 Bot 本地桌面窗口通过 `orca window list` 匹配，匹配不到时会回退到打开新的本地 Bot 窗口。
 - **原版品牌图标与商标**：10 个 SVG 图形与 35 个 PNG 文件均来自 MIT 许可的 `stablyai/orca` 图标集（见 [`assets/agent-icons/NOTICE.md`](assets/agent-icons/NOTICE.md)）；第三方名称、商标与图标归各原品牌所有，仅用于标识对应 Coding Agent。`openclaude` 按 Orca 行为归一化到 Claude SVG（其 PNG 素材仍随包保留）；OMP 使用纯品牌紫填充而非 gradient id，避免多实例 DOM 冲突；35 个 PNG 均在构建期离线嵌入（单个 ≤16 KiB，运行时不扫盘）。
 - **固定 16px 阴影边距**：窗口透明边距固定为 16 逻辑像素且不随 UI 缩放缩小；布局与 CSS 单测已验证阴影传播范围在其内，真实桌面观感仍建议手动确认。

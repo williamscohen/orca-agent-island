@@ -805,6 +805,12 @@ mod tests {
         let cases = fixture["cases"].as_array().expect("cases");
         assert!(!cases.is_empty());
         for case in cases {
+            let expected = case["expected"]
+                .as_object()
+                .expect("expected golden object");
+            assert!(expected["serverKey"].is_string());
+            assert!(expected["text"].is_string());
+            assert!(expected["color"].is_string());
             let mut item = case["item"].as_object().expect("item object").clone();
             item.entry("state").or_insert_with(|| json!("working"));
             item.entry("unread").or_insert_with(|| json!(false));
@@ -833,6 +839,24 @@ mod tests {
                 "case {} hostLabel",
                 case["name"]
             );
+            if src.get("hostLabel").and_then(|v| v.as_str()).is_none() {
+                // Environment-only fixture case: the id intentionally carries
+                // no server clue, so only target.environment can produce the
+                // expected server key.
+                let env = out["target"].get("environment").and_then(|v| v.as_str());
+                assert_eq!(
+                    env,
+                    expected["serverKey"].as_str(),
+                    "case {} environment-only serverKey",
+                    case["name"]
+                );
+                let id = out.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                assert!(
+                    !id.contains("remote-e"),
+                    "case {} id must not encode the server",
+                    case["name"]
+                );
+            }
             assert_eq!(
                 out.get("botName").and_then(|v| v.as_str()),
                 src.get("botName").and_then(|v| v.as_str()),

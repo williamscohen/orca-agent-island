@@ -2,9 +2,11 @@
 //!
 //! Issue #47 removed hover-to-expand: moving the cursor over the collapsed
 //! capsule must never open the card on either platform. Both backends sample
-//! the global cursor/primary button every 20 ms and use this tracker to
-//! collapse an expanded card when the user performs a fresh primary click
-//! outside the panel (a click that never reaches the inert WebView).
+//! the global cursor/primary button periodically (20 ms while the island is
+//! visible/expanded, backing off to 250 ms when hidden, collapsed or
+//! dragging) and use this tracker to collapse an expanded card when the user
+//! performs a fresh primary click outside the panel (a click that never
+//! reaches the inert WebView).
 //!
 //! Platform differences: macOS additionally supports keyboard activation
 //! (`tabindex` + `Enter`/`Space` expand, `Esc` collapse); Windows is
@@ -129,6 +131,33 @@ mod tests {
             145.0,
             300.0,
             rect(100.0, 200.0, 0.0, 277.0)
+        ));
+        assert!(!point_inside_bounds(
+            145.0,
+            300.0,
+            rect(100.0, 200.0, 90.0, 0.0)
+        ));
+        assert!(!point_inside_bounds(
+            145.0,
+            300.0,
+            rect(100.0, 200.0, -10.0, 277.0)
+        ));
+        assert!(!point_inside_bounds(
+            145.0,
+            300.0,
+            rect(100.0, 200.0, 90.0, f64::INFINITY)
+        ));
+        assert!(!point_inside_bounds(f64::INFINITY, 300.0, bounds));
+        assert!(!point_inside_bounds(145.0, f64::NEG_INFINITY, bounds));
+        assert!(!point_inside_bounds(
+            145.0,
+            300.0,
+            RectBounds {
+                x: f64::NAN,
+                y: 200.0,
+                width: 90.0,
+                height: 277.0,
+            }
         ));
     }
 

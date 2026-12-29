@@ -50,6 +50,12 @@ import {
   type OrcaCli
 } from './cli'
 import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
+import {
+  botInitialOf,
+  remoteBotPlaceholder,
+  remotePlaceholderLabel,
+  serverAvatarColor
+} from './server-avatar'
 import { isSemanticBotItem } from './item-rows'
 import { helperSummary, normalizeLanguage, t, type MessageKey } from './i18n'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
@@ -277,6 +283,9 @@ export interface RemoteBotItemDescriptor {
   name: string
   serverName: string
   selector: string
+  placeholderText?: string
+  placeholderColor?: string
+  placeholderServerKey?: string
   meta?: DiscoveredRemoteBot
 }
 
@@ -434,12 +443,28 @@ export function describeRemoteBotItem(
         name: finalName,
         itemId: item.id
       })
+  // Preview identity must match the row/Helper placeholder exactly: use the
+  // shared label/server-key derivation rather than summary-only name fallbacks.
+  const placeholder = remoteBotPlaceholder({ ...item, kind: 'bot' })
+  const fallbackServerKey = stripRemotePrefix(finalServerName || finalSelector)
+  const placeholderServerKey = placeholder?.serverKey || fallbackServerKey
+  const placeholderText = placeholder?.text || botInitialOf(remotePlaceholderLabel(item))
+  const placeholderColor = placeholderServerKey
+    ? placeholder?.color || serverAvatarColor(placeholderServerKey)
+    : ''
   return {
     key,
     ...(finalBotId ? { botId: finalBotId } : {}),
     name: finalName,
     serverName: finalServerName,
     selector: finalSelector,
+    ...(placeholderServerKey
+      ? {
+          placeholderText,
+          placeholderColor,
+          placeholderServerKey
+        }
+      : {}),
     ...(meta ? { meta } : {})
   }
 }
@@ -517,6 +542,9 @@ function remoteBotSummary(
     name: string
     serverName: string
     selector: string
+    placeholderText?: string
+    placeholderColor?: string
+    placeholderServerKey?: string
     meta?: DiscoveredRemoteBot
   },
   visual: RemoteBotVisual
@@ -527,6 +555,13 @@ function remoteBotSummary(
     name: descriptor.name,
     serverName: descriptor.serverName,
     selector: descriptor.selector,
+    ...(descriptor.placeholderServerKey
+      ? {
+          placeholderText: descriptor.placeholderText,
+          placeholderColor: descriptor.placeholderColor,
+          placeholderServerKey: descriptor.placeholderServerKey
+        }
+      : {}),
     ...(descriptor.meta
       ? {
           autoAvatar: descriptor.meta.avatar ?? null,
@@ -2051,11 +2086,13 @@ export class AgentIslandRuntime {
       item = applyBotAvatarFields(raw, record)
       if (!item.botName) item = { ...item, botName: record.name }
       const target = item.target
-      if (!target || target.type === 'workspace') {
-        const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id))
-        if (chatId) {
-          item = { ...item, target: { type: 'bot_chat', bot: record.name, chatId } }
-        }
+      // A structured Bot pane keeps its structured-agent-session chat id even
+      // when AgentTracker also gives it a terminalId (initial or upgraded
+      // target). Promote terminal/workspace targets to bot_chat so semantic
+      // Bot filtering never drops an active Bot session from the island.
+      const chatId = botChatIdFromPane(item, this.tracker.getEntryPaneKey(raw.id))
+      if (chatId && (!target || target.type !== 'bot_chat')) {
+        item = { ...item, target: { type: 'bot_chat', bot: record.name, chatId } }
       }
     }
     // Agents without a Bot avatar get their original PNG brand mark (SVG brand
@@ -2103,6 +2140,15 @@ export class AgentIslandRuntime {
       })
       if (summaries.has(key)) continue
       const visual = visualFor(key, meta.avatar, meta.avatarColor)
+      const metaServerName = (meta.server.name || meta.selector || '').trim() || meta.selector || ''
+      const metaPlaceholder = remoteBotPlaceholder({
+        id: `remote:bot:${meta.selector}:${meta.name}`,
+        kind: 'bot',
+        title: '',
+        botName: meta.name,
+        hostLabel: metaServerName,
+        target: { type: 'bot_chat', bot: meta.name, environment: meta.selector }
+      })
       summaries.set(
         key,
         remoteBotSummary(
@@ -2110,8 +2156,15 @@ export class AgentIslandRuntime {
             key,
             ...(meta.id ? { botId: meta.id } : {}),
             name: meta.name,
-            serverName: (meta.server.name || meta.selector || '').trim() || meta.selector || '',
+            serverName: metaServerName,
             selector: meta.selector,
+            ...(metaPlaceholder
+              ? {
+                  placeholderText: metaPlaceholder.text,
+                  placeholderColor: metaPlaceholder.color,
+                  placeholderServerKey: metaPlaceholder.serverKey
+                }
+              : {}),
             meta
           },
           visual

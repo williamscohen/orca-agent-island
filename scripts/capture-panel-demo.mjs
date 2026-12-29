@@ -35,26 +35,10 @@ const helperCssPath = join(helperDir, 'styles.css');
 const helperJsPath = join(helperDir, 'app.js');
 const brandDataPath = join(root, 'src', 'agent-brand-data.json');
 const brandPngPath = join(root, 'src', 'agent-brand-icons.generated.json');
-const manifestSourcePath = join(root, 'src', 'helper-manifest.ts');
 
 const DEMO_NOW = 1_700_000_100_000;
 const BOT_AVATAR_KEY = 'cartoon:demo-bot';
 const HELPER_SCALE = 1.3;
-
-// Reads the `win32-x64` digest for a helper version directly from the static
-// `src/helper-manifest.ts` source (text parsing only, no code evaluation) so
-// the demo Helper status always shows the real embedded manifest digest.
-function readManifestDigest(version = '0.1.1', platform = 'win32-x64') {
-  const source = readFileSync(manifestSourcePath, 'utf8');
-  const block = new RegExp(`'${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'\\s*:\\s*\\{([^}]*)\\}`).exec(source);
-  if (!block) throw new Error(`missing HELPER_SHA256['${version}'] in src/helper-manifest.ts`);
-  const entry = new RegExp(`'${platform.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'\\s*:\\s*'([^']*)'`).exec(block[1]);
-  const digest = entry ? entry[1] : '';
-  if (!/^[0-9a-f]{64}$/.test(digest)) {
-    throw new Error(`invalid ${platform} digest for ${version} in src/helper-manifest.ts`);
-  }
-  return digest;
-}
 
 const IMAGE_LIMITS = {
   'assets/icon.png': { width: 512, height: 512, bytes: 256 * 1024 },
@@ -417,10 +401,17 @@ function panelItems() {
       target: { type: 'workspace', workspaceId: 'demo-ws-3' }
     }
   ];
-  return [...botDemoItems(), ...agents];
+  // Screenshot-only subset: keep the viewport within 1440x900 so the
+  // collapsed Done & failed header and the collapsed Agent reference group are
+  // both visible (no row is clipped at the bottom edge). Finished rows are
+  // read so the finished group starts collapsed.
+  const bots = botDemoItems().filter((item) => item.id !== 'bot:item:远程助手:5');
+  return [...bots, ...agents].map((item) =>
+    item.state === 'done' || item.state === 'failed' ? { ...item, unread: false } : item
+  );
 }
 
-function panelState(theme, avatars, manifestDigest) {
+function panelState(theme, avatars) {
   const items = panelItems();
   const counts = {
     working: items.filter((item) => item.state === 'working').length,
@@ -472,8 +463,9 @@ function panelState(theme, avatars, manifestDigest) {
       source: 'cache',
       cached: true,
       customPath: '',
-      manifestReady: true,
-      manifestDigest,
+      // Stage 1 v0.2.4 manifest placeholders: no ready digest is claimed.
+      manifestReady: false,
+      manifestDigest: null,
       running: true,
       pid: 4242,
       readyAt: DEMO_NOW - 600000,
@@ -794,7 +786,7 @@ function iconPageHtml() {
     <path d="M0 128H512M0 256H512M0 384H512M128 0V512M256 0V512M384 0V512"/>
   </g>
   <rect x="48" y="48" width="416" height="416" rx="104" stroke="#E0F2FE" stroke-opacity="0.16" stroke-width="2"/>
-  <!-- floating hover card silhouette -->
+  <!-- click-expanded grouped card silhouette -->
   <g filter="url(#cardShadow)" opacity="0.96">
     <rect x="108" y="128" width="214" height="256" rx="38" fill="#0B1B34" fill-opacity="0.82" stroke="#93C5FD" stroke-opacity="0.28" stroke-width="2"/>
     <rect x="136" y="160" width="104" height="16" rx="8" fill="#E0F2FE" fill-opacity="0.9"/>
@@ -1427,12 +1419,12 @@ try {
   const helperDarkSrc = pathToFileURL(helperDarkPath).href;
   const helperLightSrc = pathToFileURL(helperLightPath).href;
 
-  // 1. Real control panel, dark and light themes.
-  const manifestDigest = readManifestDigest('0.2.3');
-  console.log(`[assets] helper manifest digest (0.2.3 win32-x64 historical): ${manifestDigest}`);
+  // 1. Real control panel, dark and light themes. Stage 1 v0.2.4 has empty
+  // manifest placeholders, so the demo Helper status shows manifestReady:false
+  // with no digest claim.
   const consoleBytes = {};
   for (const theme of ['dark', 'light']) {
-    const state = panelState(theme, panelAvatars, manifestDigest);
+    const state = panelState(theme, panelAvatars);
     const html = buildPanelHtml(theme, state);
     consoleBytes[theme] = capture(browser, {
       name: `console-${theme}`,

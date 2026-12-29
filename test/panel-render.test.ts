@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { describeRemoteBotItem } from '../src/main'
 import {
   PANEL_FOOTER_HTML,
   PANEL_SLOT_IDS,
@@ -2917,7 +2919,7 @@ describe('PR #50 review fixes (H1 panel grouping, Issue #49 not-installed branch
       supported: true,
       phase: 'error',
       source: 'none',
-      binaryPath: null,
+      binaryPath: '/x/helper',
       lastError: {
         code: 'download_failed',
         title: 't',
@@ -2956,6 +2958,20 @@ describe('PR #50 review fixes (H1 panel grouping, Issue #49 not-installed branch
     expect(isHelperNotInstalled(withCode('spawn_failed', { source: 'custom', binaryPath: '/x' }))).toBe(
       false
     )
+    // Even with a non-null binaryPath the failure codes above stay "not installed".
+    for (const code of [
+      'download_failed',
+      'custom_path_missing',
+      'custom_path_not_executable',
+      'manifest_placeholder',
+      'cache_unavailable'
+    ]) {
+      expect(isHelperNotInstalled(withCode(code, { source: 'cache', binaryPath: '/x/helper' })), `cache:${code}`).toBe(
+        true
+      )
+    }
+    expect(isHelperNotInstalled(withCode('unknown_code', { binaryPath: null }))).toBe(true)
+    expect(isHelperNotInstalled(withCode('unknown_code', { binaryPath: '/x/helper' }))).toBe(true)
     // Busy phases and a running helper are never "not installed".
     for (const phase of ['downloading', 'verifying', 'starting'] as const) {
       expect(isHelperNotInstalled(helper({ phase })), phase).toBe(false)
@@ -2969,5 +2985,109 @@ describe('PR #50 review fixes (H1 panel grouping, Issue #49 not-installed branch
         helper({ phase: 'stopped', source: 'cache', binaryPath: '/x', lastError: null })
       )
     ).toBe(false)
+  })
+})
+
+
+describe('PR #50 round-2 review fixes (R2-M3 preview identity, R2-M4 merged row avatar/badge)', () => {
+  interface PlaceholderFixture {
+    cases: Array<{
+      name: string
+      item: Partial<IslandItemView>
+      expected: { serverKey: string; text: string; color: string }
+    }>
+  }
+  const fixture = JSON.parse(
+    readFileSync(path.resolve(process.cwd(), 'test/fixtures/remote-placeholder.json'), 'utf8')
+  ) as PlaceholderFixture
+
+  function fixtureItem(raw: Partial<IslandItemView>): IslandItemView {
+    return {
+      id: 'bot:item:test:1',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: '',
+      startedAt: NOW - 1000,
+      updatedAt: NOW - 1000,
+      elapsedMs: 1000,
+      ...raw
+    }
+  }
+
+  it('R2-M3: remote Bot preview initial/colour matches the shared fixture and row identity', () => {
+    for (const testCase of fixture.cases) {
+      const item = fixtureItem(testCase.item)
+      const summary = {
+        ...describeRemoteBotItem(item),
+        hasOverride: false
+      }
+      const state = stateWithItems([], { remoteBots: [summary] })
+      const doc = parseHtml(renderRemoteBotAvatars(state))
+      const preview = byClass(doc, 'remote-bot-avatar-placeholder')[0]
+      expect(preview, testCase.name).toBeDefined()
+      expect(textOf(preview), testCase.name).toBe(testCase.expected.text)
+      expect(preview.attrs.style, testCase.name).toBe(
+        `background-color:${testCase.expected.color}`
+      )
+      // Row placeholder for the same item has the identical initial/colour.
+      const rowDoc = parseHtml(renderItems(stateWithItems([item])))
+      const rowAvatar = byClass(rowDoc, 'item-avatar-remote-initial')[0]
+      expect(textOf(rowAvatar), testCase.name).toBe(testCase.expected.text)
+      expect(rowAvatar.attrs.style, testCase.name).toBe(
+        `background-color:${testCase.expected.color}`
+      )
+    }
+    // Layer-order regression: the preview placeholder rule must beat the muted
+    // preview base colour regardless of declaration order.
+    const styles = readFileSync(path.resolve(process.cwd(), 'src/panel/styles.css'), 'utf8')
+    expect(styles).toContain('.remote-bot-avatar-preview.remote-bot-avatar-placeholder {')
+    const previewBase = styles.indexOf('.remote-bot-avatar-preview {')
+    const overrideIndex = styles.indexOf('.remote-bot-avatar-preview.remote-bot-avatar-placeholder {')
+    expect(overrideIndex).toBeGreaterThan(previewBase)
+  })
+
+  it('R2-M4 / Low: merged semantic Bot rows use the Bot badge and match the Helper avatar branch', () => {
+    const merged: IslandItemView = {
+      id: 'agent:pane:structured-agent-session-12345678-1234-1234-1234-123456789abc:pane-1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '真实会话标题',
+      botName: 'Tao',
+      agent: 'claude',
+      startedAt: NOW - 1000,
+      updatedAt: NOW,
+      elapsedMs: 1000,
+      target: {
+        type: 'bot_chat',
+        bot: 'Tao',
+        chatId: '12345678-1234-1234-1234-123456789abc'
+      }
+    }
+    const unknownAgentMerged: IslandItemView = {
+      ...merged,
+      id: 'agent:pane:unknown-agent-pane',
+      agent: 'mystery-agent'
+    }
+    const doc = parseHtml(renderItems(stateWithItems([merged, unknownAgentMerged])))
+    const rows = byClass(doc, 'item')
+    const claudeRow = rows.find((row) => row.attrs['data-item-id'] === merged.id)!
+    expect(
+      byClass(claudeRow, 'badge').some((badge) => textOf(badge).includes('Bot · Tao'))
+    ).toBe(true)
+    // Agent claude brand SVG is kept for merged terminal→Bot rows (same as Helper).
+    expect(byClass(claudeRow, 'item-avatar-brand').length).toBe(1)
+    expect(allElements(claudeRow).some((el) => el.tag === 'svg')).toBe(true)
+    expect(byClass(claudeRow, 'item-avatar-bot-fallback').length).toBe(0)
+
+    const unknownRow = rows.find((row) => row.attrs['data-item-id'] === unknownAgentMerged.id)!
+    expect(
+      byClass(unknownRow, 'badge').some((badge) => textOf(badge).includes('Bot · Tao'))
+    ).toBe(true)
+    expect(byClass(unknownRow, 'item-avatar-bot-fallback').length).toBe(1)
+    expect(byClass(unknownRow, 'item-avatar-brand').length).toBe(0)
   })
 })

@@ -24,6 +24,7 @@ import {
   VISIBILITY_LABELS,
   capsuleHistoryWindowLabel,
   sortModeLabel,
+  cleanupResultNotice,
   currentElapsed,
   dockLabel,
   formatElapsed,
@@ -1195,6 +1196,34 @@ async function restartHelper(): Promise<void> {
   })
 }
 
+async function redownloadHelper(): Promise<void> {
+  await runAction('helper-redownload', async () => {
+    const result = await frame!.plugin.request('island.helper.redownload')
+    adoptActionResult(result)
+    if (result.ok) showNotice('success', t(uiLanguage(), 'panel.helperRedownloaded'))
+    else showNotice('danger', result.error || t(uiLanguage(), 'panel.helperRedownloadFailed'))
+  })
+}
+
+async function cleanupOldHelpers(): Promise<void> {
+  await runAction('helper-cleanup', async () => {
+    const result = await frame!.plugin.request('island.helper.cleanup')
+    adoptActionResult(result)
+    const language = uiLanguage()
+    if (!result.ok) {
+      showNotice('danger', result.error || t(language, 'panel.helperCleanupFailed'))
+      return
+    }
+    const cleanup = result.cleanup
+    if (!cleanup) {
+      showNotice('info', t(language, 'panel.helperCleanupNothing'))
+      return
+    }
+    const notice = cleanupResultNotice(language, cleanup)
+    showNotice(notice.tone, notice.text)
+  })
+}
+
 async function refresh(): Promise<void> {
   await runAction('refresh', async () => {
     const state = await frame!.plugin.request('island.refresh')
@@ -1356,6 +1385,12 @@ function onClick(event: MouseEvent): void {
         break
       case 'helper-restart':
         void restartHelper()
+        break
+      case 'helper-redownload':
+        void redownloadHelper()
+        break
+      case 'helper-cleanup':
+        void cleanupOldHelpers()
         break
       case 'save-path':
         void savePath()

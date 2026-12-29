@@ -8,6 +8,7 @@ import {
   type BotMonitorView,
   type CapsuleHistoryWindow,
   type DockEdge,
+  type HelperCleanupResult,
   type HelperPhase,
   type HelperPlatform,
   type IslandItemView,
@@ -18,6 +19,7 @@ import {
   type VisibilityMode
 } from '../types'
 import {
+  cleanupReasonText,
   t,
   botHintIn,
   dockLabelIn,
@@ -43,6 +45,94 @@ export function escapeHtml(value: unknown): string {
 /** Compact elapsed time: "42 秒", "3 分 12 秒", "2 小时 5 分", "3 天 4 小时". */
 export function formatElapsed(ms: number, language: UiLanguage = 'zh-CN'): string {
   return formatElapsedIn(ms, language)
+}
+
+/** Compact byte size: "0 B", "512 B", "12.3 KiB", "4.25 MiB".
+ *  Rounds at unit boundaries so 1023.6 B becomes 1.0 KiB and 1023.999 KiB
+ *  becomes 1.00 MiB instead of "1024 B" / "1024.0 KiB". */
+export function formatBytes(bytes: number): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) {
+    const rounded = Math.round(bytes)
+    return rounded < 1024 ? `${rounded} B` : '1.0 KiB'
+  }
+  const kib = bytes / 1024
+  if (kib < 1024) {
+    const roundedKib = Math.round(kib * 10) / 10
+    return roundedKib < 1024 ? `${roundedKib.toFixed(1)} KiB` : '1.00 MiB'
+  }
+  const mib = kib / 1024
+  if (mib < 1024) {
+    const roundedMib = Math.round(mib * 100) / 100
+    return roundedMib < 1024 ? `${roundedMib.toFixed(2)} MiB` : '1.00 GiB'
+  }
+  const gib = mib / 1024
+  const roundedGib = Math.round(gib * 100) / 100
+  return `${roundedGib.toFixed(2)} GiB`
+}
+
+/** Builds the user-visible notice for a cleanup result, including skipped
+ *  versions/files and their reasons. When nothing was removed, no empty
+ *  placeholder is shown. */
+export function cleanupResultNotice(
+  language: UiLanguage,
+  cleanup: HelperCleanupResult
+): { tone: 'info' | 'success' | 'warning'; text: string } {
+  const removed = Array.isArray(cleanup.removedVersions) ? cleanup.removedVersions : []
+  const skipped = Array.isArray(cleanup.skippedVersions) ? cleanup.skippedVersions : []
+  const skippedFiles = Array.isArray(cleanup.skippedFiles) ? cleanup.skippedFiles : []
+  const skippedReasons = Array.isArray(cleanup.skippedReasons) ? cleanup.skippedReasons : []
+  const size = formatBytes(cleanup.freedBytes ?? 0)
+  const detailsList: string[] = []
+  for (const entry of skippedReasons) {
+    detailsList.push(
+      t(language, 'panel.helperCleanupDetail', {
+        target: entry.version,
+        reason: cleanupReasonText(language, entry.code, entry.detail)
+      })
+    )
+  }
+  for (const entry of skippedFiles) {
+    detailsList.push(
+      t(language, 'panel.helperCleanupDetail', {
+        target: `${entry.version}/${entry.file}`,
+        reason: cleanupReasonText(language, entry.code, entry.detail)
+      })
+    )
+  }
+  const details = detailsList.join('; ')
+  if (removed.length === 0 && skipped.length === 0 && detailsList.length === 0) {
+    return { tone: 'info', text: t(language, 'panel.helperCleanupNothing') }
+  }
+  if (removed.length === 0) {
+    const skippedLabel =
+      skipped.length > 0
+        ? skipped.join(', ')
+        : [...new Set(skippedFiles.map((entry) => entry.version))].join(', ')
+    return {
+      tone: 'warning',
+      text: t(language, 'panel.helperCleanupSkipped', { skipped: skippedLabel, details })
+    }
+  }
+  if (skipped.length > 0 || detailsList.length > 0) {
+    const skippedLabel =
+      skipped.length > 0
+        ? skipped.join(', ')
+        : [...new Set(skippedFiles.map((entry) => entry.version))].join(', ')
+    return {
+      tone: 'warning',
+      text: t(language, 'panel.helperCleanupPartial', {
+        versions: removed.join(', '),
+        size,
+        skipped: skippedLabel,
+        details
+      })
+    }
+  }
+  return {
+    tone: 'success',
+    text: t(language, 'panel.helperCleanupDone', { versions: removed.join(', '), size })
+  }
 }
 
 /** Token counts as compact text: 950, 1.2k, 12.3k, 1.25M. */

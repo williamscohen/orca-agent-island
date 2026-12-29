@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, rmdir, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import {
   HelperManager,
   MAX_DOWNLOAD_REDIRECTS,
   isAllowedDownloadUrl,
+  normalizePathForComparison,
+  normalizedPathIsInside,
   sha256Hex,
   type FetchBodyLike,
   type FetchResponseLike,
@@ -16,6 +18,7 @@ import {
   HELPER_VERSION,
   helperAssetName,
   helperCachePath,
+  helperDataRoot,
   helperDownloadUrl,
   type ChecksumManifest
 } from '../src/helper-manifest'
@@ -28,6 +31,7 @@ import {
   type SnapshotMessage
 } from '../src/protocol'
 import type { IslandItemView } from '../src/types'
+import { isHelperNotInstalled } from '../src/panel/render'
 import { FakeChild, createFakeFetch, createFakeSpawn, makeResponse, waitFor } from './helpers/fakes'
 
 const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.2.4-\u0000\u0001\u0002-payload')
@@ -119,6 +123,33 @@ async function preloadCache(bytes: Buffer = GOOD_BYTES, platform: 'win32-x64' | 
 async function partFiles(dir: string): Promise<string[]> {
   const entries = await readdir(dir).catch(() => [])
   return entries.filter((name) => name.includes('.part-'))
+}
+
+function binRoot(platform: 'win32-x64' | 'darwin-arm64' | 'darwin-x64' = 'win32-x64'): string {
+  const root = helperDataRoot({
+    platform: platform.startsWith('win32') ? 'win32' : 'darwin',
+    env: winEnv(),
+    homeDir: tempRoot
+  })
+  if (!root) throw new Error('cache root unavailable')
+  return root
+}
+
+async function writeCacheEntry(relativePath: string, contents: Buffer | string): Promise<string> {
+  const full = path.join(binRoot(), relativePath)
+  await mkdir(path.dirname(full), { recursive: true })
+  await writeFile(full, contents)
+  return full
+}
+
+async function linkDir(target: string, link: string): Promise<boolean> {
+  try {
+    await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir')
+    return true
+  } catch (error) {
+    if (process.platform === 'win32') return false
+    throw error
+  }
 }
 
 describe('HelperManager detect', () => {
@@ -556,6 +587,1676 @@ describe('HelperManager download, verify and cache', () => {
     await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
     const info = await stat(dest)
     expect(info.size).toBe(GOOD_BYTES.length)
+    await manager.dispose()
+  })
+})
+
+describe('HelperManager redownload (Issue #56)', () => {
+  it('stops a running helper, replaces only the pinned cached binary and restarts', async () => {
+    const dest = cachePath()
+    const dir = path.dirname(dest)
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager, changes } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const first = await manager.downloadAndEnable()
+    expect(first.phase).toBe('running')
+    const oldVersionFile = await writeCacheEntry(path.join('0.1.0', 'old-helper.exe'), 'old')
+    // Corrupt the cached binary while the helper keeps running.
+    await writeFile(dest, Buffer.from('corrupted-cache'))
+
+    const result = await manager.redownload()
+    const status = result.status
+    expect(result.ok).toBe(true)
+    expect(status.phase).toBe('running')
+    expect(status.running).toBe(true)
+    expect(status.version).toBe(HELPER_VERSION)
+    expect(status.manifestDigest).toBe(GOOD_DIGEST)
+    expect(status.helperVersion).toBe('0.2.4')
+    expect(status.lastError).toBeNull()
+    expect(spawn.records).toHaveLength(2)
+    expect(spawn.records[0].child.stdinEnded).toBe(true)
+    expect(spawn.records[0].child.stdinChunks.join('')).toContain('"type":"shutdown"')
+    expect(spawn.records[1].command).toBe(dest)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await expect(readFile(oldVersionFile, 'utf8')).resolves.toBe('old')
+    expect(fetch.urls).toEqual([
+      helperDownloadUrl(HELPER_VERSION, 'win32-x64'),
+      helperDownloadUrl(HELPER_VERSION, 'win32-x64')
+    ])
+    expect(changes).toContain('cache-removed')
+    expect(await partFiles(dir)).toEqual([])
+    await manager.dispose()
+  })
+
+  it('recovers a corrupted cache file via redownload', async () => {
+    const dest = await preloadCache(Buffer.from('tampered bytes'))
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const broken = await manager.detect()
+    expect(broken.phase).toBe('error')
+    expect(broken.lastError?.code).toBe('checksum_mismatch')
+    await expect(stat(dest)).rejects.toThrow()
+
+    const result = await manager.redownload()
+    expect(result.ok).toBe(true)
+    expect(result.status.phase).toBe('running')
+    expect(result.status.running).toBe(true)
+    expect(result.status.binaryPath).toBe(dest)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    expect(spawn.records).toHaveLength(1)
+    await manager.dispose()
+  })
+
+  it('leaves the panel not-installed with the readable download error when the download fails after deletion', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() =>
+      makeResponse(Buffer.from('not found'), { ok: false, status: 404, contentLength: '9' })
+    )
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    expect((await manager.detect()).phase).toBe('ready')
+    const result = await manager.redownload()
+    const status = result.status
+    expect(result.ok).toBe(false)
+    expect(status.phase).toBe('error')
+    expect(status.running).toBe(false)
+    expect(status.binaryPath).toBeNull()
+    expect(status.source).toBe('none')
+    expect(status.cached).toBe(false)
+    expect(status.lastError?.code).toBe('download_failed')
+    expect(status.lastError?.title).toContain('下载 Helper 失败')
+    expect(status.lastError?.message).toContain('404')
+    await expect(stat(dest)).rejects.toThrow()
+    expect(spawn.records).toEqual([])
+  })
+
+  it('refuses a placeholder manifest without deleting the cached binary or fetching', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const { manager } = makeManager({ manifest: placeholderManifest(), fetch: fetch.fetch })
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.phase).toBe('error')
+    expect(result.status.lastError?.code).toBe('manifest_placeholder')
+    expect(fetch.urls).toEqual([])
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('never deletes or downloads over a custom helper path', async () => {
+    const custom = await createCustomBinary()
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    await manager.detect()
+    const result = await manager.redownload()
+    expect(result.ok).toBe(true)
+    expect(result.status.phase).toBe('running')
+    expect(result.status.source).toBe('custom')
+    expect(fetch.urls).toEqual([])
+    await expect(readFile(custom)).resolves.toEqual(GOOD_BYTES)
+    await manager.dispose()
+  })
+
+  it('reports cache_delete_failed when unlinking the cached binary fails, keeps the cached state and clears readyAt', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      deleteFile: async (target) => {
+        if (path.resolve(target) === path.resolve(dest)) {
+          throw Object.assign(new Error('file is locked'), { code: 'EBUSY' })
+        }
+        await unlink(target)
+      }
+    })
+    expect((await manager.detect()).phase).toBe('ready')
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.phase).toBe('error')
+    expect(result.status.lastError?.code).toBe('cache_delete_failed')
+    expect(result.status.lastError?.title).toContain('当前版本')
+    expect(result.status.lastError?.message).toContain('file is locked')
+    expect(result.status.source).toBe('cache')
+    expect(result.status.binaryPath).toBe(dest)
+    expect(result.status.readyAt).toBeNull()
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toEqual([])
+  })
+
+  it('aborts without deleting or starting when the old process is not confirmed exited', async () => {
+    const dest = cachePath()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.autoExitOnKill = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    const first = await manager.downloadAndEnable()
+    expect(first.phase).toBe('running')
+    await writeFile(dest, Buffer.from('keep-me-until-confirmed-exit'))
+
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.lastError?.code).toBe('stop_failed')
+    expect(result.status.lastError?.title).toContain('无法停止')
+    await expect(readFile(dest, 'utf8')).resolves.toBe('keep-me-until-confirmed-exit')
+    expect(spawn.records).toHaveLength(1)
+    expect(fetch.urls).toHaveLength(1)
+  })
+
+  it('does not interleave restart, detect, start or cleanup while redownloading', async () => {
+    const dest = await preloadCache()
+    const oldFile = await writeCacheEntry(path.join('0.1.0', 'old.bin'), Buffer.alloc(12, 1))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    let releaseFetch: (() => void) | null = null
+    const fetch = createFakeFetch(
+      () =>
+        new Promise<FetchResponseLike>((resolve) => {
+          releaseFetch = () => resolve(makeResponse(GOOD_BYTES))
+        })
+    )
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    await manager.detect()
+    expect((await manager.start()).phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+
+    const redownloadPromise = manager.redownload()
+    await waitFor(() => releaseFetch !== null)
+    expect(manager.getStatus().phase).toBe('downloading')
+
+    const restartStatus = await manager.restart()
+    expect(restartStatus.phase).toBe('downloading')
+    const detectStatus = await manager.detect()
+    expect(detectStatus.phase).toBe('downloading')
+    const startStatus = await manager.start()
+    expect(startStatus.phase).toBe('downloading')
+    const cleanup = await manager.cleanOldVersions()
+    expect(cleanup.error).toBeTruthy()
+    expect(cleanup.removedVersions).toEqual([])
+    await expect(stat(oldFile)).resolves.toBeTruthy()
+    expect(spawn.records).toHaveLength(1)
+
+    releaseFetch!()
+    const result = await redownloadPromise
+    expect(result.ok).toBe(true)
+    expect(result.status.phase).toBe('running')
+    expect(spawn.records).toHaveLength(2)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await manager.dispose()
+  })
+
+  it('refuses to delete when the pinned version folder is a symlink/junction and leaves external files intact', async () => {
+    const outsideDir = path.join(tempRoot, 'outside-current-version')
+    await mkdir(outsideDir, { recursive: true })
+    const external = path.join(outsideDir, helperAssetName('win32-x64'))
+    await writeFile(external, GOOD_BYTES)
+    const versionDir = path.dirname(cachePath())
+    await mkdir(path.dirname(versionDir), { recursive: true })
+    expect(await linkDir(outsideDir, versionDir)).toBe(true)
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch when the cache folder is unsafe')
+    })
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.lastError?.code).toBe('cache_delete_failed')
+    expect(result.status.lastError?.code).toBe('cache_delete_failed')
+    expect(result.status.lastError?.message).toContain('不是真实目录')
+    await expect(readFile(external)).resolves.toEqual(GOOD_BYTES)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toEqual([])
+
+    const download = await manager.downloadAndEnable()
+    expect(download.phase).toBe('error')
+    expect(download.lastError?.code).toBe('cache_write_failed')
+    await expect(readFile(external)).resolves.toEqual(GOOD_BYTES)
+    expect(fetch.urls).toEqual([])
+  })
+
+  it('keeps cached status and clears readyAt when redownload is refused by the cache-folder safety check', async () => {
+    const outsideDir = path.join(tempRoot, 'outside-current-version-status')
+    await mkdir(outsideDir, { recursive: true })
+    const external = path.join(outsideDir, helperAssetName('win32-x64'))
+    await writeFile(external, GOOD_BYTES)
+    const versionDir = path.dirname(cachePath())
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch when the cache folder is unsafe')
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    await preloadCache()
+    await manager.detect()
+    expect((await manager.start()).phase).toBe('running')
+    expect(manager.getStatus().readyAt).not.toBeNull()
+    // Swap the pinned version folder for a symlink/junction to an external
+    // directory while the helper is running.
+    await rm(versionDir, { recursive: true, force: true })
+    expect(await linkDir(outsideDir, versionDir)).toBe(true)
+
+    const result = await manager.redownload()
+    const status = result.status
+    expect(result.ok).toBe(false)
+    expect(status.lastError?.code).toBe('cache_delete_failed')
+    expect(status.phase).toBe('error')
+    expect(status.running).toBe(false)
+    expect(status.readyAt).toBeNull()
+    expect(status.binaryPath).toBe(path.join(versionDir, helperAssetName('win32-x64')))
+    expect(status.source).toBe('cache')
+    expect(status.cached).toBe(true)
+    expect(isHelperNotInstalled(status)).toBe(false)
+    await expect(readFile(external)).resolves.toEqual(GOOD_BYTES)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toHaveLength(1)
+    await manager.dispose()
+  })
+})
+
+describe('HelperManager old-version cache cleanup (Issue #56)', () => {
+  it('normalizes paths case-insensitively on Windows/macOS and case-sensitively elsewhere', () => {
+    const winA = normalizePathForComparison('C:\\Temp\\Foo\\Helper.EXE', 'win32')
+    const winB = normalizePathForComparison('c:/temp/foo/helper.exe', 'win32')
+    expect(winA).toBe(winB)
+    expect(normalizedPathIsInside(winA, normalizePathForComparison('C:\\Temp\\Foo', 'win32'))).toBe(true)
+    const macA = normalizePathForComparison('/Library/Application Support/App', 'darwin')
+    const macB = normalizePathForComparison('/library/application support/app', 'darwin')
+    expect(macA).toBe(macB)
+    const linuxA = normalizePathForComparison('/tmp/Foo/Helper', 'linux')
+    const linuxB = normalizePathForComparison('/tmp/foo/helper', 'linux')
+    expect(linuxA).not.toBe(linuxB)
+  })
+
+  it('lists and removes only old version folders, keeping the current version and running helper', async () => {
+    const dest = await preloadCache()
+    const currentDir = path.dirname(dest)
+    const old1 = await writeCacheEntry(path.join('0.1.0', 'helper.exe'), Buffer.alloc(100, 1))
+    const old2 = await writeCacheEntry(
+      path.join('0.2.0', 'nested', 'helper.exe'),
+      Buffer.alloc(200, 2)
+    )
+    const nonVersionDir = await writeCacheEntry(path.join('notes', 'readme.txt'), 'keep')
+    const versionFile = await writeCacheEntry('9.9.9', 'file, not folder')
+    const outside = path.join(tempRoot, 'outside.txt')
+    await writeFile(outside, 'outside')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    await manager.detect()
+    expect(manager.getStatus().oldCacheVersions).toEqual([
+      { version: '0.1.0', bytes: 100, status: 'removable' },
+      { version: '0.2.0', bytes: 200, status: 'removable' }
+    ])
+    expect(manager.getStatus().oldCacheError).toBeNull()
+    const started = await manager.start()
+    expect(started.phase).toBe('running')
+
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual(['0.1.0', '0.2.0'])
+    expect(result.skippedVersions).toEqual([])
+    expect(result.skippedFiles).toEqual([])
+    expect(result.skippedReasons).toEqual([])
+    expect(result.error).toBeUndefined()
+    expect(result.freedBytes).toBe(300)
+    expect(manager.getStatus().running).toBe(true)
+    expect(spawn.records[0].child.stdinEnded).toBe(false)
+    expect(spawn.records[0].child.kills).toEqual([])
+    expect(manager.getStatus().oldCacheVersions).toEqual([])
+    await expect(stat(old1)).rejects.toThrow()
+    await expect(stat(old2)).rejects.toThrow()
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await expect(stat(currentDir)).resolves.toBeTruthy()
+    await expect(stat(nonVersionDir)).resolves.toBeTruthy()
+    await expect(stat(versionFile)).resolves.toBeTruthy()
+    await expect(readFile(outside, 'utf8')).resolves.toBe('outside')
+    await manager.dispose()
+  })
+
+  it('skips a version containing a symlink/junction that escapes the cache root and never deletes outside files', async () => {
+    const dest = await preloadCache()
+    const outsideDir = path.join(tempRoot, 'outside-precious')
+    await mkdir(outsideDir, { recursive: true })
+    const precious = path.join(outsideDir, 'precious.txt')
+    await writeFile(precious, 'precious')
+    const oldDir = path.join(binRoot(), '0.1.0')
+    await mkdir(oldDir, { recursive: true })
+    const oldBin = path.join(oldDir, 'old.bin')
+    await writeFile(oldBin, Buffer.alloc(50, 1))
+    const innerLink = path.join(oldDir, 'link-to-outside')
+    const binLink = path.join(binRoot(), '0.3.0')
+    expect(await linkDir(outsideDir, innerLink)).toBe(true)
+    expect(await linkDir(outsideDir, binLink)).toBe(true)
+    const { manager } = makeManager({ manifest: readyManifest() })
+    await manager.detect()
+    const listed = manager.getStatus().oldCacheVersions ?? []
+    expect(listed.map((entry) => entry.version)).toEqual(['0.1.0', '0.3.0'])
+    expect(listed[0]).toMatchObject({ version: '0.1.0', bytes: 50, status: 'removable' })
+    expect(listed[1]).toMatchObject({
+      version: '0.3.0',
+      bytes: 0,
+      status: 'skipped',
+      reasonCode: 'symbolic_link'
+    })
+
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual(['0.1.0', '0.3.0'])
+    expect(result.freedBytes).toBe(0)
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'outside_cache_root' }),
+        expect.objectContaining({ version: '0.3.0', code: 'symbolic_link' })
+      ])
+    )
+    await expect(readFile(oldBin)).resolves.toEqual(Buffer.alloc(50, 1))
+    await expect(stat(oldDir)).resolves.toBeTruthy()
+    await expect(readFile(precious, 'utf8')).resolves.toBe('precious')
+    await expect(stat(binLink)).resolves.toBeTruthy()
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('skips unremovable files, reports them and continues without throwing', async () => {
+    const dest = await preloadCache()
+    const locked = await writeCacheEntry(path.join('0.1.0', 'locked.bin'), Buffer.alloc(10, 1))
+    const removable = await writeCacheEntry(path.join('0.1.0', 'removable.bin'), Buffer.alloc(20, 2))
+    const other = await writeCacheEntry(path.join('0.1.1', 'ok.bin'), Buffer.alloc(30, 3))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      deleteFile: async (target) => {
+        if (path.basename(target) === 'locked.bin') {
+          throw Object.assign(new Error('permission denied'), { code: 'EACCES' })
+        }
+        await unlink(target)
+      }
+    })
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual(['0.1.1'])
+    expect(result.skippedVersions).toEqual(['0.1.0'])
+    expect(result.skippedFiles).toHaveLength(1)
+    expect(result.skippedFiles[0]).toMatchObject({
+      version: '0.1.0',
+      file: 'locked.bin',
+      code: 'remove_failed'
+    })
+    expect(result.skippedFiles[0].detail).toContain('permission denied')
+    expect(result.freedBytes).toBe(50)
+    await expect(stat(locked)).resolves.toBeTruthy()
+    await expect(stat(removable)).rejects.toThrow()
+    await expect(stat(other)).rejects.toThrow()
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('cleans cache old versions while leaving a custom helper path untouched', async () => {
+    const customDir = path.join(tempRoot, 'custom')
+    await mkdir(customDir, { recursive: true })
+    const custom = path.join(customDir, 'my-helper.exe')
+    await writeFile(custom, GOOD_BYTES)
+    const oldFile = await writeCacheEntry(path.join('0.1.0', 'helper.exe'), Buffer.alloc(40, 1))
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      manifest: readyManifest(),
+      checkExecutable: async () => true
+    })
+    const detected = await manager.detect()
+    expect(detected.source).toBe('custom')
+    expect(detected.oldCacheVersions).toEqual([{ version: '0.1.0', bytes: 40, status: 'removable' }])
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual(['0.1.0'])
+    expect(result.skippedVersions).toEqual([])
+    await expect(stat(oldFile)).rejects.toThrow()
+    await expect(readFile(custom)).resolves.toEqual(GOOD_BYTES)
+
+    // A custom path that happens to live inside an old version folder is protected too.
+    const protectedCustom = await writeCacheEntry(
+      path.join('0.2.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const { manager: protectedManager } = makeManager({
+      customBinaryPath: protectedCustom,
+      manifest: readyManifest(),
+      checkExecutable: async () => true
+    })
+    const protectedStatus = await protectedManager.detect()
+    expect(protectedStatus.oldCacheVersions).toEqual([
+      {
+        version: '0.2.0',
+        bytes: GOOD_BYTES.length,
+        status: 'protected',
+        reasonCode: 'protected_custom_path'
+      }
+    ])
+    const protectedResult = await protectedManager.cleanOldVersions()
+    expect(protectedResult.removedVersions).toEqual([])
+    expect(protectedResult.skippedVersions).toEqual(['0.2.0'])
+    expect(protectedResult.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.2.0', code: 'protected_custom_path' })
+      ])
+    )
+    await expect(readFile(protectedCustom)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('skips the old version when a custom path differs only by case', async () => {
+    const customFile = await writeCacheEntry(path.join('0.1.0', 'Custom-Helper.EXE'), GOOD_BYTES)
+    // Change the case of both the file name and the directory components.
+    const upperCasePath = customFile.toUpperCase()
+    expect(upperCasePath).not.toBe(customFile)
+    const { manager } = makeManager({
+      platform: 'win32-x64',
+      nodePlatform: 'win32',
+      customBinaryPath: upperCasePath,
+      manifest: readyManifest(),
+      checkExecutable: async () => true
+    })
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual(['0.1.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_custom_path' })
+      ])
+    )
+    await expect(readFile(customFile)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('skips the old version when a custom path is reached through a directory link (symlink on POSIX, junction on Windows)', async () => {
+    const customFile = await writeCacheEntry(path.join('0.1.0', 'custom-helper.exe'), GOOD_BYTES)
+    const link = path.join(tempRoot, 'link-to-old-version')
+    expect(await linkDir(path.dirname(customFile), link)).toBe(true)
+    const linkedCustom = path.join(link, 'custom-helper.exe')
+    const { manager } = makeManager({
+      customBinaryPath: linkedCustom,
+      manifest: readyManifest(),
+      checkExecutable: async () => true
+    })
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual(['0.1.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_custom_path' })
+      ])
+    )
+    await expect(readFile(customFile)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('skips the old version when a custom path reaches it through a junction/symlink to the version parent', async () => {
+    const customFile = await writeCacheEntry(path.join('0.2.0', 'custom-helper.exe'), GOOD_BYTES)
+    const link = path.join(tempRoot, 'junction-to-bin-root')
+    expect(await linkDir(binRoot(), link)).toBe(true)
+    const linkedCustom = path.join(link, '0.2.0', 'custom-helper.exe')
+    const { manager } = makeManager({
+      customBinaryPath: linkedCustom,
+      manifest: readyManifest(),
+      checkExecutable: async () => true
+    })
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual(['0.2.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.2.0', code: 'protected_custom_path' })
+      ])
+    )
+    await expect(readFile(customFile)).resolves.toEqual(GOOD_BYTES)
+  })
+
+  it('re-reads the custom path before each version folder and skips a version protected mid-cleanup', async () => {
+    const first = await writeCacheEntry(path.join('0.1.0', 'a.bin'), Buffer.alloc(10, 1))
+    const protectedFile = await writeCacheEntry(path.join('0.2.0', 'b.bin'), Buffer.alloc(20, 2))
+    let manager: HelperManager
+    const { manager: created } = makeManager({
+      manifest: readyManifest(),
+      deleteFile: async (target) => {
+        await unlink(target)
+        if (path.basename(target) === 'a.bin') {
+          manager.setCustomPath(protectedFile)
+        }
+      }
+    })
+    manager = created
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual(['0.1.0'])
+    expect(result.skippedVersions).toEqual(['0.2.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.2.0', code: 'protected_custom_path' })
+      ])
+    )
+    await expect(stat(first)).rejects.toThrow()
+    await expect(readFile(protectedFile)).resolves.toEqual(Buffer.alloc(20, 2))
+  })
+
+  it('reports a readable error when the cache root cannot be read instead of treating it as empty', async () => {
+    const root = binRoot()
+    await mkdir(path.dirname(root), { recursive: true })
+    await writeFile(root, 'not a directory')
+    const { manager } = makeManager({ manifest: readyManifest() })
+    const status = await manager.detect()
+    expect(status.oldCacheVersions).toEqual([])
+    expect(status.oldCacheError).toBeTruthy()
+    const result = await manager.cleanOldVersions()
+    expect(result.error).toBeTruthy()
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual([])
+  })
+
+  it('uses the configurable platform for the Windows symlink-removal fallback', async () => {
+    const setup = async () => {
+      const shared = path.join(binRoot(), 'shared')
+      await mkdir(shared, { recursive: true })
+      const target = path.join(shared, 'keep.bin')
+      await writeFile(target, Buffer.alloc(5, 1))
+      const oldDir = path.join(binRoot(), '0.1.0')
+      await mkdir(oldDir, { recursive: true })
+      const link = path.join(oldDir, 'link')
+      expect(await linkDir(shared, link)).toBe(true)
+      return { target, link }
+    }
+    const { target: targetWin, link: linkWin } = await setup()
+    const dirCallsWin: string[] = []
+    const { manager: winManager } = makeManager({
+      nodePlatform: 'win32',
+      manifest: readyManifest(),
+      deleteFile: async (target) => {
+        if (path.basename(target) === 'link') {
+          throw Object.assign(new Error('EISDIR'), { code: 'EISDIR' })
+        }
+        await unlink(target)
+      },
+      deleteDir: async (target) => {
+        dirCallsWin.push(target)
+        if (path.basename(target) === 'link') await unlink(target)
+        else await rmdir(target)
+      }
+    })
+    const winResult = await winManager.cleanOldVersions()
+    expect(winResult.removedVersions).toEqual(['0.1.0'])
+    expect(winResult.skippedFiles).toEqual([])
+    expect(dirCallsWin.some((target) => path.basename(target) === 'link')).toBe(true)
+    await expect(stat(targetWin)).resolves.toBeTruthy()
+    await expect(stat(linkWin)).rejects.toThrow()
+
+    await rm(binRoot(), { recursive: true, force: true })
+    const { target: targetPosix, link: linkPosix } = await setup()
+    const dirCallsPosix: string[] = []
+    const { manager: posixManager } = makeManager({
+      nodePlatform: 'darwin',
+      manifest: readyManifest(),
+      deleteFile: async (target) => {
+        if (path.basename(target) === 'link') {
+          throw Object.assign(new Error('EISDIR'), { code: 'EISDIR' })
+        }
+        await unlink(target)
+      },
+      deleteDir: async (target) => {
+        dirCallsPosix.push(target)
+        await rmdir(target)
+      }
+    })
+    const posixResult = await posixManager.cleanOldVersions()
+    expect(posixResult.removedVersions).toEqual([])
+    expect(posixResult.skippedVersions).toEqual(['0.1.0'])
+    expect(posixResult.skippedFiles).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', file: 'link' })
+      ])
+    )
+    expect(dirCallsPosix.some((target) => path.basename(target) === 'link')).toBe(false)
+    await expect(readFile(targetPosix)).resolves.toEqual(Buffer.alloc(5, 1))
+    await expect(stat(linkPosix)).resolves.toBeTruthy()
+  })
+})
+
+describe('HelperManager second-round gate hardening (Issue #56)', () => {
+  it('refuses to list or clean when the cache root itself is a symlink/junction', async () => {
+    const outsideRoot = path.join(tempRoot, 'outside-bin-root')
+    const oldDir = path.join(outsideRoot, '0.1.0')
+    await mkdir(oldDir, { recursive: true })
+    const externalFile = path.join(oldDir, 'old.bin')
+    await writeFile(externalFile, Buffer.alloc(32, 1))
+    const root = binRoot()
+    await mkdir(path.dirname(root), { recursive: true })
+    expect(await linkDir(outsideRoot, root)).toBe(true)
+    const { manager } = makeManager({ manifest: readyManifest() })
+    const status = await manager.detect()
+    expect(status.oldCacheError).toBe('cache_root_symlink')
+    expect(status.oldCacheVersions).toEqual([])
+    const result = await manager.cleanOldVersions()
+    expect(result.error).toBe('cache_root_symlink')
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual([])
+    await expect(readFile(externalFile)).resolves.toEqual(Buffer.alloc(32, 1))
+    await expect(stat(oldDir)).resolves.toBeTruthy()
+  })
+
+  it('serializes two simultaneous downloadAndEnable calls', async () => {
+    let releaseFetch: (() => void) | null = null
+    const fetch = createFakeFetch(
+      () =>
+        new Promise<FetchResponseLike>((resolve) => {
+          releaseFetch = () => resolve(makeResponse(GOOD_BYTES))
+        })
+    )
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const first = manager.downloadAndEnable()
+    const second = manager.downloadAndEnable()
+    await waitFor(() => releaseFetch !== null)
+    expect(fetch.urls).toHaveLength(1)
+    const secondStatus = await second
+    expect(secondStatus.running).toBe(false)
+    releaseFetch!()
+    const firstStatus = await first
+    expect(firstStatus.phase).toBe('running')
+    expect(fetch.urls).toHaveLength(1)
+    expect(spawn.records).toHaveLength(1)
+    await manager.dispose()
+  })
+
+  it('serializes downloadAndEnable and redownload in either order', async () => {
+    let releaseFetch: (() => void) | null = null
+    const fetch = createFakeFetch(
+      () =>
+        new Promise<FetchResponseLike>((resolve) => {
+          releaseFetch = () => resolve(makeResponse(GOOD_BYTES))
+        })
+    )
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    await preloadCache()
+    const redownloadPromise = manager.redownload()
+    const downloadStatus = await manager.downloadAndEnable()
+    expect(downloadStatus.running).toBe(false)
+    await waitFor(() => releaseFetch !== null)
+    expect(fetch.urls).toHaveLength(1)
+    releaseFetch!()
+    const redownloadResult = await redownloadPromise
+    expect(redownloadResult.ok).toBe(true)
+    expect(fetch.urls).toHaveLength(1)
+    expect(spawn.records).toHaveLength(1)
+    await manager.dispose()
+
+    await rm(binRoot(), { recursive: true, force: true })
+    let releaseFetch2: (() => void) | null = null
+    const fetch2 = createFakeFetch(
+      () =>
+        new Promise<FetchResponseLike>((resolve) => {
+          releaseFetch2 = () => resolve(makeResponse(GOOD_BYTES))
+        })
+    )
+    const spawn2 = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager: manager2 } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch2.fetch,
+      spawn: spawn2.spawn
+    })
+    const downloadPromise = manager2.downloadAndEnable()
+    const blockedRedownload = await manager2.redownload()
+    expect(blockedRedownload.ok).toBe(false)
+    await waitFor(() => releaseFetch2 !== null)
+    expect(fetch2.urls).toHaveLength(1)
+    releaseFetch2!()
+    const downloadResult = await downloadPromise
+    expect(downloadResult.phase).toBe('running')
+    expect(fetch2.urls).toHaveLength(1)
+    expect(spawn2.records).toHaveLength(1)
+    await manager2.dispose()
+  })
+
+  it('rejects redownload while start is in progress', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      readyTimeoutMs: 1000
+    })
+    await manager.detect()
+    const startPromise = manager.start()
+    await waitFor(() => spawn.records.length === 1 && manager.getStatus().phase === 'starting')
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.phase).toBe('starting')
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toHaveLength(1)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    spawn.records[0].child.exit(0, null)
+    await startPromise
+    await manager.dispose()
+  })
+
+  it('treats a kill error as unconfirmed exit, keeps the record and allows retry after real exit', async () => {
+    const dest = cachePath()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    const first = await manager.downloadAndEnable()
+    expect(first.phase).toBe('running')
+    await writeFile(dest, Buffer.from('keep-on-stop-failure'))
+    const firstChild = spawn.records[0].child
+    firstChild.kill = () => {
+      throw Object.assign(new Error('kill failed'), { code: 'EPERM' })
+    }
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.lastError?.code).toBe('stop_failed')
+    await expect(readFile(dest, 'utf8')).resolves.toBe('keep-on-stop-failure')
+    expect(spawn.records).toHaveLength(1)
+
+    const blockedStart = await manager.start()
+    expect(blockedStart.running).toBe(false)
+    expect(spawn.records).toHaveLength(1)
+    const blockedRestart = await manager.restart()
+    expect(blockedRestart.lastError?.code).toBe('stop_failed')
+    expect(spawn.records).toHaveLength(1)
+
+    firstChild.kill = (signal?: NodeJS.Signals | number) => {
+      firstChild.kills.push(signal)
+      const sig = typeof signal === 'string' ? signal : 'SIGTERM'
+      queueMicrotask(() => firstChild.exit(null, sig))
+      return true
+    }
+    const retry = await manager.redownload()
+    expect(retry.ok).toBe(true)
+    expect(retry.status.phase).toBe('running')
+    expect(spawn.records).toHaveLength(2)
+    await manager.dispose()
+  })
+
+  it('treats a child error during stop as unconfirmed exit', async () => {
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.downloadAndEnable()).phase).toBe('running')
+    const firstChild = spawn.records[0].child
+    firstChild.kill = () => {
+      firstChild.emitProcessEvent('error', new Error('child error during stop'))
+      return false
+    }
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.lastError?.code).toBe('stop_failed')
+    expect(spawn.records).toHaveLength(1)
+    const blocked = await manager.start()
+    expect(blocked.running).toBe(false)
+    firstChild.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+    await manager.dispose()
+  })
+
+  it('escalates ready timeout to SIGKILL and tracks the child until it exits before redownload', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child, index) => {
+      if (index === 0) {
+        child.autoExitOnStdinEnd = false
+        child.autoExitOnKill = false
+        child.kill = (signal?: NodeJS.Signals | number) => {
+          child.kills.push(signal)
+          if (signal === 'SIGKILL') {
+            queueMicrotask(() => child.exit(null, 'SIGKILL'))
+          }
+          return true
+        }
+      } else {
+        child.sendReady('win32-x64', '0.2.4')
+      }
+    })
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      readyTimeoutMs: 20,
+      stopTimeoutMs: 20
+    })
+    const timedOut = await manager.start()
+    expect(timedOut.phase).toBe('error')
+    expect(timedOut.lastError?.code).toBe('ready_timeout')
+    await waitFor(() => spawn.records[0].child.kills.includes('SIGKILL'))
+    await waitFor(() => manager.getStatus().pid === null)
+    const result = await manager.redownload()
+    expect(result.ok).toBe(true)
+    expect(result.status.phase).toBe('running')
+    expect(spawn.records).toHaveLength(2)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await manager.dispose()
+  })
+
+  it('aborts redownload when a new custom path appears during download', async () => {
+    const dest = await preloadCache()
+    const customFile = path.join(tempRoot, 'new-custom-helper.exe')
+    await writeFile(customFile, GOOD_BYTES)
+    let releaseFetch: (() => void) | null = null
+    const fetch = createFakeFetch(
+      () =>
+        new Promise<FetchResponseLike>((resolve) => {
+          releaseFetch = () => resolve(makeResponse(GOOD_BYTES))
+        })
+    )
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const redownloadPromise = manager.redownload()
+    await waitFor(() => releaseFetch !== null)
+    manager.setCustomPath(customFile)
+    releaseFetch!()
+    const result = await redownloadPromise
+    expect(result.ok).toBe(false)
+    expect(result.status.lastError?.code).toBe('custom_path_changed')
+    await expect(stat(dest)).rejects.toThrow()
+    expect(fetch.urls).toHaveLength(1)
+    expect(spawn.records).toEqual([])
+  })
+
+  it('uses a read-only probe after delete failure and never unlinks a corrupted cache file', async () => {
+    const tampered = Buffer.from('corrupted-cache-file')
+    const dest = await preloadCache(tampered)
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn()
+    const deleteCalls: string[] = []
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      deleteFile: async (target) => {
+        deleteCalls.push(target)
+        throw Object.assign(new Error('file is locked'), { code: 'EBUSY' })
+      }
+    })
+    const result = await manager.redownload()
+    expect(result.ok).toBe(false)
+    expect(result.status.lastError?.code).toBe('cache_delete_failed')
+    expect(result.status.source).toBe('cache')
+    expect(result.status.binaryPath).toBe(dest)
+    expect(result.status.cached).toBe(true)
+    expect(deleteCalls).toEqual([dest])
+    await expect(readFile(dest)).resolves.toEqual(tampered)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toEqual([])
+  })
+
+  it('does not read or delete external files through a junction during detect/start', async () => {
+    const outsideDir = path.join(tempRoot, 'outside-junction-checksum')
+    await mkdir(outsideDir, { recursive: true })
+    const external = path.join(outsideDir, helperAssetName('win32-x64'))
+    const tampered = Buffer.from('tampered-external-binary')
+    await writeFile(external, tampered)
+    const versionDir = path.dirname(cachePath())
+    await mkdir(path.dirname(versionDir), { recursive: true })
+    expect(await linkDir(outsideDir, versionDir)).toBe(true)
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    const detected = await manager.detect()
+    expect(detected.phase).toBe('error')
+    expect(detected.lastError?.code).toBe('cache_write_failed')
+    await expect(readFile(external)).resolves.toEqual(tampered)
+    const started = await manager.start()
+    expect(started.phase).toBe('error')
+    expect(started.lastError?.code).toBe('cache_write_failed')
+    expect(spawn.records).toEqual([])
+    await expect(readFile(external)).resolves.toEqual(tampered)
+  })
+
+  it('refuses start without reading or deleting when the version folder becomes a junction after detect', async () => {
+    const outsideDir = path.join(tempRoot, 'outside-junction-after-detect')
+    await mkdir(outsideDir, { recursive: true })
+    const external = path.join(outsideDir, helperAssetName('win32-x64'))
+    const tampered = Buffer.from('tampered-external-after-detect')
+    await writeFile(external, tampered)
+    const versionDir = path.dirname(cachePath())
+    await preloadCache()
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    expect((await manager.detect()).phase).toBe('ready')
+    await rm(versionDir, { recursive: true, force: true })
+    expect(await linkDir(outsideDir, versionDir)).toBe(true)
+    const started = await manager.start()
+    expect(started.phase).toBe('error')
+    expect(started.lastError?.code).toBe('cache_write_failed')
+    expect(spawn.records).toEqual([])
+    await expect(readFile(external)).resolves.toEqual(tampered)
+  })
+
+  it('returns success when redownload is called with a running custom Helper', async () => {
+    const custom = await createCustomBinary()
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch for a custom path')
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    await manager.detect()
+    expect((await manager.start()).phase).toBe('running')
+    const result = await manager.redownload()
+    expect(result.ok).toBe(true)
+    expect(result.status.phase).toBe('running')
+    expect(result.status.running).toBe(true)
+    expect(spawn.records).toHaveLength(1)
+    expect(fetch.urls).toEqual([])
+    await manager.dispose()
+  })
+})
+
+describe('HelperManager third-round gate hardening (Issue #56)', () => {
+  it('rejects list/cleanup/detect/redownload/download/start when the orca-agent-island ancestor is a link', async () => {
+    const outside = path.join(tempRoot, 'outside-ancestor')
+    const externalOld = path.join(outside, 'bin', '0.1.0', 'old.bin')
+    await mkdir(path.dirname(externalOld), { recursive: true })
+    await writeFile(externalOld, Buffer.alloc(24, 1))
+    const mid = path.join(tempRoot, 'orca-agent-island')
+    expect(await linkDir(outside, mid)).toBe(true)
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch when an ancestor is a link')
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const detected = await manager.detect()
+    expect(detected.oldCacheError).toBe('cache_ancestor_symlink')
+    expect(detected.oldCacheVersions).toEqual([])
+    expect(detected.lastError?.code).toBe('cache_write_failed')
+    expect(detected.lastError?.message).toContain('上级目录')
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.error).toBe('cache_ancestor_symlink')
+    expect(cleaned.removedVersions).toEqual([])
+    const redownload = await manager.redownload()
+    expect(redownload.ok).toBe(false)
+    expect(redownload.status.lastError?.code).toBe('cache_delete_failed')
+    const downloaded = await manager.downloadAndEnable()
+    expect(downloaded.lastError?.code).toBe('cache_write_failed')
+    const started = await manager.start()
+    expect(started.lastError?.code).toBe('cache_write_failed')
+    expect(spawn.records).toEqual([])
+    expect(fetch.urls).toEqual([])
+    await expect(readFile(externalOld)).resolves.toEqual(Buffer.alloc(24, 1))
+    await expect(stat(path.join(outside, 'bin', '0.1.0'))).resolves.toBeTruthy()
+  })
+
+  it('starts only one process when start is called twice concurrently', async () => {
+    await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    const first = manager.start()
+    const second = manager.start()
+    const [firstStatus, secondStatus] = await Promise.all([first, second])
+    expect(spawn.records).toHaveLength(1)
+    expect(firstStatus.phase).toBe('running')
+    expect(secondStatus.phase).toBe('starting')
+    expect(manager.getStatus().running).toBe(true)
+    await manager.dispose()
+  })
+
+  it('starts only one process when detect and start interleave', async () => {
+    await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    const detectPromise = manager.detect()
+    const startPromise = manager.start()
+    const [, started] = await Promise.all([detectPromise, startPromise])
+    expect(started.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(manager.getStatus()).toMatchObject({ running: true, lastError: null })
+    await manager.dispose()
+  })
+
+  it('starts only one process when start and redownload race from idle or error state', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const startPromise = manager.start()
+    const redownload = await manager.redownload()
+    expect(redownload.ok).toBe(false)
+    const started = await startPromise
+    expect(started.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(fetch.urls).toEqual([])
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await manager.dispose()
+
+    await rm(binRoot(), { recursive: true, force: true })
+    const dest2 = await preloadCache()
+    const fetch2 = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn2 = createFakeSpawn((child, index) => {
+      if (index === 0) {
+        queueMicrotask(() => {
+          const error = Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })
+          child.emitProcessEvent('error', error)
+        })
+      } else {
+        child.sendReady('win32-x64', '0.2.4')
+      }
+    })
+    const { manager: manager2 } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch2.fetch,
+      spawn: spawn2.spawn
+    })
+    const firstError = await manager2.start()
+    expect(firstError.phase).toBe('error')
+    expect(spawn2.records).toHaveLength(1)
+    const start2 = manager2.start()
+    const redownload2 = await manager2.redownload()
+    expect(redownload2.ok).toBe(false)
+    const started2 = await start2
+    expect(started2.phase).toBe('running')
+    expect(spawn2.records).toHaveLength(2)
+    expect(fetch2.urls).toEqual([])
+    await expect(readFile(dest2)).resolves.toEqual(GOOD_BYTES)
+    await manager2.dispose()
+  })
+
+  it('re-checks the custom path before deleting in the same version folder async gap', async () => {
+    const first = await writeCacheEntry(path.join('0.1.0', 'a.bin'), Buffer.alloc(10, 1))
+    const second = await writeCacheEntry(path.join('0.1.0', 'b.bin'), Buffer.alloc(20, 2))
+    let manager: HelperManager
+    const { manager: created } = makeManager({
+      manifest: readyManifest(),
+      deleteFile: async (target) => {
+        await unlink(target)
+        if (path.basename(target) === 'a.bin') manager.setCustomPath(second)
+      }
+    })
+    manager = created
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual([])
+    expect(result.skippedVersions).toEqual(['0.1.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_custom_path' })
+      ])
+    )
+    await expect(stat(first)).rejects.toThrow()
+    await expect(readFile(second)).resolves.toEqual(Buffer.alloc(20, 2))
+  })
+
+  it('ignores late ready and business messages after a ready timeout', async () => {
+    await preloadCache()
+    const spawn = createFakeSpawn()
+    const { manager, messages } = makeManager({
+      manifest: readyManifest(),
+      spawn: spawn.spawn,
+      readyTimeoutMs: 20,
+      stopTimeoutMs: 5
+    })
+    const status = await manager.start()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('ready_timeout')
+    const child = spawn.records[0].child
+    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.2.4', platform: 'win32-x64' })}\n`)
+    child.emitStdout(`${JSON.stringify({ type: 'focus_terminal', workspaceId: 'w1', terminalId: 't1' })}\n`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(manager.getStatus()).toMatchObject({ phase: 'error', running: false })
+    expect(manager.getStatus().lastError?.code).toBe('ready_timeout')
+    expect(messages.map((m) => m.type)).toEqual([])
+  })
+
+  it('refuses a symlink or non-regular cached file before detect/start reads or deletes it', async () => {
+    const dest = cachePath()
+    await mkdir(path.dirname(dest), { recursive: true })
+    await mkdir(dest)
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    const detected = await manager.detect()
+    expect(detected.phase).toBe('error')
+    expect(detected.lastError?.code).toBe('cache_write_failed')
+    expect(detected.lastError?.message).toContain('不是普通文件')
+    const started = await manager.start()
+    expect(started.phase).toBe('error')
+    expect(spawn.records).toEqual([])
+    await expect(stat(dest)).resolves.toBeTruthy()
+
+    await rm(dest, { recursive: true, force: true })
+    const outsideDir = path.join(tempRoot, 'outside-cache-file-link')
+    await mkdir(outsideDir, { recursive: true })
+    const external = path.join(outsideDir, 'external.bin')
+    const externalBytes = Buffer.from('external-cache-target')
+    await writeFile(external, externalBytes)
+    expect(await linkDir(outsideDir, dest)).toBe(true)
+    const spawn2 = createFakeSpawn()
+    const { manager: manager2 } = makeManager({ manifest: readyManifest(), spawn: spawn2.spawn })
+    const detected2 = await manager2.detect()
+    expect(detected2.phase).toBe('error')
+    expect(detected2.lastError?.code).toBe('cache_write_failed')
+    expect(detected2.lastError?.message).toContain('符号链接')
+    const started2 = await manager2.start()
+    expect(started2.phase).toBe('error')
+    expect(spawn2.records).toEqual([])
+    await expect(readFile(external)).resolves.toEqual(externalBytes)
+  })
+
+  it('cancels an in-progress start when the custom path changes early', async () => {
+    await preloadCache()
+    const customFile = path.join(tempRoot, 'early-custom-helper.exe')
+    await writeFile(customFile, GOOD_BYTES)
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    const startPromise = manager.start()
+    manager.setCustomPath(customFile)
+    const cancelled = await startPromise
+    expect(cancelled.phase).not.toBe('running')
+    expect(spawn.records).toHaveLength(0)
+    const detected = await manager.detect()
+    expect(detected).toMatchObject({ phase: 'ready', source: 'custom', binaryPath: customFile })
+    const restarted = await manager.start()
+    expect(restarted.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(customFile)
+    await manager.dispose()
+  })
+
+  it('cancels an in-progress start when stop is requested', async () => {
+    await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    const startPromise = manager.start()
+    await manager.stop('stop')
+    const status = await startPromise
+    expect(status.running).toBe(false)
+    expect(spawn.records).toHaveLength(0)
+  })
+
+  it('preserves source/path and uses operation-specific stop failure messages', async () => {
+    const dest = await preloadCache()
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.start()).phase).toBe('running')
+    const child = spawn.records[0].child
+    child.kill = () => {
+      throw Object.assign(new Error('kill failed'), { code: 'EPERM' })
+    }
+    const restarted = await manager.restart()
+    expect(restarted.lastError?.code).toBe('stop_failed')
+    expect(restarted.lastError?.message).toContain('重启')
+    expect(restarted.source).toBe('cache')
+    expect(restarted.binaryPath).toBe(dest)
+    expect(spawn.records).toHaveLength(1)
+    const redownload = await manager.redownload()
+    expect(redownload.ok).toBe(false)
+    expect(redownload.status.lastError?.code).toBe('stop_failed')
+    expect(redownload.status.lastError?.message).toContain('重新下载')
+    expect(redownload.status.source).toBe('cache')
+    expect(redownload.status.binaryPath).toBe(dest)
+    await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+    await manager.dispose()
+  })
+
+  it('uses download-specific stop failure copy and preserves source/path when a tracked fatal child blocks download', async () => {
+    const dest = await preloadCache()
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.autoExitOnKill = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.start()).phase).toBe('running')
+    const child = spawn.records[0].child
+    child.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => manager.getStatus().phase === 'error')
+    child.kill = () => {
+      throw Object.assign(new Error('kill failed'), { code: 'EPERM' })
+    }
+    const downloaded = await manager.downloadAndEnable()
+    expect(downloaded.lastError?.code).toBe('stop_failed')
+    expect(downloaded.lastError?.message).toContain('下载并启用')
+    expect(downloaded.source).toBe('cache')
+    expect(downloaded.binaryPath).toBe(dest)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toHaveLength(1)
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+  })
+
+  it('detect treats a tracked failed child as busy and preserves its error until real exit', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.autoExitOnKill = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.start()).running).toBe(true)
+    const child = spawn.records[0].child
+    child.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => manager.getStatus().phase === 'error')
+    const detected = await manager.detect()
+    expect(detected.phase).toBe('error')
+    expect(detected.lastError?.code).toBe('helper_draw_failed')
+    expect(detected.running).toBe(false)
+    expect(manager.hasTrackedProcess).toBe(true)
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+    const afterExit = await manager.detect()
+    expect(afterExit.phase).toBe('ready')
+    expect(manager.hasTrackedProcess).toBe(false)
+    await manager.dispose()
+  })
+})
+
+describe('HelperManager fourth-round gate hardening (Issue #56)', () => {
+  it('invalidates a custom ready state when the custom path changes and starts the new path', async () => {
+    const pathA = await createCustomBinary(GOOD_BYTES, 'path-a.exe')
+    const pathB = await createCustomBinary(GOOD_BYTES, 'path-b.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      customBinaryPath: pathA,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', binaryPath: pathA, source: 'custom' })
+    manager.setCustomPath(pathB)
+    expect(manager.getStatus()).toMatchObject({
+      phase: 'idle',
+      binaryPath: null,
+      source: 'none',
+      cached: false
+    })
+    const started = await manager.start()
+    expect(started.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathB)
+    await manager.dispose()
+  })
+
+  it('invalidates a cached ready state when a custom path is set and starts the custom path', async () => {
+    await preloadCache()
+    const pathB = await createCustomBinary(GOOD_BYTES, 'path-b-cache.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', source: 'cache' })
+    manager.setCustomPath(pathB)
+    expect(manager.getStatus()).toMatchObject({
+      phase: 'idle',
+      binaryPath: null,
+      source: 'none'
+    })
+    const started = await manager.start()
+    expect(started.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathB)
+    await manager.dispose()
+  })
+
+  it('cancels a cache start on path change without spawning the old executable and does not restore old ready', async () => {
+    const dest = await preloadCache()
+    const pathB = await createCustomBinary(GOOD_BYTES, 'path-b-start.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', binaryPath: dest, source: 'cache' })
+    const startPromise = manager.start()
+    manager.setCustomPath(pathB)
+    const cancelled = await startPromise
+    expect(cancelled).toMatchObject({ phase: 'idle', binaryPath: null, source: 'none' })
+    expect(spawn.records).toHaveLength(0)
+    const detected = await manager.detect()
+    expect(detected).toMatchObject({ phase: 'ready', source: 'custom', binaryPath: pathB })
+    const restarted = await manager.start()
+    expect(restarted.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathB)
+    await manager.dispose()
+  })
+
+  it('restores the previous ready state when a cache start is cancelled by stop', async () => {
+    const dest = await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', binaryPath: dest, source: 'cache' })
+    const startPromise = manager.start()
+    const stopped = await manager.stop('stop')
+    const startStatus = await startPromise
+    expect(stopped.running).toBe(false)
+    expect(startStatus).toMatchObject({ phase: 'ready', binaryPath: dest, source: 'cache' })
+    expect(spawn.records).toHaveLength(0)
+  })
+
+  it('detect abandons its result when customPath changes during an await', async () => {
+    const pathA = await createCustomBinary(GOOD_BYTES, 'detect-a.exe')
+    const pathB = await createCustomBinary(GOOD_BYTES, 'detect-b.exe')
+    let releaseA: (() => void) | null = null
+    const { manager } = makeManager({
+      customBinaryPath: pathA,
+      checkExecutable: async (candidate) => {
+        if (candidate === pathA) {
+          await new Promise<void>((resolve) => {
+            releaseA = resolve
+          })
+        }
+        return true
+      }
+    })
+    const detectPromise = manager.detect()
+    await waitFor(() => releaseA !== null)
+    manager.setCustomPath(pathB)
+    releaseA!()
+    const stale = await detectPromise
+    expect(stale.phase).not.toBe('ready')
+    expect(stale.binaryPath).not.toBe(pathA)
+    const fresh = await manager.detect()
+    expect(fresh).toMatchObject({ phase: 'ready', source: 'custom', binaryPath: pathB })
+  })
+
+  it('only marks error/stop_failed tracked children as blocked for waiting', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.autoExitOnKill = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.start()).phase).toBe('running')
+    expect(manager.hasTrackedProcess).toBe(true)
+    expect(manager.hasBlockedTrackedProcess).toBe(false)
+    const child = spawn.records[0].child
+    child.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => manager.getStatus().phase === 'error')
+    expect(manager.hasTrackedProcess).toBe(true)
+    expect(manager.hasBlockedTrackedProcess).toBe(true)
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+    await manager.dispose()
+  })
+
+  it('aborts a normal download when customPath changes after verification before replace', async () => {
+    const dest = cachePath()
+    const pathB = await createCustomBinary(GOOD_BYTES, 'download-path-b.exe')
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    let manager: HelperManager
+    let mutated = false
+    const { manager: created } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      hashBytes: (data) => {
+        if (!mutated) {
+          mutated = true
+          manager.setCustomPath(pathB)
+        }
+        return sha256Hex(data)
+      }
+    })
+    manager = created
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('custom_path_changed')
+    await expect(stat(dest)).rejects.toThrow()
+    expect(await partFiles(path.dirname(dest))).toEqual([])
+    expect(spawn.records).toHaveLength(0)
+    expect(fetch.urls).toHaveLength(1)
+  })
+
+  it('rejects a dangling cache ancestor link instead of treating the cache as missing', async () => {
+    const target = path.join(tempRoot, 'dangling-target')
+    await mkdir(target, { recursive: true })
+    const mid = path.join(tempRoot, 'orca-agent-island')
+    expect(await linkDir(target, mid)).toBe(true)
+    await rm(target, { recursive: true, force: true })
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const detected = await manager.detect()
+    expect(detected.oldCacheError).toBe('cache_ancestor_symlink')
+    expect(detected.lastError?.code).toBe('cache_write_failed')
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.error).toBe('cache_ancestor_symlink')
+    const redownload = await manager.redownload()
+    expect(redownload.ok).toBe(false)
+    expect(spawn.records).toEqual([])
+    expect(fetch.urls).toEqual([])
+  })
+})
+
+describe('HelperManager fifth-round gate hardening (Issue #56)', () => {
+  it('keeps protecting the running custom binary directory after the custom path changes', async () => {
+    const runningCustom = await writeCacheEntry(
+      path.join('0.1.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const otherCustom = await createCustomBinary(GOOD_BYTES, 'other-custom-r5.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      customBinaryPath: runningCustom,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect((await manager.detect()).phase).toBe('ready')
+    expect((await manager.start()).phase).toBe('running')
+    manager.setCustomPath(otherCustom)
+    expect(manager.getStatus()).toMatchObject({ binaryPath: null, source: 'none' })
+
+    const listed = await manager.detect()
+    expect(listed.oldCacheVersions).toEqual([
+      {
+        version: '0.1.0',
+        bytes: GOOD_BYTES.length,
+        status: 'protected',
+        reasonCode: 'protected_running_path'
+      }
+    ])
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.removedVersions).toEqual([])
+    expect(cleaned.skippedVersions).toEqual(['0.1.0'])
+    expect(cleaned.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_running_path' })
+      ])
+    )
+    await expect(readFile(runningCustom)).resolves.toEqual(GOOD_BYTES)
+
+    // Protection ends only after the child's real exit is confirmed.
+    await manager.dispose()
+    const afterExit = await manager.cleanOldVersions()
+    expect(afterExit.removedVersions).toEqual(['0.1.0'])
+    await expect(stat(runningCustom)).rejects.toThrow()
+  })
+
+  it('keeps skipping the running directory when the custom path changes during cleanup', async () => {
+    const oldFile = await writeCacheEntry(path.join('0.1.0', 'a.bin'), Buffer.alloc(10, 1))
+    const runningCustom = await writeCacheEntry(
+      path.join('0.2.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const otherCustom = await createCustomBinary(GOOD_BYTES, 'other-during-cleanup-r5.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    let manager: HelperManager
+    const { manager: created } = makeManager({
+      customBinaryPath: runningCustom,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true,
+      deleteFile: async (target) => {
+        await unlink(target)
+        if (path.basename(target) === 'a.bin') manager.setCustomPath(otherCustom)
+      }
+    })
+    manager = created
+    expect((await manager.detect()).phase).toBe('ready')
+    expect((await manager.start()).phase).toBe('running')
+
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual(['0.1.0'])
+    expect(result.skippedVersions).toEqual(['0.2.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.2.0', code: 'protected_running_path' })
+      ])
+    )
+    await expect(stat(oldFile)).rejects.toThrow()
+    await expect(readFile(runningCustom)).resolves.toEqual(GOOD_BYTES)
+    expect(manager.getStatus().running).toBe(true)
+    await manager.dispose()
+  })
+
+  it('preserves source and binaryPath when stopping fails after a custom path change', async () => {
+    const runningCustom = await writeCacheEntry(
+      path.join('0.1.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const otherCustom = await createCustomBinary(GOOD_BYTES, 'other-stop-failure-r5.exe')
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      customBinaryPath: runningCustom,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.detect()).phase).toBe('ready')
+    expect((await manager.start()).phase).toBe('running')
+    manager.setCustomPath(otherCustom)
+    expect(manager.getStatus()).toMatchObject({ source: 'none', binaryPath: null })
+
+    const child = spawn.records[0].child
+    child.kill = () => {
+      throw Object.assign(new Error('kill failed'), { code: 'EPERM' })
+    }
+    const stopped = await manager.stop('custom-path-changed')
+    expect(stopped.lastError?.code).toBe('stop_failed')
+    expect(stopped.lastError?.message).toContain('切换自定义 Helper 路径')
+    expect(stopped.source).toBe('custom')
+    expect(stopped.binaryPath).toBe(runningCustom)
+    expect(manager.hasTrackedProcess).toBe(true)
+
+    // Unconfirmed exit keeps activeBinaryPath protection as well.
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.removedVersions).toEqual([])
+    expect(cleaned.skippedVersions).toEqual(['0.1.0'])
+    expect(cleaned.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_running_path' })
+      ])
+    )
+    await expect(readFile(runningCustom)).resolves.toEqual(GOOD_BYTES)
+
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
     await manager.dispose()
   })
 })
@@ -1046,7 +2747,7 @@ describe('HelperManager spawn hardening', () => {
     await manager.dispose()
   })
 
-  it('terminates a non-exiting child on fatal error, detaches it idempotently and allows start/restart', async () => {
+  it('keeps a non-exiting fatal child tracked and refuses start/restart until the real exit event', async () => {
     const custom = await createCustomBinary()
     const spawn = createFakeSpawn((child, index) => {
       if (index === 0) {
@@ -1057,7 +2758,11 @@ describe('HelperManager spawn hardening', () => {
         child.sendReady('win32-x64', '0.2.4')
       }
     })
-    const { manager, changes, messages } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    const { manager, changes, messages } = makeManager({
+      customBinaryPath: custom,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
     expect((await manager.start()).running).toBe(true)
     const firstChild = spawn.records[0].child
     firstChild.emitStdout(
@@ -1068,7 +2773,7 @@ describe('HelperManager spawn hardening', () => {
     expect(fatalStatus).toMatchObject({
       phase: 'error',
       running: false,
-      pid: null,
+      pid: 4242,
       lastError: { code: 'helper_draw_failed', title: 'Helper 报告错误', message: '窗口创建失败' }
     })
     expect(firstChild.kills).toContain('SIGTERM')
@@ -1077,14 +2782,21 @@ describe('HelperManager spawn hardening', () => {
     expect(changes.filter((reason) => reason === 'helper-error')).toHaveLength(1)
     expect(messages.filter((m) => m.type === 'error')).toHaveLength(1)
 
-    // A fresh start works even though the old OS child has not exited yet.
+    // The old OS child has not exited yet: start/restart must not interleave.
+    const blockedStart = await manager.start()
+    expect(blockedStart.phase).toBe('error')
+    expect(spawn.records).toHaveLength(1)
+    const blockedRestart = await manager.restart()
+    expect(blockedRestart.lastError?.code).toBe('stop_failed')
+    expect(spawn.records).toHaveLength(1)
+
+    // Only the real exit event releases the record; then a fresh start works.
+    firstChild.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
     const second = await manager.start()
     expect(second).toMatchObject({ phase: 'running', running: true, pid: 4242 })
     expect(second.lastError).toBeNull()
     expect(spawn.records).toHaveLength(2)
-
-    // The old child exiting later is a silent no-op: no double cleanup or errors.
-    firstChild.exit(null, 'SIGTERM')
     await new Promise((resolve) => setTimeout(resolve, 15))
     expect(manager.getStatus().phase).toBe('running')
     expect(changes.filter((reason) => reason === 'helper-error')).toHaveLength(1)
@@ -1096,7 +2808,7 @@ describe('HelperManager spawn hardening', () => {
     await manager.dispose()
   })
 
-  it('handles a fatal error before ready without blocking later starts', async () => {
+  it('handles a fatal error before ready without starting until the old child exits', async () => {
     const custom = await createCustomBinary()
     const spawn = createFakeSpawn((child, index) => {
       if (index === 0) {
@@ -1109,7 +2821,11 @@ describe('HelperManager spawn hardening', () => {
         child.sendReady('win32-x64', '0.2.4')
       }
     })
-    const { manager, changes } = makeManager({ customBinaryPath: custom, spawn: spawn.spawn })
+    const { manager, changes } = makeManager({
+      customBinaryPath: custom,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
     const first = await manager.start()
     expect(first).toMatchObject({
       phase: 'error',
@@ -1118,6 +2834,11 @@ describe('HelperManager spawn hardening', () => {
     })
     expect(spawn.records[0].child.kills).toContain('SIGTERM')
     expect(spawn.records[0].child.stdinChunks.join('')).not.toContain('"type":"shutdown"')
+    const blocked = await manager.start()
+    expect(blocked.phase).toBe('error')
+    expect(spawn.records).toHaveLength(1)
+    spawn.records[0].child.exit(1, null)
+    await waitFor(() => manager.getStatus().pid === null)
     const second = await manager.start()
     expect(second).toMatchObject({ phase: 'running', running: true })
     expect(spawn.records).toHaveLength(2)

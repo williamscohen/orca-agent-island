@@ -271,3 +271,35 @@ describe('collapsible section i18n completeness and aria labels', () => {
     }
   })
 })
+
+describe('v0.2.6 helper maintenance copy', () => {
+  it('uses accurate current-version cacheDelete titles and provides the new error keys in all languages', () => {
+    expect(t('zh-CN', 'helper.error.cacheDelete.title')).toContain('当前版本')
+    expect(t('en', 'helper.error.cacheDelete.title')).toContain('current version')
+    expect(t('ko', 'helper.error.cacheDelete.title')).toContain('현재 버전')
+    expect(t('ja', 'helper.error.cacheDelete.title')).toContain('現在のバージョン')
+    for (const lang of UI_LANGUAGES) {
+      for (const key of [
+        'helper.error.stopFailed.title',
+        'helper.error.stopFailed.message',
+        'helper.error.cacheUnsafe.title',
+        'helper.error.cacheUnsafe.message',
+        'helper.oldVersionsError',
+        'helper.error.customPathChanged.title',
+        'helper.error.customPathChanged.message',
+        'helper.error.helperBusy.title',
+        'helper.error.helperBusy.message',
+        'helper.oldVersionProtected',
+        'helper.oldVersionSkipped',
+        'cleanup.reason.symbolic_link',
+        'cleanup.reason.protected_custom_path',
+        'cleanup.reason.cache_root_symlink',
+        'cleanup.reason.detailSuffix',
+        'panel.helperCleanupSkipped',
+        'panel.helperCleanupDetail'
+      ] as const) {
+        expect(t(lang, key), `${lang}:${key}`).not.toBe(key)
+      }
+    }
+  })
+})

@@ -149,6 +149,41 @@ export interface HelperErrorInfo {
   at: number
 }
 
+/** One cached Helper version entry under `<cache root>/<version>/`
+ *  (`%LOCALAPPDATA%\orca-agent-island\bin\<version>\` on Windows,
+ *  `~/Library/Application Support/orca-agent-island/bin/<version>/` on macOS). */
+export interface HelperCacheVersionInfo {
+  version: string
+  /** Total bytes of regular files inside the folder (symlinks are not followed). */
+  bytes: number
+  /** `protected` / `skipped` entries are listed but never deleted. */
+  status?: 'removable' | 'protected' | 'skipped'
+  /** Localizable reason code when status is `protected` or `skipped`. */
+  reasonCode?: string
+  reasonDetail?: string
+}
+
+/** Outcome of cleaning old cached Helper versions (never includes the pinned version). */
+export interface HelperCleanupResult {
+  removedVersions: string[]
+  /** Versions whose folder could not be fully removed (partial or failed). */
+  skippedVersions: string[]
+  freedBytes: number
+  /** Individual entries that could not be deleted; the rest of the cleanup continued. */
+  skippedFiles: { version: string; file: string; code: string; detail?: string }[]
+  /** Version-level skip reasons (custom/running path protection, symlink, race, ...). */
+  skippedReasons: { version: string; code: string; detail?: string }[]
+  /** Error code (localized by the panel) when the cache root could not be read or the operation was busy. */
+  error?: string
+  errorDetail?: string
+}
+
+/** Explicit outcome of re-downloading the pinned Helper. */
+export interface HelperRedownloadResult {
+  ok: boolean
+  status: HelperStatusView
+}
+
 export interface HelperStatusView {
   phase: HelperPhase
   platform: HelperPlatform | null
@@ -169,6 +204,11 @@ export interface HelperStatusView {
   lastError: HelperErrorInfo | null
   /** Human readable one-line status for the panel. */
   summary: string
+  /** Version folders in the cache directory other than the pinned `version`. */
+  oldCacheVersions?: HelperCacheVersionInfo[]
+  /** Error code when the cache root scan failed (null/undefined when the scan succeeded). */
+  oldCacheError?: string | null
+  oldCacheErrorDetail?: string | null
 }
 
 export interface BotMonitorView {
@@ -279,6 +319,8 @@ export interface IslandActionResult {
   ok: boolean
   error?: string
   state: IslandStateView
+  /** Present on `island.helper.cleanup` responses. */
+  cleanup?: HelperCleanupResult
 }
 
 export interface JumpResponse {

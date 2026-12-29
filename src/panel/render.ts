@@ -25,7 +25,7 @@ import {
   type RemoteBotSummary,
   type UiLanguage
 } from '../types'
-import { helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
+import { cleanupReasonText, helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
 import {
   botInitialOf,
   remoteBotPlaceholder,
@@ -43,6 +43,7 @@ import {
   botHint,
   dockLabel,
   escapeHtml,
+  formatBytes,
   formatElapsed,
   formatRelativeTime,
   formatTokens,
@@ -82,6 +83,15 @@ export interface PanelRenderContext {
   finishedExpanded?: boolean
   agentsExpanded?: boolean
   advancedPathExpanded?: boolean
+}
+
+const INVALID_CUSTOM_PATH_CODES: ReadonlySet<string> = new Set([
+  'custom_path_missing',
+  'custom_path_not_executable'
+])
+
+export function isInvalidCustomPathCode(code: string | null | undefined): boolean {
+  return typeof code === 'string' && INVALID_CUSTOM_PATH_CODES.has(code)
 }
 
 export const PANEL_MAIN_SECTION_IDS = ['overview', 'settings', 'helper'] as const
@@ -124,11 +134,11 @@ export function isHelperNotInstalled(h: HelperStatusView): boolean {
     if (!h.binaryPath) return true
     const code = h.lastError?.code ?? ''
     if (
-      code.startsWith('custom_path') ||
+      isInvalidCustomPathCode(code) ||
       code === 'binary_missing' ||
       code === 'manifest_placeholder' ||
-      code.includes('cache') ||
-      code.includes('download') ||
+      code === 'cache_unavailable' ||
+      code === 'download_failed' ||
       code === 'unsupported_platform'
     ) {
       return true
@@ -256,6 +266,8 @@ const ICON_PATHS: Record<string, string> = {
     '<path d="M8 6.5h12"/><path d="M8 12h12"/><path d="M8 17.5h12"/><path d="M4 6.5h.01"/><path d="M4 12h.01"/><path d="M4 17.5h.01"/>',
   settings:
     '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4"/><path d="M12 18.8v2.4"/><path d="M2.8 12h2.4"/><path d="M18.8 12h2.4"/><path d="M5.5 5.5l1.7 1.7"/><path d="M16.8 16.8l1.7 1.7"/><path d="M18.5 5.5l-1.7 1.7"/><path d="M7.2 16.8l-1.7 1.7"/>',
+  trash:
+    '<path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 12.5h9l1-12.5"/><path d="M10 11v5"/><path d="M14 11v5"/>',
   arrow: '<path d="M5 12h13"/><path d="M13 6.5l5.5 5.5-5.5 5.5"/>'
 }
 
@@ -1058,13 +1070,61 @@ export function helperDownloadDisabled(
   const invalidCustomPath =
     h.customPath.trim() !== '' &&
     h.phase === 'error' &&
-    Boolean(h.lastError?.code.startsWith('custom_path'))
+    isInvalidCustomPathCode(h.lastError?.code)
   return (
     pending.has('helper-download') ||
+    pending.has('helper-redownload') ||
+    pending.has('helper-cleanup') ||
+    pending.has('helper-restart') ||
     phaseBusy ||
     pending.has('path') ||
     !h.supported ||
     invalidCustomPath
+  )
+}
+
+/** Disabled condition for the "Re-download Helper" action. A custom helper
+ *  path is used directly and is never replaced by the cache download. */
+export function helperRedownloadDisabled(
+  h: HelperStatusView,
+  pending: ReadonlySet<string>,
+  hasCustomPath: boolean = h.customPath.trim() !== ''
+): boolean {
+  const phaseBusy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
+  const invalidCustomPath =
+    hasCustomPath &&
+    h.phase === 'error' &&
+    isInvalidCustomPathCode(h.lastError?.code)
+  return (
+    pending.has('helper-redownload') ||
+    pending.has('helper-download') ||
+    pending.has('helper-cleanup') ||
+    pending.has('helper-restart') ||
+    phaseBusy ||
+    pending.has('path') ||
+    !h.supported ||
+    hasCustomPath ||
+    invalidCustomPath
+  )
+}
+
+/** Disabled condition for the "Clean up old versions" action. */
+export function helperCleanupDisabled(
+  h: HelperStatusView,
+  pending: ReadonlySet<string>
+): boolean {
+  const phaseBusy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
+  const oldVersions = Array.isArray(h.oldCacheVersions) ? h.oldCacheVersions : []
+  return (
+    pending.has('helper-cleanup') ||
+    pending.has('helper-download') ||
+    pending.has('helper-redownload') ||
+    pending.has('helper-restart') ||
+    pending.has('path') ||
+    phaseBusy ||
+    !h.supported ||
+    Boolean(h.oldCacheError) ||
+    oldVersions.length === 0
   )
 }
 
@@ -1086,6 +1146,12 @@ export function renderHelper(
   const downloadPending = pending.has('helper-download') || phaseBusy
   const restartPending = pending.has('helper-restart')
   const pathPending = pending.has('path')
+  const maintenancePending =
+    downloadPending ||
+    pending.has('helper-redownload') ||
+    pending.has('helper-cleanup') ||
+    restartPending
+  const pathControlsDisabled = pathPending || maintenancePending
   const pathValue = pathDraft ?? state.settings.helperBinaryPath
   const hasCustomPath = state.settings.helperBinaryPath.trim() !== ''
   let downloadLabel = t(language, hasCustomPath ? 'helper.downloadWithCustom' : 'helper.download')
@@ -1093,6 +1159,36 @@ export function renderHelper(
   else if (h.phase === 'verifying') downloadLabel = t(language, 'helper.verifying')
   else if (h.phase === 'starting') downloadLabel = t(language, 'helper.starting')
   else if (pending.has('helper-download')) downloadLabel = t(language, 'helper.processing')
+  let redownloadLabel = t(language, 'helper.redownload')
+  if (pending.has('helper-redownload')) {
+    if (h.phase === 'downloading') redownloadLabel = t(language, 'helper.redownloading')
+    else if (h.phase === 'verifying') redownloadLabel = t(language, 'helper.verifying')
+    else if (h.phase === 'starting') redownloadLabel = t(language, 'helper.starting')
+    else redownloadLabel = t(language, 'helper.processing')
+  }
+  const oldVersions = Array.isArray(h.oldCacheVersions) ? h.oldCacheVersions : []
+  const oldVersionsBytes = oldVersions.reduce(
+    (sum, entry) => {
+      if (entry.status === 'protected' || entry.status === 'skipped') return sum
+      return sum + (typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) ? entry.bytes : 0)
+    },
+    0
+  )
+  const cleanupPending = pending.has('helper-cleanup')
+  const cleanupLabel = cleanupPending ? t(language, 'helper.cleaning') : t(language, 'helper.cleanup')
+  const oldCacheError = typeof h.oldCacheError === 'string' && h.oldCacheError ? h.oldCacheError : ''
+  const oldCacheErrorText = oldCacheError
+    ? cleanupReasonText(language, oldCacheError, h.oldCacheErrorDetail)
+    : ''
+  const oldVersionItems = oldVersions
+    .map((entry) => {
+      const status = entry.status === 'protected' || entry.status === 'skipped' ? entry.status : ''
+      const badge = status
+        ? `<span class="badge" data-tone="warning" data-old-version-status="${status}" title="${escapeHtml(cleanupReasonText(language, entry.reasonCode ?? '', entry.reasonDetail))}">${escapeHtml(t(language, status === 'protected' ? 'helper.oldVersionProtected' : 'helper.oldVersionSkipped'))}</span>`
+        : ''
+      return `<li data-old-version="${escapeHtml(entry.version)}"${status ? ` data-old-version-state="${status}"` : ''}><span class="mono">${escapeHtml(entry.version)}</span>${badge}<span class="cache-old-bytes">${escapeHtml(formatBytes(entry.bytes))}</span></li>`
+    })
+    .join('')
   const manifestText = h.manifestDigest
     ? escapeHtml(h.manifestDigest)
     : escapeHtml(t(language, 'helper.manifestUnavailable'))
@@ -1101,7 +1197,16 @@ export function renderHelper(
       ? `<div class="hint-box"><strong>${escapeHtml(t(language, 'helper.manifestWarningStrong'))}</strong>${escapeHtml(t(language, 'helper.manifestWarningText'))}</div>`
       : ''
   const downloadDisabled = helperDownloadDisabled(h, pending)
-  const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported
+  const redownloadDisabled = helperRedownloadDisabled(h, pending, hasCustomPath)
+  const cleanupDisabled = helperCleanupDisabled(h, pending)
+  const restartDisabled =
+    restartPending ||
+    pending.has('helper-download') ||
+    pending.has('helper-redownload') ||
+    pending.has('helper-cleanup') ||
+    phaseBusy ||
+    pathPending ||
+    !h.supported
   const pathHint = `${t(language, 'helper.pathHint')}${pathDirty ? t(language, 'helper.pathDirty') : ''}`
   const pathExpanded = options.pathExpanded ?? (pathDirty || pathValue.trim() !== '')
   const pathLabel = t(language, 'helper.pathLabel')
@@ -1127,7 +1232,25 @@ export function renderHelper(
           ? `<button class="btn btn-primary" type="button" data-action="helper-download" ${downloadDisabled ? 'disabled' : ''}>${icon(phaseBusy ? 'refresh' : 'download', 14)}${escapeHtml(downloadLabel)}</button>`
           : ''
       }
+      <button class="btn" type="button" data-action="helper-redownload" ${redownloadDisabled ? 'disabled' : ''}${hasCustomPath ? ` title="${escapeHtml(t(language, 'helper.redownloadCustomHint'))}"` : ''}>${icon(phaseBusy || pending.has('helper-redownload') ? 'refresh' : 'download', 14)}${escapeHtml(redownloadLabel)}</button>
       <button class="btn" type="button" data-action="helper-restart" ${restartDisabled ? 'disabled' : ''}>${icon('restart', 14)}${escapeHtml(restartPending ? t(language, 'helper.processing') : h.running ? t(language, 'helper.restart') : t(language, 'helper.redetect'))}</button>
+    </div>
+    <div class="cache-old" data-helper-old-cache>
+      <div class="cache-old-head">
+        <span class="cache-old-title">${escapeHtml(t(language, 'helper.oldVersionsTitle'))}</span>
+        ${oldVersions.length > 0 ? `<span class="cache-old-size">${escapeHtml(t(language, 'helper.cleanupSize', { size: formatBytes(oldVersionsBytes) }))}</span>` : ''}
+      </div>
+      ${
+        oldCacheError
+          ? `<div class="cache-old-empty" data-cache-error="true">${escapeHtml(t(language, 'helper.oldVersionsError', { detail: oldCacheErrorText }))}</div>`
+          : oldVersions.length > 0
+            ? `<ul class="cache-old-list">${oldVersionItems}</ul>`
+            : `<div class="cache-old-empty">${escapeHtml(t(language, 'helper.oldVersionsNone'))}</div>`
+      }
+      <div class="cache-old-actions">
+        <button class="btn btn-sm" type="button" data-action="helper-cleanup" ${cleanupDisabled ? 'disabled' : ''}>${icon(cleanupPending ? 'refresh' : 'trash', 13)}${escapeHtml(cleanupLabel)}</button>
+        ${hasCustomPath ? `<span class="cache-old-note">${escapeHtml(t(language, 'helper.cleanupNote'))}</span>` : ''}
+      </div>
     </div>
     <div class="path-form">
       <div class="path-form-head">
@@ -1138,9 +1261,9 @@ export function renderHelper(
       </div>
       <div class="path-form-body" id="helper-path-body"${pathExpanded ? '' : ' hidden'}>
         <div class="path-row">
-          <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(pathLabel)}" placeholder="${escapeHtml(t(language, 'helper.pathPlaceholder'))}" value="${escapeHtml(pathValue)}" ${pathPending ? 'disabled' : ''}>
-          <button class="btn btn-sm" type="button" data-action="save-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.savePath'))}</button>
-          ${pathValue.trim() !== '' ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathPending ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.clear'))}</button>` : ''}
+          <input id="helper-path-input" class="input" type="text" maxlength="1024" spellcheck="false" autocomplete="off" aria-label="${escapeHtml(pathLabel)}" placeholder="${escapeHtml(t(language, 'helper.pathPlaceholder'))}" value="${escapeHtml(pathValue)}" ${pathControlsDisabled ? 'disabled' : ''}>
+          <button class="btn btn-sm" type="button" data-action="save-path" ${pathControlsDisabled ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.savePath'))}</button>
+          ${pathValue.trim() !== '' ? `<button class="btn btn-sm btn-ghost" type="button" data-action="clear-path" ${pathControlsDisabled ? 'disabled' : ''}>${escapeHtml(t(language, 'helper.clear'))}</button>` : ''}
         </div>
         <div class="field-hint">${escapeHtml(pathHint)}</div>
       </div>

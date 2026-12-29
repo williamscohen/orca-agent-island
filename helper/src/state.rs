@@ -188,8 +188,14 @@ impl SessionState {
         }
     }
 
+    /// Count of Bot rows actually rendered by the floating island. The
+    /// snapshot may contain terminal Agent rows (kept for protocol symmetry),
+    /// but native window geometry only lays out Bot rows.
     pub fn item_count(&self) -> usize {
-        self.snapshot.as_ref().map(|s| s.items.len()).unwrap_or(0)
+        self.items()
+            .iter()
+            .filter(|item| item.kind == "bot")
+            .count()
     }
 
     pub fn items(&self) -> &[Item] {
@@ -304,7 +310,11 @@ pub fn jump_message_for_item(item: &Item) -> Option<HelperMessage> {
             item_id: Some(item.id.clone()),
             workspace_id: workspace_id.clone(),
         }),
-        Some(JumpTarget::BotChat { bot, chat_id }) => Some(HelperMessage::OpenBotChat {
+        Some(JumpTarget::BotChat {
+            bot,
+            chat_id,
+            environment: _,
+        }) => Some(HelperMessage::OpenBotChat {
             item_id: Some(item.id.clone()),
             bot: bot.clone(),
             chat_id: chat_id.clone(),
@@ -381,6 +391,7 @@ mod tests {
             avatar_key: None,
             avatar_bg: None,
             avatar_emoji: None,
+            host_label: None,
         }
     }
 
@@ -601,6 +612,7 @@ mod tests {
         it.target = Some(JumpTarget::BotChat {
             bot: "bot".into(),
             chat_id: Some("chat-1".into()),
+            environment: None,
         });
         assert_eq!(
             jump_message_for_item(&it).unwrap(),
@@ -987,6 +999,7 @@ mod tests {
         it.target = Some(JumpTarget::BotChat {
             bot: "RemoteAlpha".into(),
             chat_id: None,
+            environment: Some("remote-a".into()),
         });
         let msg = jump_message_for_item(&it).unwrap();
         assert_eq!(
@@ -1048,5 +1061,45 @@ mod tests {
             assert_eq!(state.config.language.as_deref(), Some(raw));
             assert_eq!(state.config.ui_language(), expected);
         }
+    }
+    #[test]
+    fn item_count_counts_only_bot_rows() {
+        let mut state = SessionState::new();
+        let mut bot = item("bot1");
+        bot.kind = "bot".into();
+        bot.source = "bot_item".into();
+        let mut agent = item("agent1");
+        agent.kind = "agent".into();
+        let mut second_bot = item("bot2");
+        second_bot.kind = "bot".into();
+        second_bot.source = "bot_chat".into();
+        state.apply(WorkerMessage::Snapshot(snapshot(
+            1,
+            vec![bot, agent, second_bot],
+        )));
+        assert_eq!(state.items().len(), 3);
+        assert_eq!(state.item_count(), 2);
+    }
+
+    #[test]
+    fn decoded_bot_chat_environment_is_preserved_in_jump_target() {
+        let line = r#"{"type":"snapshot","seq":1,"generatedAt":1.0,"counts":{"working":1,"blocked":0,"waiting":0,"done":0,"failed":0,"unreadDone":0,"needsYou":0,"total":1},"items":[{"id":"bot:item:remote-a:B:1","kind":"bot","source":"bot_item","state":"working","unread":false,"title":"T","startedAt":1.0,"updatedAt":2.0,"elapsedMs":0.0,"botName":"B","target":{"type":"bot_chat","bot":"B","environment":"remote-a"}}]}"#;
+        let decoded = crate::protocol::decode_worker_line(line.as_bytes()).expect("valid");
+        let mut state = SessionState::new();
+        state.apply(decoded);
+        let item = &state.items()[0];
+        assert_eq!(
+            item.target,
+            Some(JumpTarget::BotChat {
+                bot: "B".into(),
+                chat_id: None,
+                environment: Some("remote-a".into()),
+            })
+        );
+        let payload = crate::ui::build_state_payload(&state, true, 0.0);
+        assert_eq!(
+            payload["snapshot"]["items"][0]["target"]["environment"],
+            "remote-a"
+        );
     }
 }

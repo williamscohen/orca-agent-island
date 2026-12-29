@@ -112,6 +112,11 @@ select {
   font-size: 11.5px;
 }
 
+.section-header-action {
+  flex: none;
+  margin-right: 2px;
+}
+
 /* ---------- top bar ---------- */
 
 .topbar {
@@ -664,8 +669,11 @@ html.light .brand-mark {
 }
 
 .section-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0 0 8px;
-  padding: 0;
+  padding: 0 8px 0 0;
   background: var(--orca-card, var(--ai-card-f));
   color: var(--orca-card-foreground, var(--ai-fg-f));
   border: 1px solid var(--orca-border, var(--ai-border-f));
@@ -687,6 +695,7 @@ html.light .brand-mark {
   align-items: center;
   flex-wrap: wrap;
   gap: 5px 8px;
+  flex: 1 1 auto;
   width: 100%;
   min-width: 0;
   padding: 8px 11px;
@@ -1543,6 +1552,16 @@ html.light .brand-mark {
   box-shadow: inset 0 0 0 1px var(--orca-border, var(--ai-border-f));
 }
 
+/* Remote Bot placeholders: stable server colour + Bot initial (same colour
+   contract as the floating-island helper). */
+.item-avatar-remote-initial {
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  font-size: 10.5px;
+}
+
 .item-avatar-bot-svg {
   display: block;
   flex: none;
@@ -1602,6 +1621,13 @@ html.light .brand-mark {
   color: var(--orca-muted-foreground, var(--ai-muted-fg-f));
   font-size: 15px;
   line-height: 1;
+}
+
+.remote-bot-avatar-preview.remote-bot-avatar-placeholder {
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
 }
 
 .remote-bot-avatar-preview .item-avatar-img {

@@ -21,7 +21,7 @@ import {
 
 describe('helper release manifest', () => {
   it('uses the agreed version, repo and asset names', () => {
-    expect(HELPER_VERSION).toBe('0.2.3')
+    expect(HELPER_VERSION).toBe('0.2.4')
     expect(HELPER_REPO).toBe('williamscohen/orca-agent-island')
     expect(HELPER_CHECKSUM_ASSET).toBe('SHA256SUMS.txt')
     expect(HELPER_ASSET_NAMES).toEqual({
@@ -211,7 +211,6 @@ describe('helper release manifest', () => {
   })
 
   it('ships v0.2.3 digests matching the Release run 52285177376 SHA256SUMS.txt', () => {
-    expect(HELPER_VERSION).toBe('0.2.3')
     const expected = {
       'win32-x64': '01bd518ac2f0bca32fc46c642e16b2f5ae8007d6a84228dcab61f7e7914c9907',
       'darwin-arm64': '1bb8ac95a59ffe4f57e8b2a3f9298b49b0170202f8574d5db80aac3a3a8e1b4f',
@@ -260,23 +259,83 @@ describe('helper release manifest', () => {
         expect(isDigestReady(version, platform)).toBe(true)
       })
     }
-    expect(helperDownloadUrl(HELPER_VERSION, 'win32-x64')).toBe(
+    expect(helperDownloadUrl('0.2.3', 'win32-x64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.3/orca-agent-island-helper-win32-x64.exe'
     )
-    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
+    expect(helperDownloadUrl('0.2.3', 'darwin-arm64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.3/orca-agent-island-helper-darwin-arm64'
     )
-    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-x64')).toBe(
+    expect(helperDownloadUrl('0.2.3', 'darwin-x64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.3/orca-agent-island-helper-darwin-x64'
     )
-    expect(helperCachePath('darwin-arm64', undefined, { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
+    expect(helperCachePath('darwin-arm64', '0.2.3', { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
       '/Users/me/Library/Application Support/orca-agent-island/bin/0.2.3/orca-agent-island-helper-darwin-arm64'
     )
   })
 
-  it('refuses empty or malformed digests (including 0.2.3) from an injected manifest', () => {
+  it('ships v0.2.4 placeholder digests awaiting the Stage 2 backfill', () => {
+    expect(HELPER_VERSION).toBe('0.2.4')
+    expect(HELPER_SHA256['0.2.4']).toEqual({
+      'win32-x64': '',
+      'darwin-arm64': '',
+      'darwin-x64': ''
+    })
     const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    for (const platform of platforms) {
+      expect(digestFor('0.2.4', platform)).toBeNull()
+      expect(isDigestReady('0.2.4', platform)).toBe(false)
+    }
+    // Historical v0.1.0 / v0.1.1 / v0.2.0 / v0.2.1 / v0.2.3 digests stay ready.
+    const historical: Record<'0.1.0' | '0.1.1' | '0.2.0' | '0.2.1' | '0.2.3', readonly string[]> = {
+      '0.1.0': [
+        'e8b73a0575c43a033b39c2d8d85b631ed490f4f6e0496f7bcf4109302e702019',
+        'be3a8bbf83a5df4e3b35264c1683712dc863e412cc284e8bbbb3437e4e2691bb',
+        '114c0ae163d24d4a4dccd897651cb33e571c53685f73e03d19e1907100fce8a6'
+      ],
+      '0.1.1': [
+        'a7cd56b2a61e5e5da9f0094b1ed15b190b508777acd059e846f132a60f743ba0',
+        'e900211c82c86bcf47e238106101bdd09710fa9195ccb46041d634f2e7e84f5a',
+        '54d9590067236947b06e9a65445a05e1889f7cc5f75fe153f310d5cee712b1be'
+      ],
+      '0.2.0': [
+        'e47e1e16c87c132ff7d0a708762de6bd8fe861bd131d389c575890e298c3c858',
+        'cb8a47a7321a28ffae76da204f984199a6e806184417561636c295a4e5e44c04',
+        '8eb168a900fe78cd3aefd59a77f521282237244a3f0d0bffbacf666e5e6ad6d3'
+      ],
+      '0.2.1': [
+        '7ab2e9f2d97a36284dc9683c97d1070f6a2f319c07db514f452bb668123c4964',
+        '025b830cda11cfcf070b4726fd26b2ca9b855ee8d0b525a14b12b320c5574085',
+        '486669b62903fe422d48e687b574557b25ac48725acceef28863b258dbf0f92e'
+      ],
+      '0.2.3': [
+        '01bd518ac2f0bca32fc46c642e16b2f5ae8007d6a84228dcab61f7e7914c9907',
+        '1bb8ac95a59ffe4f57e8b2a3f9298b49b0170202f8574d5db80aac3a3a8e1b4f',
+        '1be9bf6eee66b7cab7cbed33a696acccb02a04a5072748c07d849f2f4aeb370b'
+      ]
+    }
     for (const version of ['0.1.0', '0.1.1', '0.2.0', '0.2.1', '0.2.3'] as const) {
+      platforms.forEach((platform, index) => {
+        expect(digestFor(version, platform)).toBe(historical[version][index])
+        expect(isDigestReady(version, platform)).toBe(true)
+      })
+    }
+    expect(helperDownloadUrl(HELPER_VERSION, 'win32-x64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/orca-agent-island-helper-win32-x64.exe'
+    )
+    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-arm64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/orca-agent-island-helper-darwin-arm64'
+    )
+    expect(helperDownloadUrl(HELPER_VERSION, 'darwin-x64')).toBe(
+      'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/orca-agent-island-helper-darwin-x64'
+    )
+    expect(helperCachePath('darwin-arm64', undefined, { homeDir: '/Users/me', env: {}, platform: 'darwin' })).toBe(
+      '/Users/me/Library/Application Support/orca-agent-island/bin/0.2.4/orca-agent-island-helper-darwin-arm64'
+    )
+  })
+
+  it('refuses empty or malformed digests (including 0.2.4) from an injected manifest', () => {
+    const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    for (const version of ['0.1.0', '0.1.1', '0.2.0', '0.2.1', '0.2.3', '0.2.4'] as const) {
       const placeholder = {
         [version]: { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' }
       }

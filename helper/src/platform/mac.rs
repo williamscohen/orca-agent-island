@@ -406,6 +406,10 @@ impl MacApp {
     fn apply_layout_state(&mut self, layout: &LayoutState) {
         self.engine.set_card_side(layout.card_side);
         self.engine.set_edge_pads(layout.pads);
+        self.engine.set_card_size(
+            layout.card_local.width.round() as i32,
+            layout.card_local.height.round() as i32,
+        );
         self.engine
             .set_capsule_offsets(layout.capsule_offset_x, layout.capsule_offset_y);
         self.capsule_local = layout.capsule_local;
@@ -866,13 +870,7 @@ impl MacApp {
         let cap_cy = cap_top + self.capsule_local.height / 2.0;
         let work = work_area_for_point(&screens, primary_height, cap_cx, cap_cy);
         let current_edge = self.engine.state.config.dock_edge;
-        let item_count = self
-            .engine
-            .state
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.items.len())
-            .unwrap_or(0);
+        let item_count = self.engine.state.item_count();
         // Smart free-drag settle: top/bottom zone becomes horizontal, the
         // screen half picks left/right, and the released anchor is preserved
         // (no snap back to centre) inside the owning screen work area.
@@ -903,12 +901,11 @@ impl MacApp {
         self.sync_window(now);
         self.webview_pointer_pressed = false;
         if self.shown {
-            // The pointer is usually still over the collapsed capsule right
-            // after releasing a drag; keep hover expansion suppressed until
-            // it leaves and re-enters the frame. `cursor_inside_panel` uses
-            // the committed (dragged) frame + applied old slot while the new
-            // frame is deferred, so this hit test is always in one coordinate
-            // space.
+            // Reset the click-outside tracker after a drag release so a held
+            // button is not mistaken for a fresh outside press.
+            // `cursor_inside_panel` uses the committed (dragged) frame +
+            // applied old slot while the new frame is deferred, so this hit
+            // test is always in one coordinate space.
             self.native_hover
                 .note_drag_finished(self.cursor_inside_panel());
         } else {

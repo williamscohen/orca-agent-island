@@ -244,7 +244,7 @@ async function boot(
 }
 
 function placeholderManifest(): RuntimeOverrides['manifest'] {
-  return { '0.2.3': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
+  return { '0.2.4': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } }
 }
 
 async function requestState(mock: MockOrca): Promise<IslandStateView> {
@@ -475,22 +475,31 @@ describe('agent events, unread marks and notifications', () => {
     )
   })
 
-  it('notifies for waiting and working→done transitions and respects notification cooldown', async () => {
+  it('does not notify for waiting; notifies for blocked→done transitions and respects notification cooldown', async () => {
     const mock = createMockOrca({ settings: { enableNotifications: true } })
     addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
     const runtime = await boot(mock, createFakeCli())
 
     await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t }))
     expect(mock.host.callsOf('notifications.show')).toHaveLength(0)
+    // Issue #48: entering waiting must not notify or count as needs-you.
     await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'waiting', receivedAt: clock.t + 10 }))
-    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
-    expect((mock.host.callsOf('notifications.show')[0] as { title: string }).title).toBe('Agent 等待你输入：Terminal 1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(mock.host.callsOf('notifications.show')).toHaveLength(0)
+    const waitingState = runtime.getState()
+    expect(waitingState.items[0]).toMatchObject({ state: 'waiting' })
+    expect(waitingState.counts).toMatchObject({ waiting: 1, blocked: 0, needsYou: 0 })
 
-    // waiting -> done (unread), then working, then done again inside the cooldown window.
-    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 20 }))
+    // blocked (real needs-you) notifies once.
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'blocked', receivedAt: clock.t + 20 }))
+    await waitFor(() => mock.host.callsOf('notifications.show').length === 1)
+    expect((mock.host.callsOf('notifications.show')[0] as { title: string }).title).toBe('Agent 需要你确认：Terminal 1')
+
+    // blocked -> done (unread), then working, then done again inside the cooldown window.
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 30 }))
     await waitFor(() => mock.host.callsOf('notifications.show').length === 2)
-    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t + 30 }))
-    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 40 }))
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'working', receivedAt: clock.t + 40 }))
+    await mock.emit('agent.status.changed', agentEvent({ paneKey: 'pane-a', state: 'done', receivedAt: clock.t + 50 }))
     // Cooldown (1200 ms) suppresses the repeated terminal notification.
     expect(mock.host.callsOf('notifications.show')).toHaveLength(2)
     // Advancing the clock past the cooldown lets a new transition notify again.
@@ -999,7 +1008,7 @@ describe('helper integration (custom binary path)', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.2.3')
+      child.sendReady('win32-x64', '0.2.4')
     })
   }
 
@@ -1209,7 +1218,7 @@ describe('helper integration (custom binary path)', () => {
     await waitFor(() => runtime.getState().items[0].unread === false)
 
     // ready / error messages are logged and forwarded without breaking anything.
-    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.2.3', platform: 'win32-x64' })}\n`)
+    child.emitStdout(`${JSON.stringify({ type: 'ready', protocol: 1, helperVersion: '0.2.4', platform: 'win32-x64' })}\n`)
     child.emitStdout(`${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: false })}\n`)
     await waitFor(() => mock.logs.some((line) => line.includes('Helper 报告错误：draw_failed')))
     expect(runtime.getState().helper.running).toBe(true)
@@ -1318,7 +1327,7 @@ describe('settings change listener', () => {
     const mock = createMockOrca()
     addSnapshotHost(mock)
     const cli = createFakeCli()
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
     const runtime = await boot(mock, cli, { spawn: spawn.spawn })
 
     mock.settingsStore.visibility = 'always'
@@ -1347,7 +1356,7 @@ describe('settings change listener', () => {
     await writeFile(custom, Buffer.from('helper bytes'))
     const mock = createMockOrca({ settings: { helperBinaryPath: custom } })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     await mock.request('island.helper.download')
     expect(runtime.getState().helper.running).toBe(true)
@@ -1371,7 +1380,7 @@ describe('settings change listener', () => {
         child.autoExitOnStdinEnd = false
         child.autoExitOnKill = false
       }
-      child.sendReady('win32-x64', '0.2.3')
+      child.sendReady('win32-x64', '0.2.4')
     })
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     await mock.request('island.helper.download')
@@ -1411,7 +1420,7 @@ describe('unified sorting modes and capsule history window', () => {
   }
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
   }
 
   function snapshotsFrom(
@@ -1488,74 +1497,81 @@ describe('unified sorting modes and capsule history window', () => {
     }
   }
 
-  it('filters stale read terminal entries for the helper per capsuleHistoryWindow and keeps full console state', async () => {
+  it('sends only Bot rows to the helper (history window applies to Bots) while keeping terminal Agents in console state', async () => {
     const expected: Record<
       '24h' | '7d' | 'all',
       { ids: string[]; counts: Record<string, number> }
     > = {
       '24h': {
-        ids: ['agent:w-active:t-active', 'agent:w-unread:t-unread', 'agent:w-2h:t-2h'],
+        ids: ['bot:item:reviewer:1', 'bot:item:reviewer:2'],
+        counts: {
+          working: 1,
+          blocked: 0,
+          waiting: 0,
+          done: 1,
+          failed: 0,
+          unreadDone: 0,
+          needsYou: 0,
+          total: 2
+        }
+      },
+      '7d': {
+        ids: ['bot:item:reviewer:1', 'bot:item:reviewer:2', 'bot:item:reviewer:3'],
         counts: {
           working: 1,
           blocked: 0,
           waiting: 0,
           done: 2,
           failed: 0,
-          unreadDone: 1,
+          unreadDone: 0,
           needsYou: 0,
           total: 3
         }
       },
-      '7d': {
+      all: {
         ids: [
-          'agent:w-active:t-active',
-          'agent:w-unread:t-unread',
-          'agent:w-2h:t-2h',
-          'agent:w-2d:t-2d',
-          'agent:w-failed:t-failed'
+          'bot:item:reviewer:1',
+          'bot:item:reviewer:2',
+          'bot:item:reviewer:3',
+          'bot:item:reviewer:4'
         ],
         counts: {
           working: 1,
           blocked: 0,
           waiting: 0,
           done: 3,
-          failed: 1,
-          unreadDone: 1,
+          failed: 0,
+          unreadDone: 0,
           needsYou: 0,
-          total: 5
-        }
-      },
-      all: {
-        ids: [
-          'agent:w-active:t-active',
-          'agent:w-unread:t-unread',
-          'agent:w-2h:t-2h',
-          'agent:w-2d:t-2d',
-          'agent:w-failed:t-failed',
-          'agent:w-10d:t-10d'
-        ],
-        counts: {
-          working: 1,
-          blocked: 0,
-          waiting: 0,
-          done: 4,
-          failed: 1,
-          unreadDone: 1,
-          needsYou: 0,
-          total: 6
+          total: 4
         }
       }
     }
-    const fullCounts = {
-      working: 1,
-      blocked: 0,
-      waiting: 0,
-      done: 4,
-      failed: 1,
-      unreadDone: 1,
-      needsYou: 0,
-      total: 6
-    }
+    const botRow = (
+      id: string,
+      state: 'working' | 'done',
+      updatedAt: number,
+      unread = false
+    ): IslandItemView => ({
+      id,
+      kind: 'bot',
+      source: 'bot_item',
+      state,
+      unread,
+      title: `Bot 任务 ${id}`,
+      botName: 'reviewer',
+      hostLabel: 'remote-a',
+      startedAt: updatedAt - 1000,
+      updatedAt,
+      elapsedMs: 1000,
+      target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home', environment: 'remote-a' }
+    })
+    const botRows = (): IslandItemView[] => [
+      botRow('bot:item:reviewer:1', 'working', clock.t),
+      botRow('bot:item:reviewer:2', 'done', clock.t - 2 * HOUR),
+      botRow('bot:item:reviewer:3', 'done', clock.t - 2 * DAY),
+      botRow('bot:item:reviewer:4', 'done', clock.t - 10 * DAY)
+    ]
 
     for (const window of ['24h', '7d', 'all'] as const) {
       const custom = await createCustomHelper()
@@ -1567,75 +1583,123 @@ describe('unified sorting modes and capsule history window', () => {
       const spawn = readySpawn()
       const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
       expect(runtime.getState().helper.running).toBe(true)
-
-      // A read failed entry two days old (created through a live event, then dismissed).
-      await mock.emit(
-        'agent.status.changed',
-        agentEvent({
-          workspaceId: 'w-failed',
-          paneKey: 'pane-failed',
-          terminalId: 't-failed',
-          title: 'failed 2d',
-          state: 'done',
-          outcome: 'failure',
-          receivedAt: clock.t - 2 * DAY
-        })
-      )
-      await waitFor(() => runtime.getState().items.some((item) => item.id === 'agent:w-failed:t-failed'))
-      const dismissed = (await mock.request('island.dismiss', {
-        id: 'agent:w-failed:t-failed'
-      })) as IslandActionResult
-      expect(dismissed.ok).toBe(true)
-      const failed = runtime.getState().items.find((item) => item.id === 'agent:w-failed:t-failed')!
-      expect(failed).toMatchObject({
-        state: 'failed',
-        unread: false,
-        updatedAt: clock.t - 2 * DAY
-      })
-
+      const tracker = (runtime as unknown as {
+        remoteTracker: { getEntries: () => IslandItemView[] }
+      }).remoteTracker
+      tracker.getEntries = () => botRows()
       runtime.pushState('capsule-window-test')
+
       const child: FakeChildType = spawn.records[0].child
       const snapshots = snapshotsFrom(child)
       expect(snapshots.length).toBeGreaterThan(0)
       const last = snapshots[snapshots.length - 1]
       expect(last.items.map((item) => item.id), window).toEqual(expected[window].ids)
+      expect(last.items.every((item) => item.kind === 'bot'), window).toBe(true)
       expect(last.counts, window).toEqual(expected[window].counts)
 
-      // Active + unread entries are always kept even when weeks old.
-      expect(last.items.map((item) => item.id)).toContain('agent:w-active:t-active')
-      expect(last.items.map((item) => item.id)).toContain('agent:w-unread:t-unread')
-
-      // The console/state view always keeps every entry and the full counts.
+      // The console/state view keeps every terminal Agent row as well as Bots.
       const state = runtime.getState()
-      expect(state.items, window).toHaveLength(6)
-      expect(state.counts, window).toEqual(fullCounts)
+      expect(state.items.filter((item) => item.kind === 'agent'), window).toHaveLength(5)
+      expect(state.items.filter((item) => item.kind === 'bot'), window).toHaveLength(4)
     }
   })
 
-  it('orders merged items by sortMode in getState and forwards the same order to the helper', async () => {
+  it('orders merged items by sortMode in getState and forwards the same Bot order to the helper', async () => {
     const expected: Record<'status-recent' | 'unread-first' | 'recent', string[]> = {
       'status-recent': [
-        'agent:w-wait:t-wait',
-        'agent:w-block:t-block',
-        'agent:w-work:t-work',
-        'agent:w-unread:t-unread',
-        'agent:w-read:t-read'
+        'bot:w-block',
+        'bot:w-wait',
+        'bot:w-work',
+        'bot:w-unread',
+        'bot:w-read'
       ],
       'unread-first': [
-        'agent:w-wait:t-wait',
-        'agent:w-block:t-block',
-        'agent:w-unread:t-unread',
-        'agent:w-work:t-work',
-        'agent:w-read:t-read'
+        'bot:w-block',
+        'bot:w-wait',
+        'bot:w-unread',
+        'bot:w-work',
+        'bot:w-read'
       ],
       recent: [
-        'agent:w-wait:t-wait',
-        'agent:w-block:t-block',
-        'agent:w-work:t-work',
-        'agent:w-unread:t-unread',
-        'agent:w-read:t-read'
+        'bot:w-block',
+        'bot:w-wait',
+        'bot:w-unread',
+        'bot:w-read',
+        'bot:w-work'
       ]
     }
+    const botRows = (): IslandItemView[] => [
+      {
+        id: 'bot:w-work',
+        kind: 'bot',
+        source: 'bot_item',
+        state: 'working',
+        unread: false,
+        title: 'working',
+        botName: 'reviewer',
+        hostLabel: 'remote-a',
+        startedAt: clock.t - 4000,
+        updatedAt: clock.t - 4000,
+        elapsedMs: 0,
+        target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home', environment: 'remote-a' }
+      },
+      {
+        id: 'bot:w-unread',
+        kind: 'bot',
+        source: 'bot_item',
+        state: 'done',
+        unread: true,
+        title: 'unread done',
+        botName: 'reviewer',
+        hostLabel: 'remote-a',
+        startedAt: clock.t - 1000,
+        updatedAt: clock.t - 1000,
+        elapsedMs: 1000,
+        target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home', environment: 'remote-a' }
+      },
+      {
+        id: 'bot:w-read',
+        kind: 'bot',
+        source: 'bot_item',
+        state: 'done',
+        unread: false,
+        title: 'read done',
+        botName: 'reviewer',
+        hostLabel: 'remote-a',
+        startedAt: clock.t - 2000,
+        updatedAt: clock.t - 2000,
+        elapsedMs: 1000,
+        target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home', environment: 'remote-a' }
+      },
+      {
+        id: 'bot:w-block',
+        kind: 'bot',
+        source: 'bot_item',
+        state: 'blocked',
+        unread: false,
+        title: 'blocked',
+        botName: 'reviewer',
+        hostLabel: 'remote-a',
+        startedAt: clock.t - 3000,
+        updatedAt: clock.t - 3000,
+        elapsedMs: 0,
+        target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home', environment: 'remote-a' }
+      },
+      {
+        id: 'bot:w-wait',
+        kind: 'bot',
+        source: 'bot_item',
+        state: 'waiting',
+        unread: false,
+        title: 'waiting',
+        botName: 'reviewer',
+        hostLabel: 'remote-a',
+        startedAt: clock.t - 500,
+        updatedAt: clock.t - 500,
+        elapsedMs: 0,
+        target: { type: 'bot_chat', bot: 'reviewer', chatId: 'home', environment: 'remote-a' }
+      }
+    ]
     for (const mode of ['status-recent', 'unread-first', 'recent'] as const) {
       const custom = await createCustomHelper()
       const mock = createMockOrca({
@@ -1662,36 +1726,23 @@ describe('unified sorting modes and capsule history window', () => {
       const spawn = readySpawn()
       const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
       expect(runtime.getState().helper.running).toBe(true)
-
-      await mock.emit(
-        'agent.status.changed',
-        agentEvent({
-          workspaceId: 'w-block',
-          paneKey: 'pane-block',
-          terminalId: 't-block',
-          title: 'blocked task',
-          state: 'blocked',
-          receivedAt: clock.t - 3000
-        })
-      )
-      await mock.emit(
-        'agent.status.changed',
-        agentEvent({
-          workspaceId: 'w-wait',
-          paneKey: 'pane-wait',
-          terminalId: 't-wait',
-          title: 'waiting task',
-          state: 'waiting',
-          receivedAt: clock.t - 500
-        })
-      )
+      const tracker = (runtime as unknown as {
+        remoteTracker: { getEntries: () => IslandItemView[] }
+      }).remoteTracker
+      tracker.getEntries = () => botRows()
 
       const state = runtime.getState()
-      expect(state.items.map((item) => item.id), mode).toEqual(expected[mode])
+      expect(
+        state.items.filter((item) => item.kind === 'bot').map((item) => item.id),
+        mode
+      ).toEqual(expected[mode])
+      // Terminal Agents remain in the console state alongside the Bot rows.
+      expect(state.items.filter((item) => item.kind === 'agent').length).toBeGreaterThan(0)
 
       runtime.pushState('sort-mode-test')
       const last = snapshotsFrom(spawn.records[0].child).at(-1)!
       expect(last.items.map((item) => item.id), mode).toEqual(expected[mode])
+      expect(last.items.every((item) => item.kind === 'bot'), mode).toBe(true)
     }
   })
 
@@ -1765,7 +1816,7 @@ describe('storage persistence', () => {
       storage: { [VISIBLE_STORAGE_KEY]: false, [HELPER_ENABLED_STORAGE_KEY]: true }
     })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     const state = runtime.getState()
     expect(state.islandVisible).toBe(false)
@@ -1792,7 +1843,7 @@ describe('storage persistence', () => {
       }
     })
     addSnapshotHost(mock)
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
     expect(runtime.getState().helper.running).toBe(true)
     expect(spawn.records).toHaveLength(1)
@@ -1826,7 +1877,7 @@ describe('free drag position, island scale and Bot avatars', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.2.3')
+      child.sendReady('win32-x64', '0.2.4')
     })
   }
 
@@ -2565,7 +2616,7 @@ describe('AgentTracker Bot enrichment and first-frame avatar index', () => {
       storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
     })
     addSnapshotHost(mock, { workspaces, agents, sessions: [] })
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
     const avatarResolver = {
       async refresh(): Promise<BotAvatarSnapshot> {
         return snapshot
@@ -2958,7 +3009,7 @@ describe('bottom dock edge and dock_moved settings echo', () => {
 
   function readySpawn() {
     return createFakeSpawn((child) => {
-      child.sendReady('win32-x64', '0.2.3')
+      child.sendReady('win32-x64', '0.2.4')
     })
   }
 
@@ -3070,7 +3121,7 @@ describe('panel push dedupe and stable state signature', () => {
   const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
   }
 
   async function createCustomHelper(): Promise<string> {
@@ -3955,7 +4006,7 @@ describe('remote Bot avatars, overrides and dedicated fallback', () => {
   }
 
   function readySpawn() {
-    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    return createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
   }
 
   function allLines(child: FakeChildType): Array<Record<string, unknown>> {
@@ -4949,7 +5000,7 @@ describe('UI language setting and end-to-end localization', () => {
       mock.settingsStore[key] = value
       return { ok: true }
     })
-    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.3'))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
     const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
 
     await mock.request('island.settings.update', { language: 'en' })
@@ -5613,4 +5664,632 @@ describe('PR #34 Round 2 notification races and edge cases', () => {
     await flushMicrotasks()
     expect(mock.host.callsOf('notifications.show')).toHaveLength(NOTIFY_CACHE_LIMIT + 2)
   })
+})
+
+// ---------------------------------------------------------------------------
+// Issue #45 Bot-only helper snapshots and Issue #46 forward-compatible avatar
+// ---------------------------------------------------------------------------
+
+describe('Issue #45/#46 helper Bot-only snapshots and forward-compatible auto avatars', () => {
+  const WEBP_T1 = Buffer.from('RIFF\x10\x00\x00\x00WEBPT1-asset', 'latin1')
+  const WEBP_T1_URI = `data:image/webp;base64,${WEBP_T1.toString('base64')}`
+
+  it('filters terminal Agent rows from the helper snapshot while keeping them in console state', async () => {
+    const file = path.join(tempRoot, 'issue45-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: file },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock)
+    const localBot: BotInfo = {
+      id: 'bot-local-writer',
+      name: 'reviewer',
+      agent: 'claude',
+      paused: false,
+      remote: false
+    }
+    const cli = createFakeCli({
+      bots: [localBot],
+      items: () => [makeItem(1, 'in_progress', { updatedAt: clock.t })],
+      chats: () => []
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn })
+    await waitFor(() => runtime.getState().helper.running)
+    await waitFor(() =>
+      runtime.getState().items.some((item) => item.id === 'bot:item:reviewer:1') &&
+      runtime.getState().items.some((item) => item.id === 'agent:w1:t1')
+    )
+    runtime.pushState('issue45-agent-filter')
+    const child: FakeChildType = spawn.records[0].child
+    const lines = child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => decodeWorkerLine(line))
+    const snapshots = lines
+      .filter((entry) => entry.ok && entry.message.type === 'snapshot')
+      .map((entry) => ((entry as unknown as { ok: true; message: { items: IslandItemView[]; counts: Record<string, number> } }).message))
+    const last = snapshots.at(-1)!
+    expect(last.items.map((item) => item.id)).toEqual(['bot:item:reviewer:1'])
+    expect(last.items.every((item) => item.kind === 'bot')).toBe(true)
+    expect(last.counts.total).toBe(1)
+
+    // The console panel state still contains the terminal Agent row.
+    const state = runtime.getState()
+    expect(state.items.map((item) => item.id)).toEqual(
+      expect.arrayContaining(['agent:w1:t1', 'bot:item:reviewer:1'])
+    )
+    expect(state.items.find((item) => item.id === 'agent:w1:t1')?.kind).toBe('agent')
+    expect(state.counts.total).toBe(2)
+  })
+
+  it('parses { avatar: "mascot:T1", avatarColor: "#b3dbf4" } from bot list and prefers it over the placeholder', async () => {
+    const assetsDir = path.join(tempRoot, 'issue46-assets')
+    await mkdir(assetsDir, { recursive: true })
+    await writeFile(path.join(assetsDir, 'T1-forward.webp'), WEBP_T1)
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const rawBotListEntry = {
+      id: 'bot-remote-forward-t1',
+      name: 'RemoteT1',
+      agent: 'claude',
+      paused: false,
+      remote: true,
+      server: { name: 'server-a', on: 'server-a' },
+      avatar: 'mascot:T1',
+      avatarColor: '#b3dbf4'
+    }
+    const cli = createFakeCli({
+      bots: [rawBotListEntry],
+      items: (botName) => [
+        {
+          uid: `uid-${botName}-1`,
+          number: 1,
+          owner: { name: botName },
+          title: '远程任务 1',
+          description: null,
+          status: 'in_progress',
+          rawStatus: 'in_progress',
+          chat: { id: 'chat-1', title: '会话 1' },
+          question: null,
+          createdAt: clock.t - 60_000,
+          updatedAt: clock.t - 10_000
+        }
+      ],
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli, {
+      skipSnapshot: true,
+      avatarAssetsDir: assetsDir
+    })
+    await waitFor(() => runtime.getState().items.some((item) => item.kind === 'bot'))
+    const state = runtime.getState()
+    const row = state.items.find((item) => item.id === 'bot:item:server-a:RemoteT1:1')!
+    expect(row).toMatchObject({
+      kind: 'bot',
+      avatarKey: 'mascot:T1',
+      avatarBg: '#b3dbf4'
+    })
+    expect(state.avatars).toEqual({ 'mascot:T1': WEBP_T1_URI })
+    expect(state.remoteBots?.find((bot) => bot.key === 'bot:bot-remote-forward-t1')).toMatchObject({
+      autoAvatar: 'mascot:T1',
+      autoAvatarColor: '#b3dbf4',
+      effectiveAvatarKey: 'mascot:T1',
+      effectiveAvatarBg: '#b3dbf4',
+      hasOverride: false
+    })
+  })
+  it('R3-M1: a real row placeholder identity overrides the meta-prefilled summary and normalizes server whitespace', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [
+        {
+          id: 'bot-meta-diff',
+          name: 'RemoteMeta',
+          agent: 'claude',
+          paused: false,
+          remote: true,
+          server: { name: 'server   spaced', on: 'server-a' }
+        },
+        {
+          id: 'bot-meta-space',
+          name: 'RemoteMeta2',
+          agent: 'claude',
+          paused: false,
+          remote: true,
+          server: { name: 'server\t\tspaced', on: 'server-b' }
+        }
+      ],
+      items: () => [],
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli, { skipSnapshot: true })
+    await waitFor(() => (runtime.getState().remoteBots?.length ?? 0) === 2)
+    const rowBase: IslandItemView = {
+      id: 'remote:bot:server-a:AlphaRow',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Home 任务',
+      hostLabel: 'server spaced',
+      botName: 'AlphaRow',
+      botId: 'bot-meta-diff',
+      startedAt: clock.t,
+      updatedAt: clock.t,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: 'AlphaRow', chatId: 'home', environment: 'server-a' }
+    }
+    const row2: IslandItemView = {
+      ...rowBase,
+      id: 'remote:bot:server-b:AlphaRow',
+      botId: 'bot-meta-space',
+      target: { type: 'bot_chat', bot: 'AlphaRow', chatId: 'home', environment: 'server-b' }
+    }
+    const tracker = (runtime as unknown as {
+      remoteTracker: { getEntries: () => IslandItemView[] }
+    }).remoteTracker
+    tracker.getEntries = () => [rowBase, row2]
+    const descriptor = describeRemoteBotItem(rowBase)
+    expect(descriptor.placeholderText).toBe('A')
+    expect(descriptor.placeholderServerKey).toBe('server spaced')
+    const state = runtime.getState()
+    const summary = state.remoteBots?.find((bot) => bot.key === 'bot:bot-meta-diff')!
+    expect(summary.placeholderText).toBe(descriptor.placeholderText)
+    expect(summary.placeholderColor).toBe(descriptor.placeholderColor)
+    expect(summary.placeholderServerKey).toBe(descriptor.placeholderServerKey)
+    // Meta prefill would have used the meta name initial "R"; row wins with "A".
+    expect(summary.placeholderText).not.toBe('R')
+    const summary2 = state.remoteBots?.find((bot) => bot.key === 'bot:bot-meta-space')!
+    expect(summary2.placeholderText).toBe('A')
+    expect(summary2.placeholderServerKey).toBe('server spaced')
+    expect(summary2.placeholderColor).toBe(summary.placeholderColor)
+  })
+
+})
+
+// ---------------------------------------------------------------------------
+// PR #50 review fix H1: Bot-only Helper snapshot semantic filter
+// ---------------------------------------------------------------------------
+
+describe('Helper snapshot semantic Bot filter (H1)', () => {
+  const UUID = '12345678-1234-1234-1234-123456789abc'
+  const PNG_B = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42])
+  const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
+
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'h1-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function baseSnapshot(botsRoot: string): BotAvatarSnapshot {
+    const tao: BotAvatarRecord = {
+      id: 'bot-tao',
+      name: 'Tao',
+      folder: 'tao',
+      avatarKey: 'mascot:A2',
+      dataUri: PNG_URI_B
+    }
+    return {
+      byId: new Map([[tao.id, tao]]),
+      byName: new Map([[tao.name, tao]]),
+      dataUris: { 'mascot:A2': PNG_URI_B },
+      botsRoot
+    }
+  }
+
+  function snapshotsFrom(child: FakeChildType): Array<{
+    counts: Record<string, number>
+    items: IslandItemView[]
+  }> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type?: string
+            counts?: Record<string, number>
+            items?: IslandItemView[]
+          }
+      )
+      .filter((message) => message.type === 'snapshot')
+      .map((message) => ({ counts: message.counts ?? {}, items: message.items ?? [] }))
+  }
+
+  async function readyRuntime(options: {
+    enableBotMonitor: boolean
+    withCliChats?: boolean
+    snapshotData?: Partial<SnapshotData>
+  }): Promise<{
+    mock: MockOrca
+    runtime: AgentIslandRuntime
+    child: FakeChildType
+    cli: ReturnType<typeof createFakeCli>
+  }> {
+    const custom = await createCustomHelper()
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom, enableBotMonitor: options.enableBotMonitor },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, options.snapshotData ?? { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [{ id: 'bot-tao', name: 'Tao', agent: 'claude', paused: false, remote: false }],
+      items: () => [],
+      chats: () =>
+        options.withCliChats
+          ? [
+              {
+                id: UUID,
+                title: '真实会话标题',
+                lastActivityAt: clock.t - 1000,
+                lastAsked: '请检查',
+                lastSaid: null,
+                home: false,
+                closed: false
+              }
+            ]
+          : []
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const snapshot = baseSnapshot(botsRoot)
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn, avatarResolver })
+    expect(runtime.getState().helper.running).toBe(true)
+    return { mock, runtime, child: spawn.records[0].child, cli }
+  }
+
+  it('ships a structured pane merged with a Bot chat as normalized kind bot', async () => {
+    const { runtime, mock, child } = await readyRuntime({ enableBotMonitor: true, withCliChats: true })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = `structured-agent-session-${UUID}:pane-1`
+    await mock.emit('agent.status.changed', {
+      workspaceId: null,
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    runtime.pushState('h1-structured')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      state: 'working',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    expect(last.counts).toMatchObject({ total: 1, working: 1 })
+  })
+
+  it('keeps the merged structured-pane Bot row when Bot monitoring is disabled', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const second = await readyRuntime({
+      enableBotMonitor: false,
+      snapshotData: {
+        workspaces: [
+          {
+            id: 'w1',
+            kind: 'worktree',
+            name: 'tao',
+            path: path.join(botsRoot, 'tao'),
+            branch: 'feat/x',
+            status: {
+              state: 'working',
+              unread: false,
+              terminalCount: 1,
+              lastActivityAt: clock.t - 1000
+            }
+          }
+        ],
+        agents: {},
+        sessions: []
+      }
+    })
+    const paneKey = `structured-agent-session-${UUID}:pane-1`
+    await second.mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    second.runtime.pushState('h1-monitor-off')
+    const state = second.runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    expect(state.botMonitor.enabled).toBe(false)
+    const last = snapshotsFrom(second.child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
+  it('normalizes semantic rows with missing kind and drops invalid non-Bot kinds', async () => {
+    const { runtime, child } = await readyRuntime({ enableBotMonitor: false })
+    const base = runtime.getState()
+    const now = base.generatedAt
+    const semanticMissingKind = {
+      id: 'bot-missing-kind',
+      kind: undefined,
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Missing kind Bot',
+      botName: 'Tao',
+      startedAt: now - 1000,
+      updatedAt: now,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID, environment: 'remote-a' }
+    } as unknown as IslandItemView
+    const semanticInvalidKind = {
+      id: 'bot-invalid-kind',
+      kind: 'robot',
+      source: 'bot_chat',
+      state: 'done',
+      unread: true,
+      title: 'Invalid kind Bot',
+      botName: 'Tao',
+      startedAt: now - 1000,
+      updatedAt: now,
+      elapsedMs: 0
+    } as unknown as IslandItemView
+    const nonBotInvalidKind = {
+      id: 'agent-invalid-kind',
+      kind: 'gremlin',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: 'Ordinary invalid Agent',
+      startedAt: now - 1000,
+      updatedAt: now,
+      elapsedMs: 0,
+      target: { type: 'terminal', terminalId: 't1' }
+    } as unknown as IslandItemView
+    const originalGetState = runtime.getState.bind(runtime)
+    runtime.getState = () =>
+      ({
+        ...originalGetState(),
+        items: [semanticMissingKind, semanticInvalidKind, nonBotInvalidKind]
+      }) as IslandStateView
+    runtime.pushState('h1-kind')
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items.map((item) => item.id)).toEqual(['bot-missing-kind', 'bot-invalid-kind'])
+    expect(last.items.every((item) => item.kind === 'bot')).toBe(true)
+    expect(last.items.find((item) => item.id === 'bot-missing-kind')?.target).toEqual({
+      type: 'bot_chat',
+      bot: 'Tao',
+      chatId: UUID,
+      environment: 'remote-a'
+    })
+    expect(last.counts).toMatchObject({ total: 2, working: 1, done: 1, failed: 0, unreadDone: 1 })
+  })
+  function taoWorkspaceData() {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    return {
+      workspaces: [
+        {
+          id: 'w1',
+          kind: 'worktree',
+          name: 'tao',
+          path: path.join(botsRoot, 'tao'),
+          branch: 'feat/x',
+          status: {
+            state: 'working',
+            unread: false,
+            terminalCount: 1,
+            lastActivityAt: clock.t - 1000
+          }
+        }
+      ],
+      agents: {},
+      sessions: []
+    }
+  }
+
+  const structuredPaneKey = (suffix: string) => `structured-agent-session-${UUID}:${suffix}`
+  const structuredTerminalId = `structured-agent-session-${UUID}:term-1`
+
+  it('R2-H2: structured Bot pane with terminalId from the initial event stays on the island (monitor on)', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: true,
+      withCliChats: true,
+      snapshotData: taoWorkspaceData()
+    })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = structuredPaneKey('pane-term-on')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    runtime.pushState('r2-h2-initial-term-on')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.terminalId === structuredTerminalId)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    expect(state.items.filter((row) => row.target?.type === 'bot_chat')).toHaveLength(1)
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: merged!.id,
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
+  it('R2-H2: structured Bot pane with terminalId stays on the island (monitor off) and plain terminal Agents with botName are excluded', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: false,
+      snapshotData: taoWorkspaceData()
+    })
+    const paneKey = structuredPaneKey('pane-term-off')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    // Counterexample: a plain terminal Agent in the Bot workspace gets a
+    // botName from the Bot record but keeps a terminal target and MUST stay off
+    // the floating island.
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey: 'plain-terminal-pane',
+      terminalId: 'term-plain',
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    runtime.pushState('r2-h2-initial-term-off')
+    const state = runtime.getState()
+    expect(state.botMonitor.enabled).toBe(false)
+    const structured = state.items.find((row) => row.terminalId === structuredTerminalId)
+    expect(structured).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const plain = state.items.find((row) => row.terminalId === 'term-plain')
+    expect(plain).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'terminal', workspaceId: 'w1', terminalId: 'term-plain' }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items.map((item) => item.id)).toEqual([structured!.id])
+    expect(last.items[0]).toMatchObject({ kind: 'bot', target: { type: 'bot_chat', bot: 'Tao', chatId: UUID } })
+  })
+
+  it('R2-H2: a later event that adds terminalId still keeps the structured Bot pane on the island (monitor on)', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: true,
+      withCliChats: true,
+      snapshotData: taoWorkspaceData()
+    })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = structuredPaneKey('pane-late-term-on')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    runtime.pushState('r2-h2-late-term-on')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
+  it('R2-H2: a later event that adds terminalId keeps the structured Bot pane (monitor off)', async () => {
+    const { runtime, mock, child } = await readyRuntime({
+      enableBotMonitor: false,
+      snapshotData: taoWorkspaceData()
+    })
+    const paneKey = structuredPaneKey('pane-late-term-off')
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    await mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      terminalId: structuredTerminalId,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 20
+    })
+    runtime.pushState('r2-h2-late-term-off')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      terminalId: structuredTerminalId,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
 })

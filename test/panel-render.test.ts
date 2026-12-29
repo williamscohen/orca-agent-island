@@ -1,11 +1,15 @@
 import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { describeRemoteBotItem } from '../src/main'
+import { serverAvatarColor } from '../src/server-avatar'
 import {
   PANEL_FOOTER_HTML,
   PANEL_SLOT_IDS,
   REMOTE_BOT_AVATAR_COLORS,
   itemRowSignature,
   isHelperErrorForPanel,
+  isHelperNotInstalled,
   keyedItemRowSnapshots,
   normalizePanelSectionHtml,
   panelSectionHeaderInfo,
@@ -19,6 +23,7 @@ import {
   renderFooter,
   renderHelper,
   renderItems,
+  renderKpis,
   renderLoading,
   renderPanelSections,
   renderPanelSkeleton,
@@ -731,7 +736,7 @@ describe('panel Bot avatars, custom position and island scale', () => {
       optionsOf(customDoc, 'setting-capsuleHistoryWindow').find((option) => option.selected)?.value
     ).toBe('all')
     const customHints = byClass(customDoc, 'setting-hint').map(textOf).join('\n')
-    expect(customHints).toContain('需要你优先，其余条目统一按最近活跃倒序')
+    expect(customHints).toContain('需要你（待确认）> 等待中 优先，其余条目统一按最近活跃倒序')
     expect(customHints).toContain('显示全部已读历史')
 
     const pendingHtml = renderView(
@@ -1056,7 +1061,7 @@ describe('panel incremental skeleton, static agent brand avatars and slider prec
     )
     const movePlan = planKeyedItemRows(snapshotsA, movedState)
     const moved = movePlan.rows.find((row) => row.id === 'item-a')!
-    expect(moved.group).toBe('attention')
+    expect(moved.group).toBe('waiting')
     expect(moved.action).toBe('move')
     expect(moved.updateContent).toBe(true)
     expect(moved.preserveAvatar).toBe(true)
@@ -1576,7 +1581,7 @@ describe('panel brand mark', () => {
     expect(allElements(marks[0]).some((el) => el.tag === 'path')).toBe(false)
 
     expect(textOf(byClass(doc, 'brand-title')[0])).toBe('Agent Island')
-    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.3')
+    expect(textOf(byClass(doc, 'brand-sub')[0])).toContain('v0.2.4')
     expect(textOf(byClass(doc, 'brand-sub')[0])).toContain(xss('protocol'))
     expect(allElements(doc).some((el) => el.attrs['data-action'] === 'refresh')).toBe(true)
 
@@ -2024,12 +2029,15 @@ describe('dedicated Bot fallback avatar and remote Bot avatar picker', () => {
       )
     ).toBe(true)
 
-    // Gamma has no avatar -> dedicated Bot fallback preview, never a brand mark.
+    // Gamma has no avatar -> stable server-colour + Bot-initial placeholder
+    // (never a brand mark or empty grey block).
     const gammaRow = rows.find((row) => row.attrs['data-remote-bot-key'] === 'bot:remote-gamma')!
-    const fallbackPreview = byClass(gammaRow, 'remote-bot-avatar-fallback')[0]
-    expect(fallbackPreview).toBeDefined()
-    expect(allElements(fallbackPreview).some((el) => el.tag === 'svg')).toBe(true)
+    const placeholderPreview = byClass(gammaRow, 'remote-bot-avatar-placeholder')[0]
+    expect(placeholderPreview).toBeDefined()
+    expect(textOf(placeholderPreview)).toBe('R')
+    expect(placeholderPreview.attrs.style).toMatch(/^background-color:#[0-9a-f]{6}$/)
     expect(allElements(gammaRow).some((el) => el.tag === 'img')).toBe(false)
+    expect(allElements(gammaRow).some((el) => el.tag === 'svg')).toBe(false)
 
     // panel sections forward expanded/error state into the settings slot.
     const sections = renderPanelSections(state, {
@@ -2124,7 +2132,9 @@ describe('dedicated Bot fallback avatar and remote Bot avatar picker', () => {
     expect(html).not.toContain('javascript:')
     expect(html).not.toContain('onmouseover')
     expect(html).not.toContain('svg+xml')
-    expect(byClass(doc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(byClass(doc, 'remote-bot-avatar-fallback')).toHaveLength(0)
+    expect(byClass(doc, 'remote-bot-avatar-placeholder')).toHaveLength(1)
+    expect(textOf(byClass(doc, 'remote-bot-avatar-placeholder')[0])).toBe('R')
     expect(byClass(doc, 'remote-bot-avatar-emoji')).toHaveLength(1)
     expect(textOf(byClass(doc, 'remote-bot-avatar-emoji')[0])).toBe('<b>💥</b>')
   })
@@ -2202,14 +2212,15 @@ describe('idle remote Bot preview fallback to availableMascots', () => {
         ?.attrs.src
     ).toBe(SAFE_PNG_URI)
 
-    // No available mascots -> dedicated Bot glyph fallback (no brand, no img).
+    // No available mascots -> stable server-colour + Bot-initial placeholder.
     const empty = renderRemoteBotAvatars(idleRemoteState({ availableMascots: [] }))
     const emptyDoc = parseHtml(empty)
     assertSafeAvatarDom(emptyDoc, empty)
-    expect(byClass(emptyDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(byClass(emptyDoc, 'remote-bot-avatar-placeholder')).toHaveLength(1)
+    expect(textOf(byClass(emptyDoc, 'remote-bot-avatar-placeholder')[0])).toBe('R')
     expect(allElements(emptyDoc).some((el) => el.tag === 'img')).toBe(false)
 
-    // Unsafe mascot URIs are filtered by sanitizePanelMascots -> fallback.
+    // Unsafe mascot URIs are filtered by sanitizePanelMascots -> placeholder.
     const unsafeMascot = renderRemoteBotAvatars(
       idleRemoteState({
         availableMascots: [
@@ -2219,9 +2230,104 @@ describe('idle remote Bot preview fallback to availableMascots', () => {
     )
     const unsafeMascotDoc = parseHtml(unsafeMascot)
     assertSafeAvatarDom(unsafeMascotDoc, unsafeMascot)
-    expect(byClass(unsafeMascotDoc, 'remote-bot-avatar-fallback')).toHaveLength(1)
+    expect(byClass(unsafeMascotDoc, 'remote-bot-avatar-placeholder')).toHaveLength(1)
     expect(unsafeMascot).not.toContain('<img')
     expect(unsafeMascot).not.toContain('https://')
+  })
+})
+
+describe('Issue #45/#46/#48 panel Bot-only grouping, remote placeholders and waiting', () => {
+  it('groups waiting separately after needs-you, uses neutral tone and keeps the needs-you KPI to blocked only', () => {
+    const items = [
+      botRow({ id: 'b-blocked', state: 'blocked' }),
+      botRow({ id: 'b-waiting', state: 'waiting' }),
+      botRow({ id: 'b-working', state: 'working' }),
+      botRow({ id: 'a-agent', kind: 'agent', source: 'terminal', target: { type: 'terminal', terminalId: 't1' } })
+    ]
+    const state = stateWithItems(items, {
+      counts: { working: 1, blocked: 1, waiting: 1, done: 0, failed: 0, unreadDone: 0, needsYou: 1, total: 4 }
+    })
+    expect(panelItemGroups(state).map((group) => group.key)).toEqual([
+      'attention',
+      'waiting',
+      'working',
+      'finished',
+      'agents'
+    ])
+    const doc = parseHtml(renderView(state, { now: NOW }))
+    const groups = allElements(doc).filter((el) => el.attrs.class?.includes('group') && el.attrs['data-group'])
+    expect(groups.map((el) => el.attrs['data-group'])).toEqual(['attention', 'waiting', 'working', 'agents'])
+    const attention = groups.find((el) => el.attrs['data-group'] === 'attention')!
+    const waiting = groups.find((el) => el.attrs['data-group'] === 'waiting')!
+    expect(byClass(attention, 'item').map((el) => el.attrs['data-item-id'])).toEqual(['b-blocked'])
+    expect(byClass(waiting, 'item').map((el) => el.attrs['data-item-id'])).toEqual(['b-waiting'])
+    // Both the row dot and the state badge are neutral (no warning/amber).
+    const waitingRow = byClass(waiting, 'item').find((el) => el.attrs['data-item-id'] === 'b-waiting')!
+    const rowDot = byClass(waitingRow, 'item-dot')[0]
+    expect(rowDot.attrs['data-tone']).toBe('neutral')
+    const stateBadge = byClass(waitingRow, 'badge').find((el) => textOf(el).includes('等待中'))!
+    expect(stateBadge.attrs['data-tone']).toBe('neutral')
+    // Terminal Agent row stays in the collapsed-by-default reference group.
+    const agents = groups.find((el) => el.attrs['data-group'] === 'agents')!
+    const agentsToggle = allElements(agents).find((el) => el.attrs['data-group-toggle'] === 'agents')!
+    expect(agentsToggle.attrs['aria-expanded']).toBe('false')
+    expect(byClass(agents, 'item').map((el) => el.attrs['data-item-id'])).toEqual(['a-agent'])
+
+    const kpis = renderKpis(state)
+    const kpiDoc = parseHtml(kpis)
+    const needsKpi = byClass(kpiDoc, 'kpi').find((kpi) => textOf(kpi).includes('待确认'))!
+    expect(textOf(allElements(needsKpi).find((el) => el.attrs.class === 'kpi-value')!)).toBe('1')
+    expect(textOf(needsKpi)).toContain('待确认 1 · 等待中 1')
+  })
+
+  it('uses stable server-colour + initial placeholders on remote Bot rows and keeps avatars ahead of placeholders', () => {
+    const items = [
+      botRow({ id: 'bot:item:server-a:Alpha:1', botName: 'Alpha', hostLabel: 'server-a' }),
+      botRow({ id: 'bot:item:server-a:中文:2', botName: '中文助手', hostLabel: 'server-a' }),
+      botRow({ id: 'bot:item:server-b:Beta:1', botName: 'Beta', hostLabel: 'server-b' }),
+      botRow({
+        id: 'bot:item:server-a:Emoji:1',
+        botName: 'EmojiBot',
+        hostLabel: 'server-a',
+        avatarEmoji: '🚀'
+      }),
+      botRow({
+        id: 'bot:item:server-a:Image:1',
+        botName: 'ImageBot',
+        hostLabel: 'server-a',
+        avatarKey: 'mascot:A1'
+      })
+    ]
+    const state = stateWithItems(items, { avatars: { 'mascot:A1': SAFE_PNG_URI } })
+    const html = renderView(state, { now: NOW })
+    const doc = parseHtml(html)
+    assertSafeAvatarDom(doc, html)
+    const placeholders = byClass(doc, 'item-avatar-remote-initial')
+    expect(placeholders).toHaveLength(3)
+    const initialByRow = new Map(
+      byClass(doc, 'item').map((row) => [
+        row.attrs['data-item-id'],
+        textOf(byClass(row, 'item-avatar-remote-initial')[0] ?? { tag: null, attrs: {}, children: [] })
+      ])
+    )
+    expect(initialByRow.get('bot:item:server-a:Alpha:1')).toBe('A')
+    expect(initialByRow.get('bot:item:server-a:中文:2')).toBe('中')
+    expect(initialByRow.get('bot:item:server-b:Beta:1')).toBe('B')
+    const colorFor = (id: string): string => {
+      const row = byClass(doc, 'item').find((el) => el.attrs['data-item-id'] === id)!
+      const avatar = byClass(row, 'item-avatar-remote-initial')[0]
+      return avatar.attrs.style ?? ''
+    }
+    expect(colorFor('bot:item:server-a:Alpha:1')).toBe(colorFor('bot:item:server-a:中文:2'))
+    expect(colorFor('bot:item:server-a:Alpha:1')).not.toBe(colorFor('bot:item:server-b:Beta:1'))
+    expect(colorFor('bot:item:server-a:Alpha:1')).toMatch(/^background-color:#[0-9a-f]{6}$/)
+    // Emoji and raster avatars win over the placeholder.
+    const emojiRow = byClass(doc, 'item').find((el) => el.attrs['data-item-id'] === 'bot:item:server-a:Emoji:1')!
+    expect(byClass(emojiRow, 'item-avatar-emoji')).toHaveLength(1)
+    expect(byClass(emojiRow, 'item-avatar-remote-initial')).toHaveLength(0)
+    const imageRow = byClass(doc, 'item').find((el) => el.attrs['data-item-id'] === 'bot:item:server-a:Image:1')!
+    expect(allElements(imageRow).some((el) => el.tag === 'img')).toBe(true)
+    expect(byClass(imageRow, 'item-avatar-remote-initial')).toHaveLength(0)
   })
 })
 
@@ -2317,9 +2423,9 @@ describe('panel UI language switching (en / zh-CN / ko / ja)', () => {
 
       expect(textOf(byClass(doc, 'pill')[0])).toBe(c.pill)
       expect(html).toContain(c.refresh)
-      expect(textOf(byClass(skeletonDoc, 'section-title')[0])).toBe(c.items)
-      expect(textOf(byClass(skeletonDoc, 'section-title')[1])).toBe(c.settings)
-      expect(textOf(byClass(skeletonDoc, 'section-title')[2])).toBe(c.helper)
+      expect(textOf(byClass(skeletonDoc, 'section-title')[0])).toBe(c.helper)
+      expect(textOf(byClass(skeletonDoc, 'section-title')[1])).toBe(c.items)
+      expect(textOf(byClass(skeletonDoc, 'section-title')[2])).toBe(c.settings)
       // Inner cards no longer repeat the outer section title.
       expect(byId(doc, 'settings-card') && byClass(byId(doc, 'settings-card')!, 'card-header')).toEqual([])
       expect(byClass(byId(doc, 'helper-card')!, 'card-header')).toEqual([])
@@ -2437,9 +2543,9 @@ describe('collapsible panel sections markup and summaries', () => {
     assertSafeDom(doc, skeleton)
     const sections = allElements(doc).filter((el) => el.attrs['data-section-id'] !== undefined)
     expect(sections.map((el) => el.attrs['data-section-id'])).toEqual([
+      'helper',
       'overview',
-      'settings',
-      'helper'
+      'settings'
     ])
     for (const id of ['overview', 'settings', 'helper']) {
       const wrapper = byId(doc, `section-${id}`)!
@@ -2489,7 +2595,7 @@ describe('collapsible panel sections markup and summaries', () => {
     const zh = stateWithItems(base.items, {
       counts: { ...base.counts, total: 15, needsYou: 1, working: 14, blocked: 1 },
       settings: { ...base.settings, language: 'zh-CN', islandScale: 0.8 },
-      helper: { ...base.helper, running: true, phase: 'running', helperVersion: '0.2.3', summary: '运行中' }
+      helper: { ...base.helper, running: true, phase: 'running', helperVersion: '0.2.4', summary: '运行中' }
     })
     expect(panelSectionHeaderInfo(zh, 'overview')).toMatchObject({
       title: '实时概览',
@@ -2501,7 +2607,7 @@ describe('collapsible panel sections markup and summaries', () => {
     })
     expect(panelSectionHeaderInfo(zh, 'helper')).toEqual({
       title: '桌面悬浮岛 Helper',
-      summary: '运行中 · v0.2.3',
+      summary: '运行中 · v0.2.4',
       tone: 'neutral'
     })
     expect(
@@ -2552,13 +2658,40 @@ describe('collapsible panel sections markup and summaries', () => {
         helper: { ...stopped.helper, phase: 'error', lastError: null }
       })
     ).toBe(true)
-    // Unsupported platforms stay danger and are treated as an error state.
+    // Unsupported platforms have no usable Helper binary: the header shows the
+    // not-installed reminder with warning tone (Issue #49) while still being
+    // treated as an error state internally.
     const unsupported = {
       ...stopped,
       helper: { ...stopped.helper, supported: false, phase: 'idle' as const }
     }
-    expect(panelSectionHeaderInfo(unsupported, 'helper').tone).toBe('danger')
+    expect(panelSectionHeaderInfo(unsupported, 'helper').tone).toBe('warning')
+    expect(panelSectionHeaderInfo(unsupported, 'helper').summary).toBe('未安装 Helper')
     expect(isHelperErrorForPanel(unsupported)).toBe(true)
+    // Not downloaded (idle, source none, no binary) also uses the reminder.
+    const notDownloaded = {
+      ...stopped,
+      helper: {
+        ...stopped.helper,
+        supported: true,
+        phase: 'idle' as const,
+        source: 'none' as const,
+        binaryPath: null,
+        cached: false,
+        helperVersion: null
+      }
+    }
+    expect(panelSectionHeaderInfo(notDownloaded, 'helper')).toEqual({
+      title: '桌面悬浮岛 Helper',
+      summary: '未安装 Helper',
+      tone: 'warning'
+    })
+    // Running/installed helpers keep the existing neutral summary.
+    expect(panelSectionHeaderInfo(zh, 'helper')).toEqual({
+      title: '桌面悬浮岛 Helper',
+      summary: '运行中 · v0.2.4',
+      tone: 'neutral'
+    })
     // A fatal lastError outside a busy phase is also an error.
     expect(
       isHelperErrorForPanel({
@@ -2734,5 +2867,260 @@ describe('single-title section layout and compact items meta bar', () => {
     expect(botBar).toHaveLength(1)
     expect(textOf(byClass(botBar[0], 'card-subtitle')[0])).toBe('含 Orca Bot')
     expect(allElements(botBar[0]).some((el) => el.attrs['data-action'] === 'dismiss-all')).toBe(false)
+  })
+})
+
+
+describe('PR #50 review fixes (H1 panel grouping, Issue #49 not-installed branches)', () => {
+  it('H1: groups a merged structured-pane Bot row with Bots, not the Agent reference group', () => {
+    const merged: IslandItemView = {
+      id: 'agent:pane:structured-agent-session-12345678-1234-1234-1234-123456789abc:pane-1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '真实会话标题',
+      botName: 'Tao',
+      startedAt: NOW - 1000,
+      updatedAt: NOW,
+      elapsedMs: 1000,
+      target: {
+        type: 'bot_chat',
+        bot: 'Tao',
+        chatId: '12345678-1234-1234-1234-123456789abc'
+      }
+    }
+    const plainAgent: IslandItemView = {
+      ...merged,
+      id: 'agent:w1:t1',
+      title: '普通终端任务',
+      botName: undefined,
+      target: { type: 'terminal', terminalId: 't1' }
+    }
+    const state = stateWithItems([merged, plainAgent])
+    const groups = panelItemGroups(state)
+    expect(groups.find((group) => group.key === 'working')?.items.map((item) => item.id)).toEqual([
+      merged.id
+    ])
+    expect(groups.find((group) => group.key === 'agents')?.items.map((item) => item.id)).toEqual([
+      plainAgent.id
+    ])
+    const doc = parseHtml(renderView(state, { now: NOW }))
+    const workingGroup = allElements(doc).find(
+      (el) => el.attrs.class?.includes('group') && el.attrs['data-group'] === 'working'
+    )!
+    expect(byClass(workingGroup, 'item').map((el) => el.attrs['data-item-id'])).toEqual([merged.id])
+  })
+
+  it('covers every isHelperNotInstalled failure branch', () => {
+    const base = stateWithItems([]).helper
+    const helper = (overrides: Partial<HelperStatusView>): HelperStatusView => ({
+      ...base,
+      running: false,
+      supported: true,
+      phase: 'error',
+      source: 'none',
+      binaryPath: '/x/helper',
+      lastError: {
+        code: 'download_failed',
+        title: 't',
+        message: 'm',
+        unsignedGuidance: false,
+        at: NOW
+      },
+      ...overrides
+    })
+    const withCode = (code: string, extra: Partial<HelperStatusView> = {}): HelperStatusView =>
+      helper({
+        lastError: {
+          code,
+          title: 't',
+          message: 'm',
+          unsignedGuidance: false,
+          at: NOW
+        },
+        ...extra
+      })
+    for (const code of [
+      'download_failed',
+      'custom_path_missing',
+      'custom_path_not_executable',
+      'manifest_placeholder',
+      'cache_unavailable',
+      'binary_missing',
+      'unsupported_platform'
+    ]) {
+      expect(isHelperNotInstalled(withCode(code)), code).toBe(true)
+    }
+    // A cache/custom binary behind an unrelated error stays installed.
+    expect(isHelperNotInstalled(withCode('spawn_failed', { source: 'cache', binaryPath: '/x' }))).toBe(
+      false
+    )
+    expect(isHelperNotInstalled(withCode('spawn_failed', { source: 'custom', binaryPath: '/x' }))).toBe(
+      false
+    )
+    // Even with a non-null binaryPath the failure codes above stay "not installed".
+    for (const code of [
+      'download_failed',
+      'custom_path_missing',
+      'custom_path_not_executable',
+      'manifest_placeholder',
+      'cache_unavailable'
+    ]) {
+      expect(isHelperNotInstalled(withCode(code, { source: 'cache', binaryPath: '/x/helper' })), `cache:${code}`).toBe(
+        true
+      )
+    }
+    expect(isHelperNotInstalled(withCode('unknown_code', { binaryPath: null }))).toBe(true)
+    expect(isHelperNotInstalled(withCode('unknown_code', { binaryPath: '/x/helper' }))).toBe(true)
+    // Busy phases and a running helper are never "not installed".
+    for (const phase of ['downloading', 'verifying', 'starting'] as const) {
+      expect(isHelperNotInstalled(helper({ phase })), phase).toBe(false)
+    }
+    expect(isHelperNotInstalled(helper({ running: true, supported: false }))).toBe(false)
+    expect(isHelperNotInstalled(helper({ supported: false }))).toBe(true)
+    // idle/ready/stopped without a cached or custom binary is not installed.
+    expect(isHelperNotInstalled(helper({ phase: 'idle', lastError: null }))).toBe(true)
+    expect(
+      isHelperNotInstalled(
+        helper({ phase: 'stopped', source: 'cache', binaryPath: '/x', lastError: null })
+      )
+    ).toBe(false)
+  })
+})
+
+
+describe('PR #50 round-2 review fixes (R2-M3 preview identity, R2-M4 merged row avatar/badge)', () => {
+  interface PlaceholderFixture {
+    cases: Array<{
+      name: string
+      item: Partial<IslandItemView>
+      expected: { serverKey: string; text: string; color: string }
+    }>
+  }
+  const fixture = JSON.parse(
+    readFileSync(path.resolve(process.cwd(), 'test/fixtures/remote-placeholder.json'), 'utf8')
+  ) as PlaceholderFixture
+
+  function fixtureItem(raw: Partial<IslandItemView>): IslandItemView {
+    return {
+      id: 'bot:item:test:1',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: '',
+      startedAt: NOW - 1000,
+      updatedAt: NOW - 1000,
+      elapsedMs: 1000,
+      ...raw
+    }
+  }
+
+  it('R2-M3: remote Bot preview initial/colour matches the shared fixture and row identity', () => {
+    for (const testCase of fixture.cases) {
+      const item = fixtureItem(testCase.item)
+      const summary = {
+        ...describeRemoteBotItem(item),
+        hasOverride: false
+      }
+      const state = stateWithItems([], { remoteBots: [summary] })
+      const doc = parseHtml(renderRemoteBotAvatars(state))
+      const preview = byClass(doc, 'remote-bot-avatar-placeholder')[0]
+      expect(preview, testCase.name).toBeDefined()
+      expect(textOf(preview), testCase.name).toBe(testCase.expected.text)
+      expect(preview.attrs.style, testCase.name).toBe(
+        `background-color:${testCase.expected.color}`
+      )
+      // Row placeholder for the same item has the identical initial/colour.
+      const rowDoc = parseHtml(renderItems(stateWithItems([item])))
+      const rowAvatar = byClass(rowDoc, 'item-avatar-remote-initial')[0]
+      expect(textOf(rowAvatar), testCase.name).toBe(testCase.expected.text)
+      expect(rowAvatar.attrs.style, testCase.name).toBe(
+        `background-color:${testCase.expected.color}`
+      )
+    }
+    // Layer-order regression: the preview placeholder rule must beat the muted
+    // preview base colour regardless of declaration order.
+    const styles = readFileSync(path.resolve(process.cwd(), 'src/panel/styles.css'), 'utf8')
+    expect(styles).toContain('.remote-bot-avatar-preview.remote-bot-avatar-placeholder {')
+    const previewBase = styles.indexOf('.remote-bot-avatar-preview {')
+    const overrideIndex = styles.indexOf('.remote-bot-avatar-preview.remote-bot-avatar-placeholder {')
+    expect(overrideIndex).toBeGreaterThan(previewBase)
+  })
+
+  it('R2-M4 / Low: merged semantic Bot rows use the Bot badge and match the Helper avatar branch', () => {
+    const merged: IslandItemView = {
+      id: 'agent:pane:structured-agent-session-12345678-1234-1234-1234-123456789abc:pane-1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '真实会话标题',
+      botName: 'Tao',
+      agent: 'claude',
+      startedAt: NOW - 1000,
+      updatedAt: NOW,
+      elapsedMs: 1000,
+      target: {
+        type: 'bot_chat',
+        bot: 'Tao',
+        chatId: '12345678-1234-1234-1234-123456789abc'
+      }
+    }
+    const unknownAgentMerged: IslandItemView = {
+      ...merged,
+      id: 'agent:pane:unknown-agent-pane',
+      agent: 'mystery-agent'
+    }
+    const doc = parseHtml(renderItems(stateWithItems([merged, unknownAgentMerged])))
+    const rows = byClass(doc, 'item')
+    const claudeRow = rows.find((row) => row.attrs['data-item-id'] === merged.id)!
+    expect(
+      byClass(claudeRow, 'badge').some((badge) => textOf(badge).includes('Bot · Tao'))
+    ).toBe(true)
+    // Agent claude brand SVG is kept for merged terminal→Bot rows (same as Helper).
+    expect(byClass(claudeRow, 'item-avatar-brand').length).toBe(1)
+    expect(allElements(claudeRow).some((el) => el.tag === 'svg')).toBe(true)
+    expect(byClass(claudeRow, 'item-avatar-bot-fallback').length).toBe(0)
+
+    const unknownRow = rows.find((row) => row.attrs['data-item-id'] === unknownAgentMerged.id)!
+    expect(
+      byClass(unknownRow, 'badge').some((badge) => textOf(badge).includes('Bot · Tao'))
+    ).toBe(true)
+    expect(byClass(unknownRow, 'item-avatar-bot-fallback').length).toBe(1)
+    expect(byClass(unknownRow, 'item-avatar-brand').length).toBe(0)
+  })
+})
+
+
+describe('PR #50 round-3 cleanup (S1 placeholderColor validation)', () => {
+  it('replaces a malicious placeholderColor with the safe serverAvatarColor output', () => {
+    const summary = {
+      key: 'remote:server-a:Evil',
+      name: 'Evil',
+      serverName: 'server-a',
+      selector: 'server-a',
+      placeholderText: 'E',
+      placeholderColor: '#fff" onmouseover="window.__xss=1',
+      placeholderServerKey: 'server-a',
+      hasOverride: false
+    }
+    const state = stateWithItems([], { remoteBots: [summary] })
+    const html = renderRemoteBotAvatars(state)
+    const doc = parseHtml(html)
+    const preview = byClass(doc, 'remote-bot-avatar-placeholder')[0]
+    expect(preview).toBeDefined()
+    expect(preview.attrs.style).toBe(`background-color:${serverAvatarColor('server-a')}`)
+    expect(html).not.toContain('onmouseover')
+    expect(html).not.toContain('placeholderColor')
+    // No injected attribute beyond the single style attribute.
+    expect(Object.keys(preview.attrs).sort()).toEqual(['aria-hidden', 'class', 'style'])
+    // A valid hex value is still honored.
+    const safe = { ...summary, placeholderColor: '#123abc' }
+    const safeDoc = parseHtml(renderRemoteBotAvatars(stateWithItems([], { remoteBots: [safe] })))
+    expect(byClass(safeDoc, 'remote-bot-avatar-placeholder')[0].attrs.style).toBe(
+      'background-color:#123abc'
+    )
   })
 })

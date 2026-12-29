@@ -27,14 +27,15 @@
 // come from the SHA256SUMS.txt produced by the `helper-v0.2.3` Release
 // workflow run 52285177376 on M1 and were checked locally against the
 // downloaded Draft Release v0.2.3 assets (and their GitHub asset digests)
-// before backfill.
+// before backfill. The v0.2.4 entry is an empty Stage 1 placeholder awaiting
+// the `helper-v0.2.4` Release workflow artifacts and Stage 2 backfill.
 // An empty or malformed digest is always treated as a placeholder:
 // downloadAndEnable() refuses with `manifest_placeholder` before any network
 // request and never executes an unverified binary.
 import { posix, win32 } from 'node:path'
 import type { HelperPlatform } from './types'
 
-export const HELPER_VERSION = '0.2.3'
+export const HELPER_VERSION = '0.2.4'
 export const HELPER_REPO = 'williamscohen/orca-agent-island'
 export const HELPER_CHECKSUM_ASSET = 'SHA256SUMS.txt'
 
@@ -94,6 +95,11 @@ export const HELPER_SHA256: ChecksumManifest = {
     'win32-x64': '01bd518ac2f0bca32fc46c642e16b2f5ae8007d6a84228dcab61f7e7914c9907',
     'darwin-arm64': '1bb8ac95a59ffe4f57e8b2a3f9298b49b0170202f8574d5db80aac3a3a8e1b4f',
     'darwin-x64': '1be9bf6eee66b7cab7cbed33a696acccb02a04a5072748c07d849f2f4aeb370b'
+  },
+  '0.2.4': {
+    'win32-x64': '',
+    'darwin-arm64': '',
+    'darwin-x64': ''
   }
 }
 

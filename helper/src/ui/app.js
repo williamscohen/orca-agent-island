@@ -242,8 +242,8 @@
     padLeft: 16,
     cardGap: 6,
     edgeMargin: 8,
-    cardWidth: 286,
-    cardHeight: 286,
+    cardWidth: 370,
+    cardHeight: 482,
     cardScale: 0.85
   };
 
@@ -261,8 +261,6 @@
   ];
 
   var MAX_CAPSULE_ITEMS = 8;
-  var HOVER_ENTER_DELAY_MS = 60;
-  var HOVER_LEAVE_DELAY_MS = 150;
   var HEARTBEAT_INTERVAL_MS = 2000;
   var TOAST_DURATION_MS = 2600;
   var DRAG_START_THRESHOLD_PX = 4;
@@ -280,7 +278,24 @@
       summaryNeeds: '需要你 {count}',
       summaryUnread: '未读完成 {count}',
       summaryTotal: '共 {count} 项',
-      clearAll: '全部清除',
+      summaryWorking: '进行中 {count}',
+      summaryConfirm: '待确认 {count}',
+      summaryWaiting: '等待中 {count}',
+      groupWaiting: '等待中',
+
+      summaryDone: '已完成 {count}',
+      summaryFailed: '失败 {count}',
+      groupNeeds: '待你确认',
+      groupWorking: '进行中',
+      groupFinished: '已完成 / 失败',
+      inlineProject: '项目',
+      inlineRecent: '最近消息',
+      inlineRemote: '服务器',
+      inlineTokens: 'Token',
+      inlineMessages: '消息数',
+      toggleGroup: '{label}（{count}）',
+      remotePlaceholderHint: '远程 Bot 头像需等待 Orca 版本支持自动获取',
+      clearAll: '全部已读',
       empty: '暂无进行中的任务',
       botOff: 'Bot 监控已关闭（仅提示，不影响 Agent 任务）',
       toastDone: '已完成',
@@ -298,7 +313,24 @@
       summaryNeeds: 'Needs you {count}',
       summaryUnread: 'Unread done {count}',
       summaryTotal: 'Total {count}',
-      clearAll: 'Clear all',
+      summaryWorking: 'In progress {count}',
+      summaryConfirm: 'Needs you {count}',
+      summaryWaiting: 'Waiting {count}',
+      groupWaiting: 'Waiting',
+
+      summaryDone: 'Done {count}',
+      summaryFailed: 'Failed {count}',
+      groupNeeds: 'Needs you',
+      groupWorking: 'In progress',
+      groupFinished: 'Done / failed',
+      inlineProject: 'Project',
+      inlineRecent: 'Latest message',
+      inlineRemote: 'Server',
+      inlineTokens: 'Tokens',
+      inlineMessages: 'Messages',
+      toggleGroup: '{label} ({count})',
+      remotePlaceholderHint: 'Remote Bot avatars need a future Orca version to be fetched automatically',
+      clearAll: 'Mark all read',
       empty: 'No tasks in progress',
       botOff: 'Bot monitoring is off (informational only; Agent tasks are unaffected)',
       toastDone: 'Done',
@@ -316,7 +348,24 @@
       summaryNeeds: '확인 필요 {count}',
       summaryUnread: '미확인 완료 {count}',
       summaryTotal: '총 {count}개',
-      clearAll: '모두 지우기',
+      summaryWorking: '진행 중 {count}',
+      summaryConfirm: '확인 필요 {count}',
+      summaryWaiting: '대기 중 {count}',
+      groupWaiting: '대기 중',
+
+      summaryDone: '완료 {count}',
+      summaryFailed: '실패 {count}',
+      groupNeeds: '확인 필요',
+      groupWorking: '진행 중',
+      groupFinished: '완료 / 실패',
+      inlineProject: '프로젝트',
+      inlineRecent: '최근 메시지',
+      inlineRemote: '서버',
+      inlineTokens: '토큰',
+      inlineMessages: '메시지 수',
+      toggleGroup: '{label} ({count})',
+      remotePlaceholderHint: '원격 Bot 아바타의 자동 가져오기는 향후 Orca 버전 지원이 필요합니다',
+      clearAll: '모두 읽음',
       empty: '진행 중인 작업이 없습니다',
       botOff: 'Bot 모니터링이 꺼져 있습니다(안내만 표시되며 Agent 작업에는 영향 없음)',
       toastDone: '완료됨',
@@ -334,7 +383,24 @@
       summaryNeeds: '要確認 {count}',
       summaryUnread: '未読の完了 {count}',
       summaryTotal: '合計 {count} 件',
-      clearAll: 'すべてクリア',
+      summaryWorking: '進行中 {count}',
+      summaryConfirm: '要確認 {count}',
+      summaryWaiting: '待機中 {count}',
+      groupWaiting: '待機中',
+
+      summaryDone: '完了 {count}',
+      summaryFailed: '失敗 {count}',
+      groupNeeds: '要確認',
+      groupWorking: '進行中',
+      groupFinished: '完了 / 失敗',
+      inlineProject: 'プロジェクト',
+      inlineRecent: '最新メッセージ',
+      inlineRemote: 'サーバー',
+      inlineTokens: 'トークン',
+      inlineMessages: 'メッセージ数',
+      toggleGroup: '{label}（{count}）',
+      remotePlaceholderHint: 'リモート Bot のアバター自動取得は将来の Orca バージョンの対応が必要です',
+      clearAll: 'すべて既読',
       empty: '進行中のタスクはありません',
       botOff: 'Bot 監視はオフです（表示のみで Agent タスクには影響しません）',
       toastDone: '完了',
@@ -348,6 +414,7 @@
 
   var shell = document.getElementById('shell');
   var capsule = document.getElementById('capsule');
+  var toggleButton = document.getElementById('island-toggle');
   var card = document.getElementById('card');
   var toastEl = document.getElementById('toast');
 
@@ -367,9 +434,8 @@
   var seenItems = null;
   var toastTimer = null;
   var lastCapsuleSignature = null;
-  var hoverEnterTimer = null;
-  var hoverLeaveTimer = null;
   var elapsedTimer = null;
+  var finishedExpanded = false;
   var dragging = false;
   var dragStarted = false;
   var dragPointerId = null;
@@ -380,6 +446,8 @@
   var dragStartEdge = null;
   var dragStartPosition = null;
   var suppressNextClick = false;
+  var suppressNextClickUntil = 0;
+  var SUPPRESS_CLICK_WINDOW_MS = 600;
   var capsuleScrollOffset = 0;
   var avatarCache = Object.create(null);
   var failedAvatars = Object.create(null);
@@ -424,6 +492,9 @@
     }
     if (capsule) {
       capsule.setAttribute('aria-label', t('capsuleAriaLabel'));
+    }
+    if (toggleButton) {
+      toggleButton.setAttribute('aria-label', t('capsuleAriaLabel'));
     }
   }
 
@@ -520,12 +591,141 @@
     return COLORS[hash % COLORS.length];
   }
 
+  /* Strips only a standalone `远程` / `Remote` prefix token followed by
+     whitespace; mirrors src/server-avatar.ts (so `远程办公` stays distinct). */
+  function stripRemotePrefix(label) {
+    var trimmed = String(label === null || label === undefined ? '' : label).trim();
+    var match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed);
+    return match ? match[1].trim() : trimmed;
+  }
+
+  /* Stable remote server identity for a Bot row (Issue #46); mirrors
+     src/server-avatar.ts and stays identical across refreshes/restarts. */
+  function remoteServerKey(item) {
+    if (!item || item.kind !== 'bot') {
+      return '';
+    }
+    var rawHostLabel = typeof item.hostLabel === 'string' ? item.hostLabel.trim() : '';
+    var host = stripRemotePrefix(rawHostLabel);
+    if (host) {
+      return host;
+    }
+    var target = isObject(item.target) ? item.target : null;
+    if (target && target.type === 'bot_chat' && typeof target.environment === 'string') {
+      var environment = target.environment.trim();
+      if (environment) {
+        return environment;
+      }
+    }
+    var id = typeof item.id === 'string' ? item.id.trim() : '';
+    if (id.indexOf('remote:') === 0) {
+      var parts = id.split(':');
+      if ((parts[1] === 'bot' || parts[1] === 'agent') && parts.length >= 4 && parts[2]) {
+        return parts[2];
+      }
+      return id;
+    }
+    if (rawHostLabel) {
+      return rawHostLabel;
+    }
+    return '';
+  }
+
+  function hashKey(value) {
+    var hash = 0;
+    var text = typeof value === 'string' ? value : '';
+    for (var i = 0; i < text.length; i += 1) {
+      hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+    }
+    return hash;
+  }
+
+  function mixHash(hash) {
+    var value = hash >>> 0;
+    value ^= value >>> 16;
+    value = Math.imul(value, 0x7feb352d) >>> 0;
+    value ^= value >>> 15;
+    value = Math.imul(value, 0x846ca68b) >>> 0;
+    value ^= value >>> 16;
+    return value >>> 0;
+  }
+
+  function hslToHex(hue, saturation, lightness) {
+    var s = saturation / 100;
+    var l = lightness / 100;
+    var c = (1 - Math.abs(2 * l - 1)) * s;
+    var hPrime = hue / 60;
+    var x = c * (1 - Math.abs((hPrime % 2) - 1));
+    var m = l - c / 2;
+    var r = 0;
+    var g = 0;
+    var b = 0;
+    if (hPrime < 1) {
+      r = c;
+      g = x;
+    } else if (hPrime < 2) {
+      r = x;
+      g = c;
+    } else if (hPrime < 3) {
+      g = c;
+      b = x;
+    } else if (hPrime < 4) {
+      g = x;
+      b = c;
+    } else if (hPrime < 5) {
+      r = x;
+      b = c;
+    } else {
+      r = c;
+      b = x;
+    }
+    var channel = function (value) {
+      var byte = Math.round(Math.max(0, Math.min(1, value + m)) * 255);
+      var hex = byte.toString(16);
+      return hex.length < 2 ? '0' + hex : hex;
+    };
+    return '#' + channel(r) + channel(g) + channel(b);
+  }
+
+  /* Mirrors serverAvatarColor in src/server-avatar.ts (golden values pinned
+     by test/fixtures/remote-placeholder.json). */
+  function colorForServer(serverKey) {
+    var mixed = mixHash(hashKey(serverKey));
+    var hue = mixed % 360;
+    var saturation = 55 + ((mixed >>> 9) % 12);
+    var lightness = 38 + ((mixed >>> 17) % 9);
+    return hslToHex(hue, saturation, lightness);
+  }
+
+  /* Placeholder initial label shared with src/server-avatar.ts. */
+  function placeholderLabel(item) {
+    var candidates = [item.botName, item.agent, item.title, item.workspaceName];
+    for (var i = 0; i < candidates.length; i += 1) {
+      var value = typeof candidates[i] === 'string' ? candidates[i].trim() : '';
+      if (value) {
+        return value;
+      }
+    }
+    return 'Bot';
+  }
+
+  function islandItems(snapshot) {
+    var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
+    var out = [];
+    for (var i = 0; i < items.length; i += 1) {
+      if (isObject(items[i]) && items[i].kind === 'bot') {
+        out.push(items[i]);
+      }
+    }
+    return out;
+  }
+
   function isActive(item) {
     return item.state === 'working' || item.state === 'blocked' || item.state === 'waiting';
   }
 
   function isNeedsYou(item) {
-    return item.state === 'blocked' || item.state === 'waiting';
+    return item.state === 'blocked';
   }
 
   function isUnreadFinished(item) {
@@ -533,16 +733,19 @@
   }
 
   function priorityOf(item) {
-    if (isNeedsYou(item)) {
+    if (item.state === 'blocked') {
       return 0;
     }
-    if (isUnreadFinished(item)) {
+    if (item.state === 'waiting') {
       return 1;
     }
-    if (item.state === 'working') {
+    if (isUnreadFinished(item)) {
       return 2;
     }
-    return 3;
+    if (item.state === 'working') {
+      return 3;
+    }
+    return 4;
   }
 
   /* The worker is the single source of truth for ordering (sortMode is
@@ -594,27 +797,70 @@
     return String(Math.round(value));
   }
 
-  function summaryText(snapshot) {
-    var counts = snapshot && isObject(snapshot.counts) ? snapshot.counts : null;
-    var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
-    if (!counts) {
-      return tc('summaryItemsOne', 'summaryItemsMany', items.length, { count: items.length });
+  function groupCounts(items) {
+    var counts = { needs: 0, waiting: 0, working: 0, done: 0, failed: 0 };
+    for (var i = 0; i < items.length; i += 1) {
+      var stateName = items[i].state;
+      if (stateName === 'blocked') {
+        counts.needs += 1;
+      } else if (stateName === 'waiting') {
+        counts.waiting += 1;
+      } else if (stateName === 'working') {
+        counts.working += 1;
+      } else if (stateName === 'done') {
+        counts.done += 1;
+      } else if (stateName === 'failed') {
+        counts.failed += 1;
+      }
     }
-    var parts = [];
-    var active = (counts.working || 0) + (counts.blocked || 0) + (counts.waiting || 0);
-    if (active > 0) {
-      parts.push(t('summaryActive', { count: active }));
+    return counts;
+  }
+
+  function summaryText(snapshot, items) {
+    var list = Array.isArray(items) ? items : islandItems(snapshot);
+    if (!list.length) {
+      return t('summaryTotal', { count: 0 });
     }
-    if ((counts.needsYou || 0) > 0) {
-      parts.push(t('summaryNeeds', { count: counts.needsYou }));
+    var counts = groupCounts(list);
+    var parts = [
+      t('summaryWorking', { count: counts.working }),
+      t('summaryConfirm', { count: counts.needs })
+    ];
+    if (counts.waiting > 0) {
+      parts.push(t('summaryWaiting', { count: counts.waiting }));
     }
-    if ((counts.unreadDone || 0) > 0) {
-      parts.push(t('summaryUnread', { count: counts.unreadDone }));
-    }
-    if (parts.length === 0) {
-      parts.push(t('summaryTotal', { count: counts.total || items.length }));
+    parts.push(t('summaryDone', { count: counts.done }));
+    if (counts.failed > 0) {
+      parts.push(t('summaryFailed', { count: counts.failed }));
     }
     return parts.join(' · ');
+  }
+
+  function groupedItems(items) {
+    var needs = [];
+    var waiting = [];
+    var working = [];
+    var finished = [];
+    for (var i = 0; i < items.length; i += 1) {
+      var item = items[i];
+      if (item.state === 'blocked') {
+        needs.push(item);
+      } else if (item.state === 'waiting') {
+        waiting.push(item);
+      } else if (item.state === 'working') {
+        working.push(item);
+      } else {
+        finished.push(item);
+      }
+    }
+    return [
+      { key: 'needs', title: t('groupNeeds'), items: needs },
+      { key: 'waiting', title: t('groupWaiting'), items: waiting },
+      { key: 'working', title: t('groupWorking'), items: working },
+      { key: 'finished', title: t('groupFinished'), items: finished }
+    ].filter(function (group) {
+      return group.items.length > 0;
+    });
   }
 
   function jump(id) {
@@ -781,7 +1027,25 @@
       return { kind: 'brand-pending', key: key, text: initialOf(name) };
     }
     if (item.kind === 'bot') {
-      /* Bots never fall back to a Coding Agent brand mark. */
+      /* Remote Bots without an override/auto avatar use a stable server-colour
+         + Bot-initial placeholder; local Bots keep the dedicated glyph. */
+      var serverKey = remoteServerKey(item);
+      if (serverKey) {
+        return {
+          kind: 'remote-initial',
+          text: initialOf(placeholderLabel(item)),
+          bg: colorForServer(serverKey)
+        };
+      }
+      /* A structured terminal Agent pane merged with a Bot chat arrives
+         normalized as kind:'bot' with source:'terminal'; keep its own Agent
+         SVG brand (matching the console panel) before the Bot fallback. */
+      if (item.source === 'terminal' && item.agent) {
+        var mergedBrand = brandSvgFor(item.agent);
+        if (mergedBrand) {
+          return { kind: 'brand', key: mergedBrand.key, svg: mergedBrand.svg };
+        }
+      }
       return { kind: 'bot-fallback' };
     }
     var brand = brandSvgFor(item.agent);
@@ -835,6 +1099,11 @@
     } else if (mode.kind === 'brand-pending') {
       container.setAttribute('data-avatar-key', mode.key);
       container.className = baseClass + ' avatar-brand-pending';
+      container.appendChild(el('span', 'avatar-glyph', mode.text));
+    } else if (mode.kind === 'remote-initial') {
+      container.setAttribute('data-avatar-key', '');
+      container.className = baseClass + ' avatar-remote-initial';
+      container.style.backgroundColor = mode.bg;
       container.appendChild(el('span', 'avatar-glyph', mode.text));
     } else if (mode.kind === 'bot-fallback') {
       container.setAttribute('data-avatar-key', '');
@@ -1091,11 +1360,7 @@
 
     slot.addEventListener('click', function (event) {
       event.stopPropagation();
-      if (suppressNextClick) {
-        suppressNextClick = false;
-        if (typeof event.preventDefault === 'function') {
-          event.preventDefault();
-        }
+      if (consumeSuppressedClick(event)) {
         return;
       }
       jump(item.id);
@@ -1119,7 +1384,7 @@
     var count = items.length;
     var offset = clampCapsuleOffset(count);
     var shown = items.slice(offset, offset + MAX_CAPSULE_ITEMS);
-    // Capsule signature intentionally excludes `expanded` so hover expand or
+    // Capsule signature intentionally excludes `expanded` so click expand or
     // collapse never clears/rebuilds `#capsule` and never repaints its GPU layer.
     // JSON.stringify avoids delimiter collisions and covers every field read by
     // buildSlot / avatarMode / paintAvatar on both macOS and Windows.
@@ -1134,6 +1399,7 @@
         it.agent,
         it.botName,
         it.workspaceName,
+        it.hostLabel,
         it.avatarKey,
         it.avatarBg,
         it.avatarEmoji,
@@ -1184,12 +1450,9 @@
         if (typeof event.preventDefault === 'function') {
           event.preventDefault();
         }
-        if (suppressNextClick) {
-          suppressNextClick = false;
+        if (consumeSuppressedClick(event)) {
           return;
         }
-        cancelHoverEnter();
-        cancelHoverLeave();
         if (shell.getAttribute('data-phase') === 'collapsing') {
           send({ type: 'hover', hovered: true, manual: true });
         } else {
@@ -1201,8 +1464,7 @@
   }
 
   function currentSortedItems() {
-    var snapshot = state.snapshot;
-    return snapshot && Array.isArray(snapshot.items) ? sortedItems(snapshot.items) : [];
+    return sortedItems(islandItems(state.snapshot));
   }
 
   function scrollCapsule(deltaY, deltaX) {
@@ -1238,11 +1500,13 @@
     row.setAttribute('role', 'button');
     row.tabIndex = 0;
 
+    var main = el('div', 'row-main');
+    main.appendChild(el('span', 'row-state-bar'));
     var avatar = el('div', 'row-avatar');
     var dot = el('span', 'row-dot');
     avatar.appendChild(dot);
     paintAvatar(avatar, item, name, true);
-    row.appendChild(avatar);
+    main.appendChild(avatar);
 
     var body = el('div', 'row-body');
     var top = el('div', 'row-top');
@@ -1253,6 +1517,12 @@
     top.appendChild(time);
     body.appendChild(top);
 
+    /* Project names are shown in full (wrap, never ellipsis); the task title
+       stays a single ellipsised line below it. */
+    var project = textOr(item.workspaceName, '');
+    if (project) {
+      body.appendChild(el('div', 'row-project', project));
+    }
     body.appendChild(el('div', 'row-title', taskTitle(item)));
 
     var question = textOr(item.question, '');
@@ -1262,24 +1532,7 @@
       questionBubble.appendChild(el('div', 'row-question-text', question));
       body.appendChild(questionBubble);
     }
-
-    var metaParts = [];
-    var tokens = formatTokens(item.tokens);
-    if (tokens) {
-      metaParts.push(tokens + ' tokens');
-    }
-    if (typeof item.messageCount === 'number' && isFinite(item.messageCount) && item.messageCount > 0) {
-      var messageCount = Math.round(item.messageCount);
-      metaParts.push(tc('messagesOne', 'messagesMany', messageCount, { count: messageCount }));
-    }
-    var subtitle = textOr(item.subtitle, '');
-    if (subtitle && subtitle !== taskTitle(item)) {
-      metaParts.push(subtitle);
-    }
-    if (metaParts.length > 0) {
-      body.appendChild(el('div', 'row-meta', metaParts.join(' · ')));
-    }
-    row.appendChild(body);
+    main.appendChild(body);
 
     if (isUnreadFinished(item)) {
       var dismissBtn = el('button', 'row-dismiss', '×');
@@ -1287,11 +1540,46 @@
       dismissBtn.title = t('dismissRow');
       dismissBtn.setAttribute('aria-label', t('dismissRow'));
       dismissBtn.addEventListener('click', function (event) {
-        event.stopPropagation();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
         dismiss(item.id);
       });
-      row.appendChild(dismissBtn);
+      main.appendChild(dismissBtn);
     }
+    row.appendChild(main);
+
+    /* Inline secondary details expand directly below this row inside the card
+       list scroller (never an overlay; the fixed-size card never resizes). */
+    var detail = el('div', 'row-detail');
+    detail.hidden = true;
+    var detailProject = textOr(item.workspaceName, '') || textOr(item.subtitle, '') || '—';
+    var detailLine = el('div', 'row-detail-line');
+    detailLine.appendChild(el('span', 'row-detail-label', t('inlineProject')));
+    detailLine.appendChild(el('span', 'row-detail-value', detailProject));
+    detail.appendChild(detailLine);
+    var recent = textOr(item.question, '') || textOr(item.subtitle, '') || taskTitle(item);
+    var recentLine = el('div', 'row-detail-line row-detail-recent');
+    recentLine.appendChild(el('span', 'row-detail-label', t('inlineRecent')));
+    recentLine.appendChild(el('span', 'row-detail-value', recent));
+    detail.appendChild(recentLine);
+    if (item.hostLabel) {
+      var remoteLine = el('div', 'row-detail-line');
+      remoteLine.appendChild(el('span', 'row-detail-label', t('inlineRemote')));
+      remoteLine.appendChild(el('span', 'row-detail-value', item.hostLabel));
+      detail.appendChild(remoteLine);
+    }
+    var metaParts = [];
+    if (typeof item.messageCount === 'number' && isFinite(item.messageCount) && item.messageCount > 0) {
+      var messageCount = Math.round(item.messageCount);
+      metaParts.push(tc('messagesOne', 'messagesMany', messageCount, { count: messageCount }));
+    }
+    var tokens = formatTokens(item.tokens);
+    if (tokens) {
+      metaParts.push(t('inlineTokens') + ' ' + tokens);
+    }
+    if (metaParts.length > 0) {
+      detail.appendChild(el('div', 'row-meta', metaParts.join(' · ')));
+    }
+    row.appendChild(detail);
 
     function onActivate(event) {
       if (event.type === 'keydown') {
@@ -1306,6 +1594,24 @@
     }
     row.addEventListener('click', onActivate);
     row.addEventListener('keydown', onActivate);
+
+    function showDetail(on) {
+      detail.hidden = !on;
+      row.setAttribute('data-hover', on ? 'true' : 'false');
+      clampCardScroll();
+    }
+    row.addEventListener('mouseenter', function () {
+      showDetail(true);
+    });
+    row.addEventListener('mouseleave', function () {
+      showDetail(false);
+    });
+    row.addEventListener('pointerenter', function () {
+      showDetail(true);
+    });
+    row.addEventListener('pointerleave', function () {
+      showDetail(false);
+    });
     return row;
   }
 
@@ -1463,6 +1769,7 @@
       item.agent,
       item.workspaceName,
       item.botName,
+      item.hostLabel,
       item.question,
       item.tokens,
       item.messageCount,
@@ -1496,63 +1803,156 @@
     return null;
   }
 
-  function reconcileCardList(list, items, restoreTop) {
+  function clampCardScroll() {
+    var list = cardParts.list;
+    if (!list) {
+      return;
+    }
+    var top = readScrollTop(list);
+    if (top === null) {
+      return;
+    }
+    restoreListScroll(list, top);
+    var after = readScrollTop(list);
+    if (after !== null) {
+      cardScrollMemory = after;
+    }
+  }
+
+  function groupNodeFor(list, key) {
+    var children = listChildren(list);
+    for (var i = 0; i < children.length; i += 1) {
+      if (children[i].getAttribute && children[i].getAttribute('data-group') === key) {
+        return children[i];
+      }
+    }
+    return null;
+  }
+
+  function buildCardGroup(group) {
+    var section = el('div', 'card-group');
+    section.setAttribute('data-group', group.key);
+    var isFinished = group.key === 'finished';
+    var head = el(isFinished ? 'button' : 'div', isFinished ? 'card-group-head card-group-toggle' : 'card-group-head');
+    if (isFinished) {
+      head.type = 'button';
+      head.setAttribute('data-group-toggle', 'finished');
+      head.setAttribute('aria-controls', 'card-group-body-finished');
+      head.addEventListener('click', function (event) {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        finishedExpanded = !finishedExpanded;
+        render();
+      });
+    }
+    head.appendChild(el('span', 'card-group-title', group.title));
+    head.appendChild(el('span', 'card-group-count', String(group.items.length)));
+    var body = el('div', 'card-group-body');
+    if (isFinished) {
+      body.setAttribute('id', 'card-group-body-finished');
+    }
+    section.appendChild(head);
+    section.appendChild(body);
+    return section;
+  }
+
+  function updateCardGroupHead(section, group) {
+    var isFinished = group.key === 'finished';
+    var head = section.querySelector('.card-group-head');
+    if (head) {
+      var title = head.querySelector('.card-group-title');
+      if (title && title.textContent !== group.title) {
+        title.textContent = group.title;
+      }
+      var count = head.querySelector('.card-group-count');
+      if (count && count.textContent !== String(group.items.length)) {
+        count.textContent = String(group.items.length);
+      }
+      if (isFinished) {
+        head.setAttribute('aria-expanded', finishedExpanded ? 'true' : 'false');
+        head.setAttribute('aria-label', t('toggleGroup', { label: group.title, count: group.items.length }));
+      }
+    }
+    section.setAttribute('data-count', String(group.items.length));
+    if (isFinished) {
+      section.setAttribute('data-collapsed', finishedExpanded ? 'false' : 'true');
+    }
+    var body = section.querySelector('.card-group-body');
+    if (body && isFinished) {
+      body.hidden = !finishedExpanded;
+    }
+  }
+
+  function reconcileCardList(list, groups, restoreTop) {
     var existing = listChildren(list);
     var liveScrollTop = readScrollTop(list);
     var targetScrollTop =
       typeof restoreTop === 'number' && isFinite(restoreTop) ? restoreTop : liveScrollTop;
-    var focusedRow = focusedRowFrom(existing);
+
+    var existingRows = Array.from(list.querySelectorAll('.row'));
+    var focusedRow = focusedRowFrom(existingRows);
 
     var rowsById = Object.create(null);
-    for (var i = 0; i < existing.length; i += 1) {
-      var existingId = existing[i].getAttribute('data-id');
+    for (var i = 0; i < existingRows.length; i += 1) {
+      var existingId = existingRows[i].getAttribute('data-id');
       if (typeof existingId !== 'string') {
         continue;
       }
       if (!hasOwn(rowsById, existingId)) {
         rowsById[existingId] = [];
       }
-      rowsById[existingId].push(existing[i]);
+      rowsById[existingId].push(existingRows[i]);
     }
 
-    var desired = [];
     var replacements = [];
-    for (var j = 0; j < items.length; j += 1) {
-      var item = items[j];
-      var signature = rowSignature(item);
-      var queue = hasOwn(rowsById, item.id) ? rowsById[item.id] : null;
-      var reusable = queue && queue.length > 0 ? queue.shift() : null;
-      if (reusable && reusable.__rowSignature === signature) {
-        desired.push(reusable);
-        continue;
+    var desiredSections = [];
+    for (var g = 0; g < groups.length; g += 1) {
+      var group = groups[g];
+      var section = groupNodeFor(list, group.key);
+      if (!section) {
+        section = buildCardGroup(group);
       }
-      var row = buildRow(item);
-      row.__rowSignature = signature;
-      desired.push(row);
-      if (reusable) {
-        replacements.push({ from: reusable, to: row });
+      updateCardGroupHead(section, group);
+      var body = section.querySelector('.card-group-body');
+      var desiredRows = [];
+      for (var j = 0; j < group.items.length; j += 1) {
+        var item = group.items[j];
+        var signature = rowSignature(item);
+        var queue = hasOwn(rowsById, item.id) ? rowsById[item.id] : null;
+        var reusable = queue && queue.length > 0 ? queue.shift() : null;
+        if (reusable && reusable.__rowSignature === signature) {
+          desiredRows.push(reusable);
+          continue;
+        }
+        var row = buildRow(item);
+        row.__rowSignature = signature;
+        desiredRows.push(row);
+        if (reusable) {
+          replacements.push({ from: reusable, to: row });
+        }
+      }
+      if (body) {
+        syncChildren(body, desiredRows);
+      }
+      desiredSections.push(section);
+    }
+
+    syncChildren(list, desiredSections);
+
+    // Remove any leftover rows that are no longer rendered.
+    var leftover = Array.from(list.querySelectorAll('.row'));
+    for (var r = leftover.length - 1; r >= 0; r -= 1) {
+      if (leftover[r].getAttribute('data-id') === null) {
+        removeChildNode(list, leftover[r]);
       }
     }
 
-    var mutated = false;
-    for (var k = 0; k < existing.length; k += 1) {
-      if (desired.indexOf(existing[k]) === -1) {
-        removeChildNode(list, existing[k]);
-        mutated = true;
-      }
-    }
-    if (ensureOrder(list, desired)) {
-      mutated = true;
-    }
-
-    if (mutated) {
-      restoreListScroll(list, targetScrollTop);
-    } else if (typeof restoreTop === 'number' && isFinite(restoreTop)) {
-      restoreListScroll(list, restoreTop);
-    }
+    // Always clamp the remembered scroll offset to the current range after
+    // group/row reconciliation (inline detail height changes also clamp).
+    restoreListScroll(list, targetScrollTop);
 
     if (focusedRow) {
-      var focusTarget = desired.indexOf(focusedRow) >= 0 ? focusedRow : null;
+      var allRows = Array.from(list.querySelectorAll('.row'));
+      var focusTarget = allRows.indexOf(focusedRow) >= 0 ? focusedRow : null;
       if (!focusTarget) {
         focusTarget = replacementForRow(replacements, focusedRow);
       }
@@ -1568,9 +1968,6 @@
           } catch (err) {
             focusTarget.focus();
           }
-          // A runtime that ignores `preventScroll` (or the fallback above) can
-          // pull the scroller toward the restored row; re-assert the offset so
-          // focus restoration never moves the list or poisons cardScrollMemory.
           if (typeof targetScrollTop === 'number' && isFinite(targetScrollTop)) {
             restoreListScroll(list, targetScrollTop);
           }
@@ -1592,7 +1989,7 @@
     }
     head.textContent = '';
     head.appendChild(el('div', 'card-title', 'Agent Island'));
-    head.appendChild(el('div', 'card-summary', summaryText(snapshot)));
+    head.appendChild(el('div', 'card-summary', summaryText(snapshot, items)));
 
     var unreadCount = 0;
     for (var i = 0; i < items.length; i += 1) {
@@ -1604,7 +2001,7 @@
       var clear = el('button', 'clear-all', t('clearAll'));
       clear.type = 'button';
       clear.addEventListener('click', function (event) {
-        event.stopPropagation();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
         dismissAll();
       });
       head.appendChild(clear);
@@ -1633,7 +2030,7 @@
         cardParts.list = el('div', 'card-list');
       }
       list = cardParts.list;
-      reconcileCardList(list, items, restoreTop);
+      reconcileCardList(list, groupedItems(items), restoreTop);
     }
 
     var foot = null;
@@ -1696,9 +2093,13 @@
     shell.setAttribute('data-card-side', state.cardSide);
     shell.setAttribute('data-expanded', state.expanded ? 'true' : 'false');
     shell.setAttribute('data-visible', state.visible ? 'true' : 'false');
+    if (toggleButton && typeof toggleButton.setAttribute === 'function') {
+      toggleButton.setAttribute('aria-expanded', state.expanded ? 'true' : 'false');
+      toggleButton.setAttribute('aria-controls', 'card');
+    }
 
     var snapshot = state.snapshot;
-    var items = snapshot && Array.isArray(snapshot.items) ? sortedItems(snapshot.items) : [];
+    var items = sortedItems(islandItems(snapshot));
     clampCapsuleOffset(items.length);
 
     renderCapsule(items);
@@ -1706,16 +2107,34 @@
     // Keep the card mounted for compositing. The `hidden` boolean preserves
     // scroll-memory / state checks; native phase CSS controls visual hiding,
     // while aria-hidden and inert handle accessibility and focus isolation.
-    card.setAttribute('aria-hidden', state.expanded ? 'false' : 'true');
-    card.inert = !state.expanded;
+    // Capture the focused descendant and move focus to the capsule BEFORE
+    // applying inert/aria-hidden: a real engine may synchronously evict focus
+    // from an inert subtree, which would otherwise skip capsule.focus().
+    var activeInCard = null;
     if (!state.expanded && document.activeElement) {
       var active = document.activeElement;
       if (active === card || (typeof card.contains === 'function' && card.contains(active))) {
-        if (typeof active.blur === 'function') {
-          active.blur();
+        activeInCard = active;
+      }
+    }
+    if (activeInCard) {
+      if (typeof activeInCard.blur === 'function') {
+        activeInCard.blur();
+      }
+      if (state.visible && capsule && typeof capsule.focus === 'function') {
+        try {
+          capsule.focus({ preventScroll: true });
+        } catch (err) {
+          try {
+            capsule.focus();
+          } catch (fallbackErr) {
+            /* Focus is best-effort on teardown. */
+          }
         }
       }
     }
+    card.setAttribute('aria-hidden', state.expanded ? 'false' : 'true');
+    card.inert = !state.expanded;
     if (state.expanded) {
       card.hidden = false;
       renderCard(snapshot, items);
@@ -1735,8 +2154,7 @@
     if (!state.expanded) {
       return;
     }
-    var snapshot = state.snapshot;
-    var items = snapshot && Array.isArray(snapshot.items) ? snapshot.items : [];
+    var items = islandItems(state.snapshot);
     var rows = card.querySelectorAll('.row');
     for (var i = 0; i < items.length; i += 1) {
       if (!isActive(items[i])) {
@@ -1769,7 +2187,7 @@
       snapshot = null;
     }
 
-    var nextItems = snapshot ? snapshot.items : [];
+    var nextItems = islandItems(snapshot);
     var freshDone = detectNewCompletions(nextItems);
 
     applyMetrics(payload);
@@ -1803,7 +2221,9 @@
       positionKey(nextPosition) !== dragStartPosition;
     if (edgeChangedDuringDrag || positionChangedDuringDrag) {
       var notifyEnd = dragStarted;
-      clearDragState();
+      /* Native settle can arrive before WebView pointerup; preserve and
+         refresh the click-suppression window for the trailing click. */
+      clearDragState(notifyEnd);
       if (notifyEnd) {
         send({ type: 'drag_end' });
       }
@@ -1816,10 +2236,6 @@
     state.expanded = payload.expanded === true;
     state.monitorBot = payload.monitorBot !== false;
     state.visible = payload.visible === true;
-    if (!state.visible) {
-      cancelHoverEnter();
-      cancelHoverLeave();
-    }
     state.language = normalizeLanguage(payload.language !== undefined ? payload.language : payload.locale);
     applyLanguageMeta();
     if (typeof payload.receivedAtLocal === 'number' && isFinite(payload.receivedAtLocal)) {
@@ -1841,55 +2257,90 @@
     }
   }
 
-  /* ---------------- Hover / drag / heartbeat ---------------- */
+  /* ---------------- Click expand / keyboard / drag / heartbeat ---------------- */
 
-  function cancelHoverEnter() {
-    if (hoverEnterTimer !== null) {
-      clearTimeout(hoverEnterTimer);
-      hoverEnterTimer = null;
-    }
-  }
-
-  function cancelHoverLeave() {
-    if (hoverLeaveTimer !== null) {
-      clearTimeout(hoverLeaveTimer);
-      hoverLeaveTimer = null;
-    }
-  }
-
-  function requestExpand() {
+  /* Issue #47: hover never expands the card (CSS-only highlight). A plain left
+     click on the island surface toggles the card; drags suppress the click. */
+  function toggleIslandExpanded(event) {
     if (dragging || !state.visible) {
       return;
     }
-    cancelHoverLeave();
-    if (state.expanded) {
-      return;
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
     }
-    cancelHoverEnter();
-    hoverEnterTimer = setTimeout(function () {
-      hoverEnterTimer = null;
-      if (!dragging) {
-        send({ type: 'hover', hovered: true });
-      }
-    }, HOVER_ENTER_DELAY_MS);
+    send({ type: 'hover', hovered: !state.expanded, manual: true });
   }
 
-  function requestCollapse() {
-    cancelHoverEnter();
-    if (!state.expanded) {
+  function collapseIfExpanded(event) {
+    if (!state.visible || !state.expanded || dragging) {
       return;
     }
-    cancelHoverLeave();
-    hoverLeaveTimer = setTimeout(function () {
-      hoverLeaveTimer = null;
-      if (!state.expanded) {
-        return;
-      }
-      send({ type: 'hover', hovered: false });
-    }, HOVER_LEAVE_DELAY_MS);
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+    send({ type: 'hover', hovered: false, manual: true });
   }
 
-  function clearDragState() {
+  function containsNode(parent, node) {
+    if (!parent || !node) {
+      return false;
+    }
+    if (parent === node) {
+      return true;
+    }
+    if (typeof parent.contains === 'function') {
+      return parent.contains(node);
+    }
+    return false;
+  }
+
+  function onDocumentPointerDown(event) {
+    if (!state.expanded || dragging) {
+      return;
+    }
+    var target = event && event.target;
+    if (containsNode(card, target) || containsNode(capsule, target)) {
+      return;
+    }
+    collapseIfExpanded(event);
+  }
+
+  function consumeSuppressedClick(event) {
+    if (!suppressNextClick) {
+      return false;
+    }
+    if (Date.now() > suppressNextClickUntil) {
+      suppressNextClick = false;
+      return false;
+    }
+    if (event && event.detail === 0) {
+      /* Keyboard / assistive activation never comes from a drag release;
+         let it through and end the stale suppression window. */
+      suppressNextClick = false;
+      suppressNextClickUntil = 0;
+      return false;
+    }
+    suppressNextClick = false;
+    if (event && typeof event.preventDefault === 'function') {
+      event.preventDefault();
+    }
+    if (event && typeof event.stopPropagation === 'function') {
+      event.stopPropagation();
+    }
+    return true;
+  }
+
+  function clearDragState(keepClickSuppression) {
+    if (keepClickSuppression === true) {
+      /* Start the one-shot click-suppression window at release time, not at
+         drag threshold crossing: a long drag must still swallow the click
+         browsers dispatch immediately after pointerup. */
+      suppressNextClick = true;
+      suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
+    } else {
+      suppressNextClick = false;
+      suppressNextClickUntil = 0;
+    }
     if (capturedPointerId !== null && typeof capsule.releasePointerCapture === 'function') {
       try {
         capsule.releasePointerCapture(capturedPointerId);
@@ -1919,6 +2370,7 @@
     event.preventDefault();
     event.stopPropagation();
     suppressNextClick = false;
+    suppressNextClickUntil = 0;
     dragging = true;
     dragStarted = false;
     dragPointerId = event.pointerId !== undefined ? event.pointerId : null;
@@ -1926,8 +2378,6 @@
     dragStartY = event.clientY || 0;
     dragStartEdge = state.dockEdge;
     dragStartPosition = positionKey(state.position);
-    cancelHoverEnter();
-    cancelHoverLeave();
     pointerPressSent = true;
     send({ type: 'pointer_press', pressed: true });
   }
@@ -1948,6 +2398,7 @@
       dragStartPosition = positionKey(state.position);
       dragStarted = true;
       suppressNextClick = true;
+      suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
       if (dragPointerId !== null && typeof capsule.setPointerCapture === 'function') {
         try {
           capsule.setPointerCapture(dragPointerId);
@@ -1963,8 +2414,19 @@
     }
   }
 
-  function endDrag(event) {
+  function endDrag(event, keepClickSuppression) {
     if (!dragging) {
+      if (keepClickSuppression === true) {
+        /* A native settle may have ended the drag before WebView pointerup;
+           refresh the pending click-suppression window at release time. */
+        if (suppressNextClick) {
+          suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
+        }
+      } else {
+        /* Late pointercancel after a settle cleanup never precedes a click. */
+        suppressNextClick = false;
+        suppressNextClickUntil = 0;
+      }
       return;
     }
     if (
@@ -1976,17 +2438,52 @@
       return;
     }
     var notifyEnd = dragStarted;
-    clearDragState();
+    clearDragState(keepClickSuppression === true && notifyEnd);
     if (notifyEnd) {
       send({ type: 'drag_end' });
     }
   }
 
   function bindEvents() {
-    document.documentElement.addEventListener('mouseenter', requestExpand);
-    document.documentElement.addEventListener('mouseleave', requestCollapse);
-
-    capsule.addEventListener('pointerenter', requestExpand);
+    // Capsule click toggles expansion; slot/overflow buttons stop propagation
+    // and keep their jump/overflow behaviour. Hover only highlights via CSS.
+    capsule.addEventListener('click', function (event) {
+      if (consumeSuppressedClick(event)) {
+        return;
+      }
+      toggleIslandExpanded(event);
+    });
+    capsule.addEventListener('keydown', function (event) {
+      if (event && event.target && event.target !== capsule) {
+        /* Focused slot/overflow buttons keep their native click activation. */
+        return;
+      }
+      var key = event && event.key;
+      if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        toggleIslandExpanded(event);
+      } else if (key === 'Escape' || key === 'Esc') {
+        if (typeof event.stopPropagation === 'function') event.stopPropagation();
+        collapseIfExpanded(event);
+      }
+    });
+    if (toggleButton) {
+      toggleButton.addEventListener('click', function (event) {
+        if (consumeSuppressedClick(event)) {
+          return;
+        }
+        toggleIslandExpanded(event);
+      });
+    }
+    document.documentElement.addEventListener('keydown', function (event) {
+      if (event && (event.key === 'Escape' || event.key === 'Esc')) {
+        collapseIfExpanded(event);
+      }
+    });
+    document.documentElement.addEventListener('pointerdown', onDocumentPointerDown);
+    capsule.setAttribute('tabindex', '0');
+    capsule.tabIndex = 0;
 
     // Any press inside the capsule (background, drag grip, or a slot) can
     // become a drag; releases below the 4px threshold still act as clicks.
@@ -2002,14 +2499,26 @@
     });
 
     window.addEventListener('pointermove', continueDrag);
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('pointerup', function (event) {
+      /* A click can follow pointerup; keep suppression for it only. */
+      endDrag(event, true);
+    });
+    window.addEventListener('pointercancel', function (event) {
+      /* No click follows pointercancel; never leave a stale suppression. */
+      endDrag(event, false);
+    });
     window.addEventListener('blur', function () {
-      /* Drag can end outside the window; make sure hover state is clean. */
+      /* Drag can end outside the window; make sure drag state is clean. */
+      var wasDragging = dragging;
       var notifyEnd = dragStarted;
       clearDragState();
       if (notifyEnd) {
         send({ type: 'drag_end' });
+      }
+      if (!wasDragging && state.expanded && state.visible) {
+        /* Losing window focus (e.g. clicking another app on Windows) closes
+           the expanded card instead of leaving it topmost. */
+        send({ type: 'hover', hovered: false });
       }
     });
   }

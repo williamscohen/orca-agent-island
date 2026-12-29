@@ -134,8 +134,39 @@ pub fn build_state_payload_with_layout_offsets(
     capsule_offset_x: Option<f64>,
     capsule_offset_y: Option<f64>,
 ) -> Value {
+    build_state_payload_with_layout_offsets_and_card_size(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        capsule_offset_x,
+        capsule_offset_y,
+        None,
+    )
+}
+
+/// Same as `build_state_payload_with_layout_offsets`, with an optional card
+/// size override reported by the platform placement (used to mirror the
+/// 60%-of-screen height cap into CSS metrics).
+pub fn build_state_payload_with_layout_offsets_and_card_size(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+    card_size: Option<(i32, i32)>,
+) -> Value {
     let expanded = state.expanded && island_visible;
-    let metrics = ScaledMetrics::for_scale(state.config.scale).with_pads(pads);
+    let mut metrics = ScaledMetrics::for_scale(state.config.scale).with_pads(pads);
+    if let Some((width, height)) = card_size {
+        if width > 0 && height > 0 {
+            metrics.card_width = width;
+            metrics.card_height = height;
+        }
+    }
     let (cap_x, cap_y, cap_w, cap_h) = capsule_rect_logical(
         state.config.dock_edge,
         expanded,
@@ -225,7 +256,7 @@ pub fn apply_state_script_with_layout_offsets(
     capsule_offset_x: Option<f64>,
     capsule_offset_y: Option<f64>,
 ) -> String {
-    let payload = build_state_payload_with_layout_offsets(
+    apply_state_script_with_layout_offsets_and_card_size(
         state,
         island_visible,
         now_ms,
@@ -233,6 +264,29 @@ pub fn apply_state_script_with_layout_offsets(
         pads,
         capsule_offset_x,
         capsule_offset_y,
+        None,
+    )
+}
+
+pub fn apply_state_script_with_layout_offsets_and_card_size(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+    card_size: Option<(i32, i32)>,
+) -> String {
+    let payload = build_state_payload_with_layout_offsets_and_card_size(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        capsule_offset_x,
+        capsule_offset_y,
+        card_size,
     );
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     format!(
@@ -287,6 +341,7 @@ mod tests {
             avatar_key: None,
             avatar_bg: None,
             avatar_emoji: None,
+            host_label: None,
         };
         state.apply(crate::protocol::WorkerMessage::Snapshot(Snapshot {
             seq: 1,
@@ -406,8 +461,8 @@ mod tests {
     fn drag_ui_uses_threshold_and_pointer_lifecycle_without_race_timer() {
         assert!(APP_JS.contains("var DRAG_START_THRESHOLD_PX = 4;"));
         assert!(APP_JS.contains("addEventListener('pointermove', continueDrag)"));
-        assert!(APP_JS.contains("addEventListener('pointerup', endDrag)"));
-        assert!(APP_JS.contains("addEventListener('pointercancel', endDrag)"));
+        assert!(APP_JS.contains("addEventListener('pointerup', function (event)"));
+        assert!(APP_JS.contains("addEventListener('pointercancel', function (event)"));
         assert!(APP_JS.contains("clearDragState();"));
         // The old 1200 ms auto-clear raced with the native drag; it is gone.
         // (The literal "1200" still appears inside the original Droid SVG path.)
@@ -510,8 +565,8 @@ mod tests {
         assert_eq!(payload["metrics"]["pad_bottom"], 16);
         assert_eq!(payload["metrics"]["pad_left"], 16);
         assert_eq!(payload["metrics"]["cardGap"], 6);
-        assert_eq!(payload["metrics"]["cardWidth"], 386);
-        assert_eq!(payload["metrics"]["cardHeight"], 386);
+        assert_eq!(payload["metrics"]["cardWidth"], 398);
+        assert_eq!(payload["metrics"]["cardHeight"], 482);
         // snake_case aliases mirror the same values for CSS plumbing.
         assert_eq!(payload["metrics"]["slot_size"], 59);
         assert_eq!(payload["metrics"]["card_scale"], 1.15);
@@ -685,7 +740,19 @@ mod tests {
         assert!(APP_JS.contains("capsule_offset_x"));
         assert!(APP_JS.contains("metricOptionalNonNegative"));
         assert!(APP_JS.contains("capsule.addEventListener('pointerdown', beginDrag)"));
-        assert!(APP_JS.contains("capsule.addEventListener('pointerenter', requestExpand)"));
+        assert!(!APP_JS.contains("HOVER_ENTER_DELAY_MS"));
+        assert!(APP_JS.contains("capsule.addEventListener('click'"));
+        assert!(APP_JS.contains("toggleIslandExpanded"));
+        assert!(APP_JS.contains("collapseIfExpanded"));
+        assert!(APP_JS.contains("capsule.addEventListener('keydown'"));
+        assert!(APP_JS.contains(
+            "document.documentElement.addEventListener('pointerdown', onDocumentPointerDown)"
+        ));
+        assert!(APP_JS.contains("mouseenter"));
+        assert!(APP_JS.contains("row-detail"));
+        assert!(STYLES_CSS.contains(".card-group"));
+        assert!(STYLES_CSS.contains(".row-detail"));
+        assert!(STYLES_CSS.contains("width: var(--card-width, 380px);"));
         assert!(APP_JS.contains("capsule.addEventListener('wheel'"));
         assert!(APP_JS.contains("suppressNextClick"));
         assert!(APP_JS.contains("payload.position"));
@@ -730,5 +797,80 @@ mod tests {
         assert!(APP_JS.contains("if (edge === 'bottom')"));
         assert!(STYLES_CSS.contains(".shell[data-edge=\"bottom\"] .capsule"));
         assert!(STYLES_CSS.contains("cursor: pointer"));
+    }
+    #[test]
+    fn shared_remote_placeholder_fixture_flows_from_decode_to_payload() {
+        let raw = include_str!("../../test/fixtures/remote-placeholder.json");
+        let fixture: serde_json::Value = serde_json::from_str(raw).expect("fixture json");
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let expected = case["expected"]
+                .as_object()
+                .expect("expected golden object");
+            assert!(expected["serverKey"].is_string());
+            assert!(expected["text"].is_string());
+            assert!(expected["color"].is_string());
+            let mut item = case["item"].as_object().expect("item object").clone();
+            item.entry("state").or_insert_with(|| json!("working"));
+            item.entry("unread").or_insert_with(|| json!(false));
+            item.entry("title").or_insert_with(|| json!(""));
+            item.entry("startedAt").or_insert_with(|| json!(1.0));
+            item.entry("updatedAt").or_insert_with(|| json!(2.0));
+            item.entry("elapsedMs").or_insert_with(|| json!(0.0));
+            let frame = json!({
+                "type": "snapshot",
+                "seq": 1,
+                "generatedAt": 1.0,
+                "counts": { "working": 1, "blocked": 0, "waiting": 0, "done": 0, "failed": 0, "unreadDone": 0, "needsYou": 0, "total": 1 },
+                "items": [item]
+            });
+            let decoded = crate::protocol::decode_worker_line(frame.to_string().as_bytes())
+                .unwrap_or_else(|err| panic!("case {} decode failed: {err:?}", case["name"]));
+            let mut state = SessionState::new();
+            state.apply(decoded);
+            assert_eq!(state.item_count(), 1);
+            let payload = build_state_payload(&state, true, 0.0);
+            let out = &payload["snapshot"]["items"][0];
+            let src = &case["item"];
+            assert_eq!(
+                out.get("hostLabel").and_then(|v| v.as_str()),
+                src.get("hostLabel").and_then(|v| v.as_str()),
+                "case {} hostLabel",
+                case["name"]
+            );
+            if src.get("hostLabel").and_then(|v| v.as_str()).is_none() {
+                // Environment-only fixture case: the id intentionally carries
+                // no server clue, so only target.environment can produce the
+                // expected server key.
+                let env = out["target"].get("environment").and_then(|v| v.as_str());
+                assert_eq!(
+                    env,
+                    expected["serverKey"].as_str(),
+                    "case {} environment-only serverKey",
+                    case["name"]
+                );
+                let id = out.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                assert!(
+                    !id.contains("remote-e"),
+                    "case {} id must not encode the server",
+                    case["name"]
+                );
+            }
+            assert_eq!(
+                out.get("botName").and_then(|v| v.as_str()),
+                src.get("botName").and_then(|v| v.as_str()),
+                "case {} botName",
+                case["name"]
+            );
+            assert_eq!(
+                out["target"].get("environment").and_then(|v| v.as_str()),
+                src.get("target")
+                    .and_then(|t| t.get("environment"))
+                    .and_then(|v| v.as_str()),
+                "case {} target.environment",
+                case["name"]
+            );
+        }
     }
 }

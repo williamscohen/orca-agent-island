@@ -4,8 +4,8 @@
 
 use std::io::{self, Write};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +41,9 @@ use crate::drag::{
     drag_end_should_finish, drag_should_finish, drag_window_rect, DragTickScheduler,
 };
 use crate::engine::{Effects, Engine};
+use crate::ipc::{parse_ipc, IpcCommand};
 use crate::layout::{place_detailed, settle_free_drag, PixelRect, WorkArea};
+use crate::native_hover::{point_inside_bounds, NativeHoverTracker, RectBounds};
 use crate::orca::{aggregate_windows_orca, win_is_orca_process_name, WinForeground, WinWindow};
 use crate::platform::{platform_name, UserEvent};
 use crate::protocol::{
@@ -303,6 +305,44 @@ fn left_button_down() -> bool {
     (state as u16 & 0x8000) != 0
 }
 
+/// Poll cadence: sample at 20 ms whenever the island window is shown and back
+/// off to 250 ms only while hidden (same gating semantics as macOS
+/// `hover_polling_active`, which follows visibility rather than expansion).
+const HOVER_POLL_ACTIVE_MS: u64 = 20;
+const HOVER_POLL_IDLE_MS: u64 = 250;
+
+fn hover_poll_active_for(shown: bool) -> bool {
+    shown
+}
+
+fn hover_poll_interval_ms(active: bool) -> u64 {
+    if active {
+        HOVER_POLL_ACTIVE_MS
+    } else {
+        HOVER_POLL_IDLE_MS
+    }
+}
+
+/// Pure helper shared by the Windows hover poller and its unit tests: feed a
+/// global cursor/button sample into the click-outside collapse state machine.
+fn hover_poll_transition(
+    tracker: &mut NativeHoverTracker,
+    now_ms: f64,
+    expanded: bool,
+    rect: PixelRect,
+    cursor: (i32, i32),
+    pressed: bool,
+) -> Option<bool> {
+    let bounds = RectBounds {
+        x: f64::from(rect.x),
+        y: f64::from(rect.y),
+        width: f64::from(rect.width),
+        height: f64::from(rect.height),
+    };
+    let inside = point_inside_bounds(f64::from(cursor.0), f64::from(cursor.1), bounds);
+    tracker.poll(now_ms, expanded, inside, true, pressed)
+}
+
 struct WinApp {
     engine: Engine,
     window: Window,
@@ -313,6 +353,9 @@ struct WinApp {
     last_rect: Option<PixelRect>,
     drag: Option<DragState>,
     drag_scheduler: DragTickScheduler,
+    native_hover: NativeHoverTracker,
+    webview_pointer_pressed: bool,
+    hover_polling_active: Arc<AtomicBool>,
 }
 
 fn build_webview(window: &Window, proxy: EventLoopProxy<UserEvent>) -> Result<WebView, String> {
@@ -443,6 +486,7 @@ impl WinApp {
         if self.drag.is_some() {
             // Cursor-tracked drag owns the window position and size until it
             // finishes; syncing layout here would snap the island back.
+            self.hover_polling_active.store(false, Ordering::Relaxed);
             return;
         }
         let should_show = self.engine.state.should_show();
@@ -456,6 +500,10 @@ impl WinApp {
             let placement = place_detailed(edge, expanded, items, work, scale, ui_scale, position);
             self.engine.set_card_side(placement.card_side);
             self.engine.set_edge_pads(placement.pads);
+            self.engine.set_card_size(
+                placement.card_width.round() as i32,
+                placement.card_height.round() as i32,
+            );
             self.engine
                 .set_capsule_offsets(placement.capsule_offset_x, placement.capsule_offset_y);
             let rect = placement.rect;
@@ -506,9 +554,13 @@ impl WinApp {
             }
             self.last_rect = None;
         }
+        self.hover_polling_active
+            .store(hover_poll_active_for(self.shown), Ordering::Relaxed);
     }
 
     fn rebuild_webview(&mut self, now: f64) {
+        self.webview_pointer_pressed = false;
+        self.native_hover.reset();
         self.webview = None;
         match build_webview(&self.window, self.proxy.clone()) {
             Ok(webview) => {
@@ -528,6 +580,8 @@ impl WinApp {
     /// `drag_tick` advances it on the shared fixed 8ms cadence until the left
     /// button is released or the 30s safety timeout ends.
     fn start_drag(&mut self) {
+        self.native_hover.reset();
+        self.hover_polling_active.store(false, Ordering::Relaxed);
         if self.drag.is_some() {
             return;
         }
@@ -606,6 +660,7 @@ impl WinApp {
     }
 
     fn finish_drag(&mut self, now: f64) {
+        self.native_hover.reset();
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -614,13 +669,7 @@ impl WinApp {
         let (cx, cy) = rect.center();
         let (work, scale) = self.work_and_scale_for_point(cx.round() as i32, cy.round() as i32);
         let current_edge = self.engine.state.config.dock_edge;
-        let item_count = self
-            .engine
-            .state
-            .snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.items.len())
-            .unwrap_or(0);
+        let item_count = self.engine.state.item_count();
         // Smart free-drag settle: near top/bottom becomes a horizontal capsule,
         // elsewhere the screen half picks a vertical edge, while preserving the
         // released position/centre instead of snapping back to the centre.
@@ -656,6 +705,34 @@ impl WinApp {
         self.sync_window(now);
     }
 
+    /// Windows click-outside collapse: samples the global cursor and left
+    /// button on the hover timer (20 ms while the window is shown, 250 ms while
+    /// hidden); a fresh primary press outside the expanded window rect
+    /// collapses the card (same state machine as macOS).
+    fn handle_hover_poll(&mut self, now: f64) {
+        if !self.shown
+            || self.drag.is_some()
+            || !self.engine.state.expanded
+            || !self.engine.state.should_show()
+        {
+            self.native_hover.reset();
+            return;
+        }
+        let Some(cursor) = cursor_position() else {
+            return;
+        };
+        let rect = self.last_rect.unwrap_or_else(|| self.outer_rect());
+        let pressed = self.webview_pointer_pressed || left_button_down();
+        let expanded = self.engine.state.expanded;
+        if let Some(next) =
+            hover_poll_transition(&mut self.native_hover, now, expanded, rect, cursor, pressed)
+        {
+            if self.engine.state.set_expanded(next) {
+                self.sync_window(now);
+            }
+        }
+    }
+
     fn handle_event(&mut self, event: UserEvent, now: f64) {
         match event {
             UserEvent::Worker(message) => {
@@ -672,8 +749,17 @@ impl WinApp {
             }
             UserEvent::Ipc(raw) => {
                 let was_expanded = self.engine.state.expanded;
+                match parse_ipc(&raw) {
+                    IpcCommand::Hover { .. } | IpcCommand::DragStart | IpcCommand::DragEnd => {
+                        self.native_hover.reset();
+                    }
+                    _ => {}
+                }
                 let fx = self.engine.handle_ipc(&raw, now);
                 emit_all(&fx.emit);
+                if let Some(pressed) = fx.pointer_press {
+                    self.webview_pointer_pressed = pressed;
+                }
                 if fx.drag_start {
                     if was_expanded {
                         // `handle_ipc` already collapsed `expanded`; apply the
@@ -707,7 +793,9 @@ impl WinApp {
                 }
                 self.sync_window(now);
             }
-            UserEvent::HoverPoll => {}
+            UserEvent::HoverPoll => {
+                self.handle_hover_poll(now);
+            }
             UserEvent::ScreenChanged => {
                 self.last_rect = None;
                 self.sync_window(now);
@@ -772,6 +860,21 @@ pub fn run() -> ! {
         thread::spawn(move || loop {
             thread::sleep(Duration::from_millis(200));
             if tick_proxy.send_event(UserEvent::Tick).is_err() {
+                break;
+            }
+        });
+    }
+    let hover_polling_active = Arc::new(AtomicBool::new(false));
+    {
+        // Global cursor/button sampler gated like macOS: 20 ms while the
+        // island window is shown (including collapsed, so expanding responds
+        // immediately), 250 ms while hidden.
+        let hover_proxy = proxy.clone();
+        let active_flag = Arc::clone(&hover_polling_active);
+        thread::spawn(move || loop {
+            let active = active_flag.load(Ordering::Relaxed);
+            thread::sleep(Duration::from_millis(hover_poll_interval_ms(active)));
+            if hover_proxy.send_event(UserEvent::HoverPoll).is_err() {
                 break;
             }
         });
@@ -866,6 +969,9 @@ pub fn run() -> ! {
         last_rect: None,
         drag: None,
         drag_scheduler: DragTickScheduler::new(),
+        native_hover: NativeHoverTracker::new(),
+        webview_pointer_pressed: false,
+        hover_polling_active,
     };
 
     // Optional local preview: show an idle island without waiting for a worker.
@@ -910,4 +1016,92 @@ pub fn run() -> ! {
         // WaitCancelled events cannot push the drag tick out indefinitely.
         *control_flow = app.next_control_flow();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect() -> PixelRect {
+        PixelRect {
+            x: 100,
+            y: 100,
+            width: 500,
+            height: 400,
+        }
+    }
+
+    #[test]
+    fn fresh_click_outside_expanded_window_collapses() {
+        let mut tracker = NativeHoverTracker::new();
+        let r = rect();
+        // Button held from before release (inside) is not a fresh press.
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 0.0, true, r, (200, 200), true),
+            None
+        );
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 20.0, true, r, (200, 200), true),
+            None
+        );
+        // Release, then a fresh press outside collapses exactly once.
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 30.0, true, r, (200, 200), false),
+            None
+        );
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 40.0, true, r, (50, 50), true),
+            Some(false)
+        );
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 50.0, true, r, (50, 50), true),
+            None
+        );
+    }
+
+    #[test]
+    fn clicking_inside_or_collapsed_window_never_collapses() {
+        let mut tracker = NativeHoverTracker::new();
+        let r = rect();
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 0.0, true, r, (150, 150), true),
+            None
+        );
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 20.0, true, r, (150, 150), false),
+            None
+        );
+        // Collapsed island: outside clicks do not toggle anything natively.
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 30.0, false, r, (10, 10), true),
+            None
+        );
+    }
+
+    #[test]
+    fn rect_edges_are_inside_hit_bounds() {
+        let mut tracker = NativeHoverTracker::new();
+        let r = rect();
+        // Press exactly on the window boundary counts as inside, not outside.
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 0.0, true, r, (100, 100), true),
+            None
+        );
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 20.0, true, r, (100, 100), false),
+            None
+        );
+        assert_eq!(
+            hover_poll_transition(&mut tracker, 30.0, true, r, (100, 100), true),
+            None,
+            "a fresh press on the boundary is inside, not outside"
+        );
+    }
+    #[test]
+    fn hover_poll_cadence_is_gated_by_window_visibility() {
+        assert!(hover_poll_active_for(true));
+        assert!(!hover_poll_active_for(false));
+        assert_eq!(hover_poll_interval_ms(true), 20);
+        assert_eq!(hover_poll_interval_ms(false), 250);
+    }
 }

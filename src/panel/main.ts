@@ -37,6 +37,8 @@ import {
   PANEL_SLOT_IDS,
   keyedItemRowSnapshots,
   isHelperErrorForPanel,
+  helperDownloadDisabled,
+  isHelperNotInstalled,
   panelItemGroups,
   panelSectionHeaderInfo,
   planKeyedItemRows,
@@ -127,7 +129,7 @@ function writeCachedLanguage(language: UiLanguage): void {
 
 export const PANEL_SECTIONS_STORAGE_KEY = 'agentIslandPanelSections.v1'
 
-const SECTION_PREF_KEYS = ['overview', 'settings', 'helper', 'finished', 'advancedPath'] as const
+const SECTION_PREF_KEYS = ['overview', 'settings', 'helper', 'finished', 'agents', 'advancedPath'] as const
 type SectionPrefKey = (typeof SECTION_PREF_KEYS)[number]
 export type PanelSectionPrefs = Partial<Record<SectionPrefKey, boolean>>
 
@@ -171,6 +173,7 @@ const sectionExpanded: Record<PanelMainSectionId, boolean> = {
   helper: false
 }
 let finishedExpanded = false
+let agentsExpanded = false
 let advancedPathExpanded = false
 let prevHelperError = false
 let prevUnreadFinished = 0
@@ -208,8 +211,10 @@ function initCollapsibleState(state: IslandStateView): void {
   const prefs = loadSectionPrefs()
   sectionExpanded.overview = prefs.overview ?? true
   sectionExpanded.settings = prefs.settings ?? true
-  sectionExpanded.helper = prefs.helper ?? isHelperErrorForPanel(state)
+  // Issue #49: new users and reset prefs start with the Helper section collapsed.
+  sectionExpanded.helper = prefs.helper ?? false
   finishedExpanded = prefs.finished ?? unreadFinishedCount(state) > 0
+  agentsExpanded = prefs.agents ?? false
   advancedPathExpanded = prefs.advancedPath ?? pathAutoOpenCondition(state)
   prevHelperError = isHelperErrorForPanel(state)
   prevUnreadFinished = unreadFinishedCount(state)
@@ -272,7 +277,17 @@ function applyCollapsibleDom(state: IslandStateView): void {
       attentionEl.hidden = !showAttention
       setTextIfChanged(attentionEl, showAttention ? t(language, 'section.expandHelperOnError') : '')
     }
-    if (id === 'helper') sectionEl.setAttribute('data-attention', String(showAttention))
+    if (id === 'helper') {
+      sectionEl.setAttribute('data-attention', String(showAttention))
+      const installAction = sectionEl.querySelector<HTMLElement>('[data-helper-install-action]')
+      if (installAction) {
+        const notInstalled = isHelperNotInstalled(state.helper)
+        const installDisabled = helperDownloadDisabled(state.helper, pending)
+        installAction.hidden = !notInstalled
+        ;(installAction as HTMLButtonElement).disabled = installDisabled
+        setTextIfChanged(installAction, t(language, 'section.helperInstall'))
+      }
+    }
   }
 
   const finishedGroup = document.querySelector<HTMLElement>('.group[data-group="finished"]')
@@ -292,6 +307,19 @@ function applyCollapsibleDom(state: IslandStateView): void {
       badge.hidden = unread === 0
       setTextIfChanged(badge, unread > 0 ? t(language, 'section.unreadSummary', { count: unread }) : '')
     }
+  }
+
+  const agentsGroup = document.querySelector<HTMLElement>('.group[data-group="agents"]')
+  if (agentsGroup) {
+    const toggle = agentsGroup.querySelector<HTMLButtonElement>('[data-group-toggle="agents"]')
+    const body = agentsGroup.querySelector<HTMLElement>('.group-body')
+    const label = t(language, 'group.agents')
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(agentsExpanded))
+      toggle.setAttribute('aria-label', sectionToggleAriaLabel(language, agentsExpanded, label))
+    }
+    if (body && body.hidden !== !agentsExpanded) body.hidden = !agentsExpanded
+    agentsGroup.setAttribute('data-collapsed', String(!agentsExpanded))
   }
 
   const pathToggle = document.querySelector<HTMLButtonElement>('[data-path-toggle]')
@@ -329,6 +357,13 @@ function toggleFinishedGroup(): void {
   if (state) applyCollapsibleDom(state)
 }
 
+function toggleAgentsGroup(): void {
+  agentsExpanded = !agentsExpanded
+  storeSectionPref('agents', agentsExpanded)
+  const state = current ?? collapsibleDomState
+  if (state) applyCollapsibleDom(state)
+}
+
 function toggleAdvancedPath(): void {
   advancedPathExpanded = !advancedPathExpanded
   storeSectionPref('advancedPath', advancedPathExpanded)
@@ -349,6 +384,10 @@ export function handleCollapsibleClick(target: HTMLElement | null): boolean {
   }
   if (target.closest('[data-group-toggle="finished"]')) {
     toggleFinishedGroup()
+    return true
+  }
+  if (target.closest('[data-group-toggle="agents"]')) {
+    toggleAgentsGroup()
     return true
   }
   if (target.closest('[data-path-toggle]')) {
@@ -385,6 +424,7 @@ export function resetPanelCollapsibleState(): void {
   sectionExpanded.settings = true
   sectionExpanded.helper = false
   finishedExpanded = false
+  agentsExpanded = false
   advancedPathExpanded = false
   prevHelperError = false
   prevUnreadFinished = 0
@@ -820,6 +860,7 @@ function render(): void {
     remoteBotErrors: remoteBotErrorsRecord(remoteBotControl),
     remoteBotSelectedMascots: remoteBotSelectedMascotsRecord(remoteBotControl),
     finishedExpanded,
+    agentsExpanded,
     advancedPathExpanded
   })
   const plan = planPanelSlotUpdates(sectionSignatures, sections, {

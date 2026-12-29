@@ -173,30 +173,30 @@ describe('pure state helpers', () => {
   })
 
   it('ranks tiers for status-recent (default), unread-first and recent', () => {
-    // status-recent: needs you > working > unread finished > read finished.
+    // status-recent: needs you > waiting > working > unread finished > read finished.
     expect(itemSortRank({ state: 'blocked', unread: false })).toBe(0)
-    expect(itemSortRank({ state: 'waiting', unread: false })).toBe(0)
-    expect(itemSortRank({ state: 'working', unread: false })).toBe(1)
-    expect(itemSortRank({ state: 'done', unread: true })).toBe(2)
-    expect(itemSortRank({ state: 'failed', unread: true })).toBe(2)
-    expect(itemSortRank({ state: 'done', unread: false })).toBe(3)
-    expect(itemSortRank({ state: 'failed', unread: false })).toBe(3)
+    expect(itemSortRank({ state: 'waiting', unread: false })).toBe(1)
+    expect(itemSortRank({ state: 'working', unread: false })).toBe(2)
+    expect(itemSortRank({ state: 'done', unread: true })).toBe(3)
+    expect(itemSortRank({ state: 'failed', unread: true })).toBe(3)
+    expect(itemSortRank({ state: 'done', unread: false })).toBe(4)
+    expect(itemSortRank({ state: 'failed', unread: false })).toBe(4)
 
-    // unread-first: needs you > unread finished > working > read finished.
+    // unread-first: needs you > waiting > unread finished > working > read finished.
     expect(itemSortRank({ state: 'blocked', unread: false }, 'unread-first')).toBe(0)
-    expect(itemSortRank({ state: 'waiting', unread: false }, 'unread-first')).toBe(0)
-    expect(itemSortRank({ state: 'done', unread: true }, 'unread-first')).toBe(1)
-    expect(itemSortRank({ state: 'failed', unread: true }, 'unread-first')).toBe(1)
-    expect(itemSortRank({ state: 'working', unread: false }, 'unread-first')).toBe(2)
-    expect(itemSortRank({ state: 'done', unread: false }, 'unread-first')).toBe(3)
-    expect(itemSortRank({ state: 'failed', unread: false }, 'unread-first')).toBe(3)
+    expect(itemSortRank({ state: 'waiting', unread: false }, 'unread-first')).toBe(1)
+    expect(itemSortRank({ state: 'done', unread: true }, 'unread-first')).toBe(2)
+    expect(itemSortRank({ state: 'failed', unread: true }, 'unread-first')).toBe(2)
+    expect(itemSortRank({ state: 'working', unread: false }, 'unread-first')).toBe(3)
+    expect(itemSortRank({ state: 'done', unread: false }, 'unread-first')).toBe(4)
+    expect(itemSortRank({ state: 'failed', unread: false }, 'unread-first')).toBe(4)
 
-    // recent: needs you > everything else (no inner tiers).
+    // recent: needs you > waiting > everything else (no inner tiers).
     expect(itemSortRank({ state: 'blocked', unread: false }, 'recent')).toBe(0)
-    expect(itemSortRank({ state: 'waiting', unread: false }, 'recent')).toBe(0)
+    expect(itemSortRank({ state: 'waiting', unread: false }, 'recent')).toBe(1)
     for (const state of ['working', 'done', 'failed'] as const) {
       for (const unread of [false, true]) {
-        expect(itemSortRank({ state, unread }, 'recent')).toBe(1)
+        expect(itemSortRank({ state, unread }, 'recent')).toBe(2)
       }
     }
   })
@@ -218,8 +218,8 @@ describe('pure state helpers', () => {
 
     // Default is status-recent.
     expect(sortItems(items).map((entry) => entry.id)).toEqual([
-      'waiting-mid',
       'blocked-old',
+      'waiting-mid',
       'tie-a',
       'tie-b',
       'working-new',
@@ -233,8 +233,8 @@ describe('pure state helpers', () => {
       sortItems(items).map((entry) => entry.id)
     )
     expect(sortItems(items, 'unread-first').map((entry) => entry.id)).toEqual([
-      'waiting-mid',
       'blocked-old',
+      'waiting-mid',
       'unread-done',
       'unread-failed',
       'tie-a',
@@ -245,8 +245,8 @@ describe('pure state helpers', () => {
       'read-failed-old'
     ])
     expect(sortItems(items, 'recent').map((entry) => entry.id)).toEqual([
-      'waiting-mid',
       'blocked-old',
+      'waiting-mid',
       'tie-a',
       'tie-b',
       'working-new',
@@ -274,8 +274,8 @@ describe('pure state helpers', () => {
     ]
     const sorted = sortItems(items)
     expect(sorted.map((i) => i.id)).toEqual([
-      'w2',
       'b1',
+      'w2',
       'tie-a',
       'tie-z',
       'w1',
@@ -291,7 +291,7 @@ describe('pure state helpers', () => {
       done: 3,
       failed: 1,
       unreadDone: 3,
-      needsYou: 2,
+      needsYou: 1,
       total: 9
     })
   })
@@ -1516,7 +1516,8 @@ describe('AgentTracker events', () => {
     expect(created.isNew).toBe(true)
     expect(created.entry.id).toBe('agent:pane:new-pane')
     expect(created.entry.state).toBe('waiting')
-    expect(created.enteredNeedsAttention).toBe(true)
+    // Issue #48: waiting is not needs-you attention.
+    expect(created.enteredNeedsAttention).toBe(false)
     expect(created.entry.unread).toBe(false)
 
     // Same pane later gains a terminalId → same entry, target attached.

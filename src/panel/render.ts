@@ -27,6 +27,13 @@ import {
 } from '../types'
 import { helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../i18n'
 import {
+  botInitialOf,
+  remoteBotPlaceholder,
+  serverAvatarColor,
+  stripRemotePrefix
+} from '../server-avatar'
+import { isSemanticBotItem } from '../item-rows'
+import {
   CAPSULE_HISTORY_WINDOW_LABELS,
   DOCK_LABELS,
   SORT_MODE_LABELS,
@@ -73,6 +80,7 @@ export interface PanelRenderContext {
   /** Locally selected mascot keys (kept for color clicks before state refresh). */
   remoteBotSelectedMascots?: Readonly<Record<string, string>>
   finishedExpanded?: boolean
+  agentsExpanded?: boolean
   advancedPathExpanded?: boolean
 }
 
@@ -95,11 +103,41 @@ export function sectionToggleAriaLabel(
 }
 
 export function helperPanelTone(state: IslandStateView): 'neutral' | 'warning' | 'danger' {
-  // Only genuine failures use the danger tone. Normal lifecycle states
-  // (downloading/verifying/starting, an intentionally stopped/idle helper, or
-  // a ready-but-not-running helper) stay neutral even though `state.degraded`
-  // is true whenever the helper is not running.
+  // Issue #49: a missing/unusable Helper binary is highlighted with the
+  // reminder (warning) tone in the collapsed header; other genuine failures
+  // keep danger. Normal lifecycle states stay neutral even though
+  // `state.degraded` is true whenever the helper is not running.
+  if (isHelperNotInstalled(state.helper)) return 'warning'
   return isHelperErrorForPanel(state) ? 'danger' : 'neutral'
+}
+
+/** True when no usable Helper binary is installed (never downloaded, download
+ *  failed, unsupported platform, invalid custom path or unreadable cache).
+ *  Busy lifecycle phases and a running helper are never "not installed". */
+export function isHelperNotInstalled(h: HelperStatusView): boolean {
+  if (h.running) return false
+  if (!h.supported) return true
+  if (h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting') {
+    return false
+  }
+  if (h.phase === 'error') {
+    if (!h.binaryPath) return true
+    const code = h.lastError?.code ?? ''
+    if (
+      code.startsWith('custom_path') ||
+      code === 'binary_missing' ||
+      code === 'manifest_placeholder' ||
+      code.includes('cache') ||
+      code.includes('download') ||
+      code === 'unsupported_platform'
+    ) {
+      return true
+    }
+    return !(h.source === 'cache' || h.source === 'custom')
+  }
+  // idle / ready / stopped: a usable binary comes from the download cache or a
+  // validated custom path.
+  return !(h.source !== 'none' && Boolean(h.binaryPath))
 }
 
 /** True only for genuine Helper failures that warrant auto-expanding the
@@ -146,6 +184,13 @@ export function panelSectionHeaderInfo(
         percent: Math.round(scale * 100)
       }),
       tone: 'neutral'
+    }
+  }
+  if (isHelperNotInstalled(state.helper)) {
+    return {
+      title: t(language, 'helper.title'),
+      summary: t(language, 'section.helperNotInstalled'),
+      tone: 'warning'
     }
   }
   const base = helperSummary(state.helper, language)
@@ -333,9 +378,25 @@ function renderPanelAvatar(item: IslandItemView, state: IslandStateView): string
   if (isAvatarEmoji(item.avatarEmoji)) {
     return `<span class="item-avatar item-avatar-emoji" aria-hidden="true"${bgStyle}>${escapeHtml(item.avatarEmoji)}</span>`
   }
-  if (item.kind === 'bot') {
-    // Bots never fall back to a Coding Agent brand mark; use the dedicated
-    // Bot glyph on a soft circular badge (theme-aware via CSS).
+  if (isSemanticBotItem(item)) {
+    // Remote Bots without an override or auto avatar get a stable server-colour
+    // + Bot-initial placeholder instead of an empty grey slot.
+    const placeholder = remoteBotPlaceholder({ ...item, kind: 'bot' })
+    if (placeholder) {
+      return `<span class="item-avatar item-avatar-initial item-avatar-remote-initial" aria-hidden="true" style="background-color:${placeholder.color}">${escapeHtml(placeholder.text)}</span>`
+    }
+    if (isBrandKey && item.kind !== 'bot') {
+      const label = item.agent || item.botName || item.title || '?'
+      return `<span class="item-avatar item-avatar-brand-pending" aria-hidden="true">${escapeHtml(initialOf(label))}</span>`
+    }
+    // A semantic structured pane merged with a Bot chat keeps its own Agent
+    // SVG brand (matching the floating-island Helper) before Bot fallback.
+    if (item.source === 'terminal' && item.agent) {
+      const brand = renderAgentBrandSvg(item.agent, bgStyle)
+      if (brand) return brand
+    }
+    // Local Bots never fall back to a Coding Agent brand mark; use the
+    // dedicated Bot glyph on a soft circular badge (theme-aware via CSS).
     return renderBotFallbackGlyph('item-avatar item-avatar-bot-fallback')
   }
   if (isBrandKey) {
@@ -473,7 +534,10 @@ export function renderKpis(state: IslandStateView): string {
     {
       label: t(language, 'kpi.needsYou'),
       value: counts.needsYou,
-      sub: t(language, 'kpi.needsYouSub', { blocked: counts.blocked, waiting: counts.waiting }),
+      sub:
+        counts.waiting > 0
+          ? t(language, 'kpi.needsYouSub', { blocked: counts.blocked, waiting: counts.waiting })
+          : t(language, 'kpi.needsYouSubIdle'),
       tone: 'warning'
     },
     {
@@ -526,7 +590,7 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
       <div class="item-title-row">
         <span class="item-title">${escapeHtml(item.title || t(language, 'item.untitled'))}</span>
         <span class="badge" data-tone="${tone}">${escapeHtml(stateLabel(item.state, language))}</span>
-        ${item.kind === 'bot' ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ''}</span>` : ''}
+        ${isSemanticBotItem(item) ? `<span class="badge" data-tone="neutral">Bot${item.botName ? ` · ${escapeHtml(item.botName)}` : ''}</span>` : ''}
         ${item.hostLabel ? `<span class="badge" data-tone="neutral">${escapeHtml(t(language, 'item.remoteBadge', { host: item.hostLabel }))}</span>` : ''}
         ${unread ? `<span class="badge" data-tone="success">${escapeHtml(t(language, 'item.unread'))}</span>` : ''}
       </div>
@@ -554,7 +618,7 @@ export function renderItem(item: IslandItemView, state: IslandStateView): string
   </div>`
 }
 
-export type PanelItemGroupKey = 'attention' | 'working' | 'finished'
+export type PanelItemGroupKey = 'attention' | 'waiting' | 'working' | 'finished' | 'agents'
 
 export interface PanelItemGroup {
   key: PanelItemGroupKey
@@ -564,29 +628,53 @@ export interface PanelItemGroup {
 }
 
 /** Stable group classification shared by full rendering and the panel's keyed
- *  DOM coordinator. */
+ *  DOM coordinator. Bot rows (the same rows shown on the floating island) are
+ *  grouped by status; terminal Agent rows stay available in a separate
+ *  collapsed-by-default reference group. */
 export function panelItemGroups(state: IslandStateView): PanelItemGroup[] {
   const language = languageOf(state)
-  return [
+  const bots = state.items.filter(isSemanticBotItem)
+  const agents = state.items.filter((item) => !isSemanticBotItem(item))
+  const waitingItems = bots.filter((item) => item.state === 'waiting')
+  const groups: PanelItemGroup[] = [
     {
       key: 'attention',
       title: t(language, 'group.attention'),
       tone: 'warning',
-      items: state.items.filter((item) => item.state === 'blocked' || item.state === 'waiting')
+      items: bots.filter((item) => item.state === 'blocked')
     },
+    ...(waitingItems.length > 0
+      ? [
+          {
+            key: 'waiting' as const,
+            title: t(language, 'group.waiting'),
+            tone: 'neutral',
+            items: waitingItems
+          }
+        ]
+      : []),
     {
       key: 'working',
       title: t(language, 'group.working'),
       tone: 'accent',
-      items: state.items.filter((item) => item.state === 'working')
+      items: bots.filter((item) => item.state === 'working')
     },
     {
       key: 'finished',
       title: t(language, 'group.finished'),
       tone: 'success',
-      items: state.items.filter((item) => item.state === 'done' || item.state === 'failed')
+      items: bots.filter((item) => item.state === 'done' || item.state === 'failed')
     }
   ]
+  if (agents.length > 0) {
+    groups.push({
+      key: 'agents',
+      title: t(language, 'group.agents'),
+      tone: 'neutral',
+      items: agents
+    })
+  }
+  return groups
 }
 
 export function renderGroup(
@@ -595,10 +683,26 @@ export function renderGroup(
   items: IslandItemView[],
   state: IslandStateView,
   groupKey?: PanelItemGroupKey,
-  finishedExpanded?: boolean
+  finishedExpanded?: boolean,
+  agentsExpanded?: boolean
 ): string {
   if (items.length === 0) return ''
   const rowsHtml = items.map((item) => renderItem(item, state)).join('')
+  if (groupKey === 'agents') {
+    const language = languageOf(state)
+    const expanded = agentsExpanded ?? false
+    return `<div class="group group-collapsible group-agents" data-group="agents" data-collapsed="${!expanded}">
+    <div class="group-head group-head-collapsible">
+      <button type="button" class="group-toggle" data-group-toggle="agents" aria-expanded="${expanded}" aria-controls="agents-group-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, expanded, title))}">
+        <span class="section-chevron" aria-hidden="true">${CHEVRON_SVG}</span>
+        <span class="item-dot" data-tone="${escapeHtml(tone)}"></span>
+        <span class="group-title">${escapeHtml(title)}</span>
+        <span class="group-count">${escapeHtml(items.length)}</span>
+      </button>
+    </div>
+    <div class="group-body" id="agents-group-body"${expanded ? '' : ' hidden'}>${rowsHtml}</div>
+  </div>`
+  }
   if (groupKey === 'finished') {
     const language = languageOf(state)
     const unreadCount = items.filter(isUnreadFinished).length
@@ -626,7 +730,7 @@ export function renderGroup(
 export function renderItems(
   state: IslandStateView,
   pending: ReadonlySet<string> = EMPTY_PENDING,
-  options: { finishedExpanded?: boolean } = {}
+  options: { finishedExpanded?: boolean; agentsExpanded?: boolean } = {}
 ): string {
   const language = languageOf(state)
   const groups = panelItemGroups(state)
@@ -643,7 +747,8 @@ export function renderItems(
               group.items,
               state,
               group.key,
-              group.key === 'finished' ? options.finishedExpanded : undefined
+              group.key === 'finished' ? options.finishedExpanded : undefined,
+              group.key === 'agents' ? options.agentsExpanded : undefined
             )
           )
           .join('')
@@ -726,7 +831,7 @@ export function planKeyedItemRows(
     else nextIdsByGroup.set(row.group, [row.id])
   }
   const reorderedGroups = new Set<PanelItemGroupKey>()
-  for (const groupKey of ['attention', 'working', 'finished'] as const) {
+  for (const groupKey of ['attention', 'waiting', 'working', 'finished', 'agents'] as const) {
     const before = previousIdsByGroup.get(groupKey) ?? []
     const after = nextIdsByGroup.get(groupKey) ?? []
     if (before.join('\u0000') !== after.join('\u0000')) reorderedGroups.add(groupKey)
@@ -943,6 +1048,26 @@ export function renderHelperError(
   </div>`
 }
 
+/** Shared disabled condition for the Helper "Download & enable" actions
+ *  (body button and the collapsed header shortcut must stay in sync). */
+export function helperDownloadDisabled(
+  h: HelperStatusView,
+  pending: ReadonlySet<string>
+): boolean {
+  const phaseBusy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
+  const invalidCustomPath =
+    h.customPath.trim() !== '' &&
+    h.phase === 'error' &&
+    Boolean(h.lastError?.code.startsWith('custom_path'))
+  return (
+    pending.has('helper-download') ||
+    phaseBusy ||
+    pending.has('path') ||
+    !h.supported ||
+    invalidCustomPath
+  )
+}
+
 export function renderHelper(
   state: IslandStateView,
   options: {
@@ -975,7 +1100,7 @@ export function renderHelper(
     !h.manifestReady && !hasCustomPath
       ? `<div class="hint-box"><strong>${escapeHtml(t(language, 'helper.manifestWarningStrong'))}</strong>${escapeHtml(t(language, 'helper.manifestWarningText'))}</div>`
       : ''
-  const downloadDisabled = downloadPending || pathPending || !h.supported
+  const downloadDisabled = helperDownloadDisabled(h, pending)
   const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported
   const pathHint = `${t(language, 'helper.pathHint')}${pathDirty ? t(language, 'helper.pathDirty') : ''}`
   const pathExpanded = options.pathExpanded ?? (pathDirty || pathValue.trim() !== '')
@@ -1065,6 +1190,14 @@ function renderRemoteBotPreview(
   }
   if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
     return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`
+  }
+  const serverKey = bot.placeholderServerKey || stripRemotePrefix(bot.serverName || bot.selector || '')
+  if (serverKey) {
+    const color = isAvatarBg(bot.placeholderColor)
+      ? bot.placeholderColor
+      : serverAvatarColor(serverKey)
+    const initial = bot.placeholderText || botInitialOf(bot.name || 'Bot')
+    return `<span class="remote-bot-avatar-preview remote-bot-avatar-placeholder" aria-hidden="true" style="background-color:${color}">${escapeHtml(initial)}</span>`
   }
   return renderBotFallbackGlyph('remote-bot-avatar-preview remote-bot-avatar-fallback')
 }
@@ -1236,14 +1369,14 @@ export function renderView(state: IslandStateView, context: PanelRenderContext =
   return `${renderTopbar(state, pending)}
   ${renderNotice(notice, language)}
   ${state.degraded ? renderBanner(language) : ''}
+  ${renderHelper(state, { pending, pathDraft, pathDirty, pathExpanded: context.advancedPathExpanded })}
   <div class="layout">
     <div class="col">
       ${renderKpis(state)}
-      ${renderItems(state, pending, { finishedExpanded: context.finishedExpanded })}
+      ${renderItems(state, pending, { finishedExpanded: context.finishedExpanded, agentsExpanded: context.agentsExpanded })}
     </div>
     <div class="col">
-      ${`${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}`}
-      ${renderHelper(state, { pending, pathDraft, pathDirty, pathExpanded: context.advancedPathExpanded })}
+      ${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}
     </div>
   </div>
   ${renderFooter(language)}`
@@ -1280,6 +1413,10 @@ function renderSectionShell(
       : id === 'settings'
         ? t(language, 'settings.title')
         : t(language, 'helper.title')
+  const helperAction =
+    id === 'helper'
+      ? `<button type="button" class="btn btn-sm section-header-action" data-action="helper-download" data-helper-install-action hidden>${escapeHtml(t(language, 'section.helperInstall'))}</button>`
+      : ''
   return `<section class="panel-section" id="section-${id}" data-section-id="${id}" data-collapsed="${!expanded}" data-tone="neutral">
       <h2 class="section-header">
         <button type="button" class="section-toggle" data-section-toggle="${id}" aria-expanded="${expanded}" aria-controls="section-${id}-body" aria-label="${escapeHtml(sectionToggleAriaLabel(language, expanded, info))}">
@@ -1288,6 +1425,7 @@ function renderSectionShell(
           <span class="section-summary" data-section-summary="${id}"></span>
           <span class="section-attention" data-section-attention="${id}" hidden></span>
         </button>
+        ${helperAction}
       </h2>
       <div id="section-${id}-body" class="section-body"${expanded ? '' : ' hidden'}>
         ${bodyHtml}
@@ -1300,13 +1438,13 @@ export function renderPanelSkeleton(language: UiLanguage = DEFAULT_UI_LANGUAGE):
     <div id="slot-topbar"></div>
     <div id="slot-notice"></div>
     <div id="slot-banner"></div>
+    ${renderSectionShell('helper', false, '<div id="slot-helper"></div>', language)}
     <div class="layout">
       <div class="col">
         ${renderSectionShell('overview', true, '<div id="slot-kpis"></div>\n        <div id="slot-items"></div>', language)}
       </div>
       <div class="col">
         ${renderSectionShell('settings', true, '<div id="slot-settings"></div>', language)}
-        ${renderSectionShell('helper', false, '<div id="slot-helper"></div>', language)}
       </div>
     </div>
     <div id="slot-footer"></div>
@@ -1341,7 +1479,10 @@ export function renderPanelSections(
     'slot-notice': renderNotice(notice, language),
     'slot-banner': state.degraded ? renderBanner(language) : '',
     'slot-kpis': renderKpis(state),
-    'slot-items': renderItems(state, pending, { finishedExpanded: context.finishedExpanded }),
+    'slot-items': renderItems(state, pending, {
+      finishedExpanded: context.finishedExpanded,
+      agentsExpanded: context.agentsExpanded
+    }),
     'slot-settings': `${renderSettings(state, { pending, pathDirty, now })}${renderRemoteServers(state, remoteOptions)}`,
     'slot-helper': renderHelper(state, {
       pending,

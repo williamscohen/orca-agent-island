@@ -75,7 +75,7 @@ describe('offline i18n dictionary completeness', () => {
 
   it('interpolates placeholders consistently and safely', () => {
     expect(t('en', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('Blocked 2 · Waiting 3')
-    expect(t('zh-CN', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('待确认 2 · 等待 3')
+    expect(t('zh-CN', 'kpi.needsYouSub', { blocked: 2, waiting: 3 })).toBe('待确认 2 · 等待中 3')
     expect(t('ko', 'item.messages.other', { count: 4 })).toBe('메시지 4개')
     expect(t('ja', 'item.messages.other', { count: 4 })).toBe('4 件のメッセージ')
     expect(tPlural('en', 1, 'item.messages.one', 'item.messages.other', { count: 1 })).toBe('1 message')

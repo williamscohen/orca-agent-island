@@ -105,7 +105,7 @@ export interface IslandCounts {
   failed: number
   /** done + failed entries whose unread flag is set. */
   unreadDone: number
-  /** blocked + waiting entries, plus Bot `Needs you` (which map to blocked). */
+  /** blocked (needs-you) entries only; waiting is tracked separately (Issue #48). */
   needsYou: number
   total: number
 }
@@ -233,6 +233,10 @@ export interface RemoteBotSummary {
   effectiveAvatarKey?: string
   effectiveAvatarBg?: string
   effectiveAvatarEmoji?: string
+  /** Shared placeholder identity for remote Bots without an effective avatar. */
+  placeholderText?: string
+  placeholderColor?: string
+  placeholderServerKey?: string
   hasOverride: boolean
 }
 

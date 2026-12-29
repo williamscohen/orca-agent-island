@@ -154,7 +154,7 @@ describe('labels and tones', () => {
     const expected: Record<AgentState, string> = {
       working: 'accent',
       blocked: 'warning',
-      waiting: 'warning',
+      waiting: 'neutral',
       done: 'success',
       failed: 'danger'
     }

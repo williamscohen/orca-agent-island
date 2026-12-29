@@ -4,7 +4,7 @@
 //! pixels on Windows, points on macOS) plus a scale factor, and we convert a
 //! layout expressed in logical/CSS pixels into that space. All sizes and
 //! positions are clamped inside the current monitor work area so the capsule
-//! and hover card never bleed past an edge or onto a neighbouring display.
+//! and card never bleed past an edge or onto a neighbouring display.
 
 use crate::protocol::{CustomPosition, DockEdge, MAX_ITEMS_IN_CAPSULE};
 
@@ -25,7 +25,11 @@ pub const SLOT_AT_DEFAULT: f64 = 36.0;
 pub const AVATAR_AT_DEFAULT: f64 = 28.0;
 pub const IDLE_SLOT_AT_DEFAULT: f64 = 30.0;
 pub const BADGE_AT_DEFAULT: f64 = 13.0;
-pub const CARD_SIZE_AT_SCALE_ONE: f64 = 336.0;
+pub const CARD_MIN_WIDTH: f64 = 360.0;
+pub const CARD_MAX_WIDTH: f64 = 400.0;
+pub const CARD_HEIGHT_AT_DEFAULT: f64 = 482.0;
+/// Card height never exceeds this fraction of the monitor work area height.
+pub const CARD_MAX_SCREEN_HEIGHT_RATIO: f64 = 0.6;
 pub const CARD_GAP: f64 = 6.0;
 pub const EDGE_MARGIN_AT_SCALE_ONE: f64 = 10.0;
 /// Distance from the top/bottom edge (logical px) that settles a free drag
@@ -133,10 +137,20 @@ impl ScaledMetrics {
         };
         let ratio = scale / DEFAULT_UI_SCALE;
         let scaled = |base: f64| -> i32 { (base * ratio).round().max(1.0) as i32 };
-        // Card dimensions grow monotonically with the island scale while
-        // staying within comfortable bounds (0.73x at 0.6 .. 1.15x at 1.3).
+        // Issue #47: the grouped card is 360–400px wide across island scales
+        // and its height is capped at 60% of the monitor work area (see
+        // `card_height_cap_logical`). `card_scale` keeps the historical
+        // informational ratio.
         let card_scale = 0.85 + (scale - DEFAULT_UI_SCALE) * 0.6;
-        let card_dim = (CARD_SIZE_AT_SCALE_ONE * card_scale).round().max(1.0) as i32;
+        let width_ratio = ((scale - 0.6) / (1.3 - 0.6)).clamp(0.0, 1.0);
+        // Keep the card width at `2 mod 4` (even, so half-pixel centering never
+        // shifts the capsule) within 360–400px; this also keeps the 70px
+        // capsule+card sum integral at 125%/150% display DPI so docked edges
+        // stay flush without a 0.5px gap.
+        let raw_width = CARD_MIN_WIDTH + (CARD_MAX_WIDTH - CARD_MIN_WIDTH) * width_ratio;
+        let snapped = (((raw_width - 2.0) / 4.0).round() * 4.0 + 2.0) as i32;
+        let card_width = snapped.clamp(362, 398);
+        let card_height = CARD_HEIGHT_AT_DEFAULT.round() as i32;
         Self {
             capsule_thickness: scaled(CAPSULE_THICKNESS_AT_DEFAULT),
             capsule_pad: scaled(CAPSULE_PAD_AT_DEFAULT),
@@ -151,10 +165,18 @@ impl ScaledMetrics {
             pad_left: SHADOW_PAD as i32,
             card_gap: CARD_GAP as i32,
             edge_margin: (EDGE_MARGIN_AT_SCALE_ONE * scale).round().max(1.0) as i32,
-            card_width: card_dim,
-            card_height: card_dim,
+            card_width,
+            card_height,
             card_scale,
         }
+    }
+
+    /// Clamps the card height to at most 60% of the work area height.
+    pub fn with_card_height_cap(mut self, max_logical_height: i32) -> Self {
+        if max_logical_height >= 1 {
+            self.card_height = self.card_height.min(max_logical_height);
+        }
+        self
     }
 
     pub fn default() -> Self {
@@ -286,6 +308,14 @@ impl PixelRect {
     }
 }
 
+/// Maximum card height in logical px for a work area (60% of the screen).
+pub fn card_height_cap_logical(work: &WorkArea, dpi_scale: f64) -> i32 {
+    let logical_height = work.height / valid_dpi(dpi_scale);
+    (logical_height * CARD_MAX_SCREEN_HEIGHT_RATIO)
+        .floor()
+        .max(1.0) as i32
+}
+
 /// Logical window size for a given edge, expansion state and item count.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LogicalSize {
@@ -293,7 +323,7 @@ pub struct LogicalSize {
     pub height: f64,
 }
 
-/// Which side of the capsule the hover card opens toward.
+/// Which side of the capsule the expanded card opens toward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardSide {
     Left,
@@ -338,6 +368,10 @@ pub struct Placement {
     /// Outer padding used to size this placement; mirror into the UI metrics
     /// so `.shell` padding matches the native window geometry.
     pub pads: EdgePads,
+    /// Card dimensions actually used for this placement (logical px; height
+    /// capped at 60% of the work area).
+    pub card_width: f64,
+    pub card_height: f64,
 }
 
 /// Number of glyph slots drawn inside the capsule (items capped, plus a
@@ -600,12 +634,17 @@ pub fn place_detailed(
     position: Option<CustomPosition>,
 ) -> Placement {
     let dpi = valid_dpi(dpi_scale);
-    let base = ScaledMetrics::for_scale(ui_scale);
+    let height_cap = card_height_cap_logical(&work, dpi);
+    let base = ScaledMetrics::for_scale(ui_scale).with_card_height_cap(height_cap);
     let (pads, metrics, free_anchor) = match position {
         Some(pos) => {
             let (pads, metrics, ax, ay) =
                 resolve_free_anchor(edge, item_count, work, dpi, ui_scale, pos);
-            (pads, metrics, Some((ax, ay)))
+            (
+                pads,
+                metrics.with_card_height_cap(height_cap),
+                Some((ax, ay)),
+            )
         }
         None => {
             let pads = EdgePads::for_edge(edge, base.shadow_pad);
@@ -717,6 +756,8 @@ pub fn place_detailed(
         capsule_offset_x,
         capsule_offset_y,
         pads,
+        card_width: metrics.card_width as f64,
+        card_height: metrics.card_height as f64,
     }
 }
 
@@ -759,14 +800,13 @@ pub fn card_rect_logical(
 pub fn placement_card_rect(
     placement: &Placement,
     _edge: DockEdge,
-    ui_scale: f64,
+    _ui_scale: f64,
 ) -> (f64, f64, f64, f64) {
-    let metrics = ScaledMetrics::for_scale(ui_scale).with_pads(placement.pads);
     (
         placement.card_x,
         placement.card_y,
-        f64::from(metrics.card_width),
-        f64::from(metrics.card_height),
+        placement.card_width,
+        placement.card_height,
     )
 }
 
@@ -846,7 +886,10 @@ pub fn place_fixed_canvas(
 ) -> Placement {
     let collapsed = place_detailed(edge, false, item_count, work, dpi_scale, ui_scale, position);
     let pads = collapsed.pads;
-    let metrics = ScaledMetrics::for_scale(ui_scale).with_pads(pads);
+    let height_cap = card_height_cap_logical(&work, dpi_scale);
+    let metrics = ScaledMetrics::for_scale(ui_scale)
+        .with_pads(pads)
+        .with_card_height_cap(height_cap);
     let target_cap_x = f64::from(collapsed.rect.x) + collapsed.capsule_x;
     let target_cap_y = f64::from(collapsed.rect.y) + collapsed.capsule_y;
     let cap_w = collapsed.capsule_width;
@@ -916,6 +959,8 @@ pub fn place_fixed_canvas(
         rect,
         card_side,
         pads,
+        card_width: card_w,
+        card_height: card_h,
     }
 }
 
@@ -1186,21 +1231,22 @@ mod tests {
         assert_eq!(
             right,
             LogicalSize {
-                width: 372.0,
-                height: 318.0
+                width: 456.0,
+                height: 514.0
             }
         );
         let top = logical_window_size(DockEdge::Top, true, 1);
         assert_eq!(
             top,
             LogicalSize {
-                width: 318.0,
-                height: 372.0
+                width: 402.0,
+                height: 568.0
             }
         );
-        // Long capsules win over the card height (9 slots at 12 items).
+        // The 482px card dominates the 340px long capsule at 12 items; the
+        // 60% screen-height cap is applied by place_detailed/place_fixed_canvas.
         let tall = logical_window_size(DockEdge::Right, true, 12);
-        assert_eq!(tall.height, 340.0 + 32.0);
+        assert_eq!(tall.height, 482.0 + 32.0);
     }
 
     #[test]
@@ -1242,8 +1288,8 @@ mod tests {
             expanded.x + expanded.width as i32,
             collapsed.x + collapsed.width as i32
         );
-        assert_eq!(expanded.width, 356);
-        assert_eq!(expanded.height, 318);
+        assert_eq!(expanded.width, 440);
+        assert_eq!(expanded.height, 514);
         assert!(expanded.x < collapsed.x);
     }
 
@@ -1259,7 +1305,7 @@ mod tests {
         let w = work(0.0, 0.0, 1920.0, 1040.0);
         let expanded = place(DockEdge::Top, true, 2, w, 1.0);
         assert_eq!(expanded.y, 0);
-        assert_eq!(expanded.height, 356);
+        assert_eq!(expanded.height, 552);
     }
 
     #[test]
@@ -1334,8 +1380,8 @@ mod tests {
         assert_eq!(SHADOW_PAD, 16.0);
         assert_eq!(at80.card_gap, 6);
         assert_eq!(at80.edge_margin, 8);
-        assert_eq!(at80.card_width, 286);
-        assert_eq!(at80.card_height, 286);
+        assert_eq!(at80.card_width, 370);
+        assert_eq!(at80.card_height, 482);
 
         let at60 = ScaledMetrics::for_scale(0.6);
         assert_eq!(
@@ -1349,7 +1395,7 @@ mod tests {
                 at60.edge_margin,
                 at60.card_width
             ),
-            (36, 6, 27, 21, 22, 10, 6, 245)
+            (36, 6, 27, 21, 22, 10, 6, 362)
         );
         let at100 = ScaledMetrics::for_scale(1.0);
         assert_eq!(
@@ -1363,7 +1409,7 @@ mod tests {
                 at100.edge_margin,
                 at100.card_width
             ),
-            (60, 10, 45, 35, 38, 16, 10, 326)
+            (60, 10, 45, 35, 38, 16, 10, 382)
         );
         let at130 = ScaledMetrics::for_scale(1.3);
         assert_eq!(
@@ -1377,7 +1423,7 @@ mod tests {
                 at130.edge_margin,
                 at130.card_width
             ),
-            (78, 13, 59, 46, 49, 21, 13, 386)
+            (78, 13, 59, 46, 49, 21, 13, 398)
         );
         let metrics = [at60, at80, at100, at130];
         for pair in metrics.windows(2) {
@@ -2080,7 +2126,7 @@ mod tests {
                     left: 16,
                 },
                 (156.0, 64.0),
-                (318.0, 356.0),
+                (402.0, 552.0),
             ),
             (
                 DockEdge::Bottom,
@@ -2091,7 +2137,7 @@ mod tests {
                     left: 16,
                 },
                 (156.0, 64.0),
-                (318.0, 356.0),
+                (402.0, 552.0),
             ),
             (
                 DockEdge::Left,
@@ -2102,7 +2148,7 @@ mod tests {
                     left: 0,
                 },
                 (64.0, 156.0),
-                (356.0, 318.0),
+                (440.0, 514.0),
             ),
             (
                 DockEdge::Right,
@@ -2113,7 +2159,7 @@ mod tests {
                     left: 16,
                 },
                 (64.0, 156.0),
-                (356.0, 318.0),
+                (440.0, 514.0),
             ),
         ] {
             assert_eq!(EdgePads::for_edge(edge, 16), pads);
@@ -2133,8 +2179,8 @@ mod tests {
                 (pads.top, pads.right, pads.bottom, pads.left)
             );
             assert_eq!(metrics.pads(), pads);
-            // 3 items collapsed / 2 items expanded: long axis is 124 / 88,
-            // card is 286 square, so the flush side removes exactly 16.
+            // 3 items collapsed / 2 items expanded: long axis is 124 / 88 and
+            // the 372x482 card dominates the expanded window dimensions.
             let c = metrics.logical_window_size(edge, false, 3);
             assert_eq!((c.width, c.height), collapsed);
             let e = metrics.logical_window_size(edge, true, 2);
@@ -2156,7 +2202,7 @@ mod tests {
         let right_metrics = base.with_pads(EdgePads::for_edge(DockEdge::Right, 16));
         assert_eq!(
             capsule_rect_logical(DockEdge::Right, true, 2, &right_metrics, CardSide::Left),
-            (308.0, 115.0, 48.0, 88.0)
+            (392.0, 213.0, 48.0, 88.0)
         );
     }
 
@@ -2891,12 +2937,12 @@ mod tests {
         assert_stable(edge, top_right_pos, 3, 0.8);
 
         // Near-edge right position: pos.x = 1720 with 3 items clamps the
-        // expanded window to x = 1602; the capsule offset keeps it at 1736.
+        // expanded window to x = 1518; the capsule offset keeps it at 1736.
         let near_pos = CustomPosition { x: 1720.0, y: 0.0 };
         assert_stable(DockEdge::Top, near_pos, 3, 0.8);
         let near_expanded = place_detailed(DockEdge::Top, true, 3, w, 1.0, 0.8, Some(near_pos));
-        assert_eq!(near_expanded.rect.x, 1602);
-        assert_eq!(near_expanded.capsule_offset_x, Some(118.0));
+        assert_eq!(near_expanded.rect.x, 1518);
+        assert_eq!(near_expanded.capsule_offset_x, Some(202.0));
         assert_eq!(capsule_screen(&near_expanded, 1.0).0, 1736.0);
 
         // Four corners on horizontal edges and four corners on vertical edges,
@@ -3379,5 +3425,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn card_width_stays_between_360_and_400_and_height_caps_at_60_percent_of_screen() {
+        for scale in [0.6, 0.8, 1.0, 1.3] {
+            let metrics = ScaledMetrics::for_scale(scale);
+            assert!(
+                (360..=400).contains(&metrics.card_width),
+                "scale {scale} card width {}",
+                metrics.card_width
+            );
+        }
+        // A 600px-high work area caps the 482px card at 60% (360px).
+        let w = work(0.0, 0.0, 1920.0, 600.0);
+        let placed = place_detailed(DockEdge::Right, true, 2, w, 1.0, 0.8, None);
+        assert!(placed.card_height <= 360.0);
+        assert!((placed.card_height - 360.0).abs() <= 1e-9);
+        assert_inside_work(placed.rect, &w);
+        let canvas = place_fixed_canvas(DockEdge::Right, 2, w, 1.0, 0.8, None);
+        assert!((canvas.card_height - 360.0).abs() <= 1e-9);
+        assert_inside_work(canvas.rect, &w);
+        // Normal screens keep the full grouped-card height.
+        let tall = work(0.0, 0.0, 1920.0, 1080.0);
+        let normal = place_detailed(DockEdge::Right, true, 2, tall, 1.0, 0.8, None);
+        assert_eq!(normal.card_height, 482.0);
     }
 }

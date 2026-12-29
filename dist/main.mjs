@@ -8919,6 +8919,22 @@ var HelperManager = class {
     }
     return { ok: true, dir, dirExists: true };
   }
+  /** Non-destructive cache probe: records the cached state when the pinned
+   *  cache file exists, without deleting or rewriting anything. Safe to call
+   *  when the version folder is a symlink/junction because it only stats the
+   *  path (never unlinks). */
+  async probeCachedBinaryStateReadOnly() {
+    const cachePath = this.cachePath();
+    if (!cachePath || !await this.pathIsFile(cachePath)) {
+      this.binaryPath = null;
+      this.source = "none";
+      this.cached = false;
+      return;
+    }
+    this.binaryPath = cachePath;
+    this.source = "cache";
+    this.cached = true;
+  }
   async refreshCacheScan() {
     const scan = await this.listOldCacheVersions();
     this.oldCacheVersions = scan.versions;
@@ -9357,9 +9373,8 @@ var HelperManager = class {
       this.readyAt = null;
       const safety = await this.inspectCacheVersionDir(cachePath);
       if (!safety.ok) {
-        this.binaryPath = null;
-        this.source = "none";
-        this.cached = false;
+        this.readyAt = null;
+        await this.probeCachedBinaryStateReadOnly();
         this.setError(
           this.templateError(
             "cache_delete_failed",

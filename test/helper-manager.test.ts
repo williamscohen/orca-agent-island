@@ -31,6 +31,7 @@ import {
   type SnapshotMessage
 } from '../src/protocol'
 import type { IslandItemView } from '../src/types'
+import { isHelperNotInstalled } from '../src/panel/render'
 import { FakeChild, createFakeFetch, createFakeSpawn, makeResponse, waitFor } from './helpers/fakes'
 
 const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.2.4-\u0000\u0001\u0002-payload')
@@ -849,6 +850,44 @@ describe('HelperManager redownload (Issue #56)', () => {
     expect(download.lastError?.code).toBe('cache_write_failed')
     await expect(readFile(external)).resolves.toEqual(GOOD_BYTES)
     expect(fetch.urls).toEqual([])
+  })
+
+  it('keeps cached status and clears readyAt when redownload is refused by the cache-folder safety check', async () => {
+    const outsideDir = path.join(tempRoot, 'outside-current-version-status')
+    await mkdir(outsideDir, { recursive: true })
+    const external = path.join(outsideDir, helperAssetName('win32-x64'))
+    await writeFile(external, GOOD_BYTES)
+    const versionDir = path.dirname(cachePath())
+    await mkdir(path.dirname(versionDir), { recursive: true })
+    expect(await linkDir(outsideDir, versionDir)).toBe(true)
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch when the cache folder is unsafe')
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    await manager.detect()
+    expect((await manager.start()).phase).toBe('running')
+    expect(manager.getStatus().readyAt).not.toBeNull()
+
+    const result = await manager.redownload()
+    const status = result.status
+    expect(result.ok).toBe(false)
+    expect(status.lastError?.code).toBe('cache_delete_failed')
+    expect(status.phase).toBe('error')
+    expect(status.running).toBe(false)
+    expect(status.readyAt).toBeNull()
+    expect(status.binaryPath).toBe(path.join(versionDir, helperAssetName('win32-x64')))
+    expect(status.source).toBe('cache')
+    expect(status.cached).toBe(true)
+    expect(isHelperNotInstalled(status)).toBe(false)
+    await expect(readFile(external)).resolves.toEqual(GOOD_BYTES)
+    expect(fetch.urls).toEqual([])
+    expect(spawn.records).toHaveLength(1)
+    await manager.dispose()
   })
 })
 

@@ -841,6 +841,23 @@ export class HelperManager {
     return { ok: true, dir, dirExists: true }
   }
 
+  /** Non-destructive cache probe: records the cached state when the pinned
+   *  cache file exists, without deleting or rewriting anything. Safe to call
+   *  when the version folder is a symlink/junction because it only stats the
+   *  path (never unlinks). */
+  private async probeCachedBinaryStateReadOnly(): Promise<void> {
+    const cachePath = this.cachePath()
+    if (!cachePath || !(await this.pathIsFile(cachePath))) {
+      this.binaryPath = null
+      this.source = 'none'
+      this.cached = false
+      return
+    }
+    this.binaryPath = cachePath
+    this.source = 'cache'
+    this.cached = true
+  }
+
   private async refreshCacheScan(): Promise<void> {
     const scan = await this.listOldCacheVersions()
     this.oldCacheVersions = scan.versions
@@ -1330,9 +1347,11 @@ export class HelperManager {
       // (not a symlink/junction) whose realpath stays inside the cache root.
       const safety = await this.inspectCacheVersionDir(cachePath)
       if (!safety.ok) {
-        this.binaryPath = null
-        this.source = 'none'
-        this.cached = false
+        // Do not fall into the "not installed" state while the cached binary
+        // still exists: probe it read-only (never unlink through a symlink or
+        // junction) and clear readyAt.
+        this.readyAt = null
+        await this.probeCachedBinaryStateReadOnly()
         this.setError(
           this.templateError(
             'cache_delete_failed',

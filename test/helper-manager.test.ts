@@ -2132,6 +2132,135 @@ describe('HelperManager fourth-round gate hardening (Issue #56)', () => {
   })
 })
 
+describe('HelperManager fifth-round gate hardening (Issue #56)', () => {
+  it('keeps protecting the running custom binary directory after the custom path changes', async () => {
+    const runningCustom = await writeCacheEntry(
+      path.join('0.1.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const otherCustom = await createCustomBinary(GOOD_BYTES, 'other-custom-r5.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      customBinaryPath: runningCustom,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect((await manager.detect()).phase).toBe('ready')
+    expect((await manager.start()).phase).toBe('running')
+    manager.setCustomPath(otherCustom)
+    expect(manager.getStatus()).toMatchObject({ binaryPath: null, source: 'none' })
+
+    const listed = await manager.detect()
+    expect(listed.oldCacheVersions).toEqual([
+      {
+        version: '0.1.0',
+        bytes: GOOD_BYTES.length,
+        status: 'protected',
+        reasonCode: 'protected_running_path'
+      }
+    ])
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.removedVersions).toEqual([])
+    expect(cleaned.skippedVersions).toEqual(['0.1.0'])
+    expect(cleaned.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_running_path' })
+      ])
+    )
+    await expect(readFile(runningCustom)).resolves.toEqual(GOOD_BYTES)
+
+    // Protection ends only after the child's real exit is confirmed.
+    await manager.dispose()
+    const afterExit = await manager.cleanOldVersions()
+    expect(afterExit.removedVersions).toEqual(['0.1.0'])
+    await expect(stat(runningCustom)).rejects.toThrow()
+  })
+
+  it('keeps skipping the running directory when the custom path changes during cleanup', async () => {
+    const oldFile = await writeCacheEntry(path.join('0.1.0', 'a.bin'), Buffer.alloc(10, 1))
+    const runningCustom = await writeCacheEntry(
+      path.join('0.2.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const otherCustom = await createCustomBinary(GOOD_BYTES, 'other-during-cleanup-r5.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    let manager: HelperManager
+    const { manager: created } = makeManager({
+      customBinaryPath: runningCustom,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true,
+      deleteFile: async (target) => {
+        await unlink(target)
+        if (path.basename(target) === 'a.bin') manager.setCustomPath(otherCustom)
+      }
+    })
+    manager = created
+    expect((await manager.detect()).phase).toBe('ready')
+    expect((await manager.start()).phase).toBe('running')
+
+    const result = await manager.cleanOldVersions()
+    expect(result.removedVersions).toEqual(['0.1.0'])
+    expect(result.skippedVersions).toEqual(['0.2.0'])
+    expect(result.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.2.0', code: 'protected_running_path' })
+      ])
+    )
+    await expect(stat(oldFile)).rejects.toThrow()
+    await expect(readFile(runningCustom)).resolves.toEqual(GOOD_BYTES)
+    expect(manager.getStatus().running).toBe(true)
+    await manager.dispose()
+  })
+
+  it('preserves source and binaryPath when stopping fails after a custom path change', async () => {
+    const runningCustom = await writeCacheEntry(
+      path.join('0.1.0', 'custom-helper.exe'),
+      GOOD_BYTES
+    )
+    const otherCustom = await createCustomBinary(GOOD_BYTES, 'other-stop-failure-r5.exe')
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      customBinaryPath: runningCustom,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.detect()).phase).toBe('ready')
+    expect((await manager.start()).phase).toBe('running')
+    manager.setCustomPath(otherCustom)
+    expect(manager.getStatus()).toMatchObject({ source: 'none', binaryPath: null })
+
+    const child = spawn.records[0].child
+    child.kill = () => {
+      throw Object.assign(new Error('kill failed'), { code: 'EPERM' })
+    }
+    const stopped = await manager.stop('custom-path-changed')
+    expect(stopped.lastError?.code).toBe('stop_failed')
+    expect(stopped.lastError?.message).toContain('切换自定义 Helper 路径')
+    expect(stopped.source).toBe('custom')
+    expect(stopped.binaryPath).toBe(runningCustom)
+    expect(manager.hasTrackedProcess).toBe(true)
+
+    // Unconfirmed exit keeps activeBinaryPath protection as well.
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.removedVersions).toEqual([])
+    expect(cleaned.skippedVersions).toEqual(['0.1.0'])
+    expect(cleaned.skippedReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ version: '0.1.0', code: 'protected_running_path' })
+      ])
+    )
+    await expect(readFile(runningCustom)).resolves.toEqual(GOOD_BYTES)
+
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+    await manager.dispose()
+  })
+})
+
 describe('HelperManager process lifecycle', () => {
   it('start() waits for ready, spawns without a shell and flushes state', async () => {
     const custom = await createCustomBinary()

@@ -8717,6 +8717,13 @@ var HelperManager = class {
   starting = false;
   startDoneWaiters = [];
   active = null;
+  /** Executable path of the tracked child, kept separately from the ready
+   *  state so changing customPath cannot drop protection for a running
+   *  binary. Cleared when the tracked child is finalized (real exit event or
+   *  launch failure with no tracked process); retained on unconfirmed stop. */
+  activeBinaryPath = null;
+  activeBinarySource = "none";
+  activeBinaryCached = false;
   config = null;
   configRevision = 0;
   theme = null;
@@ -9120,6 +9127,9 @@ var HelperManager = class {
         return { protected: true, code: "could_not_resolve" };
       }
       const candidates = [];
+      if (this.activeBinaryPath) {
+        candidates.push({ code: "protected_running_path", raw: this.activeBinaryPath });
+      }
       const customRaw = this.customPath.trim();
       if (customRaw) candidates.push({ code: "protected_custom_path", raw: customRaw });
       if (this.binaryPath) candidates.push({ code: "protected_running_path", raw: this.binaryPath });
@@ -9235,6 +9245,9 @@ var HelperManager = class {
   syncProtectionIssueForVersionDir(versionDir) {
     const versionDirCanonical = normalizePathForComparison(resolve2(versionDir), this.nodePlatform);
     const candidates = [];
+    if (this.activeBinaryPath) {
+      candidates.push({ code: "protected_running_path", raw: this.activeBinaryPath });
+    }
     const customRaw = this.customPath.trim();
     if (customRaw) candidates.push({ code: "protected_custom_path", raw: customRaw });
     if (this.binaryPath) candidates.push({ code: "protected_running_path", raw: this.binaryPath });
@@ -10621,6 +10634,9 @@ actual   ${actual}` }
         settleReady: null
       };
       this.active = proc;
+      this.activeBinaryPath = binaryPath;
+      this.activeBinarySource = this.source;
+      this.activeBinaryCached = this.cached;
       this.sentAvatars.clear();
       this.pid = typeof child.pid === "number" ? child.pid : null;
       child.stdout?.on("data", (chunk) => {
@@ -10728,6 +10744,11 @@ actual   ${actual}` }
         this.emitChange("stopped");
       }
       return { status: this.getStatus(), exited: true };
+    }
+    if (this.activeBinaryPath) {
+      this.binaryPath = this.activeBinaryPath;
+      this.source = this.activeBinarySource;
+      this.cached = this.activeBinaryCached;
     }
     this.running = false;
     this.setErrorInfo(
@@ -10940,6 +10961,9 @@ actual   ${actual}` }
     }
     if (this.active === proc) {
       this.active = null;
+      this.activeBinaryPath = null;
+      this.activeBinarySource = "none";
+      this.activeBinaryCached = false;
       this.running = false;
       this.pid = null;
       proc.decoder.reset();

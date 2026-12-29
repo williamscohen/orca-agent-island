@@ -450,6 +450,13 @@ export class HelperManager {
   private startDoneWaiters: (() => void)[] = []
 
   private active: ActiveProcess | null = null
+  /** Executable path of the tracked child, kept separately from the ready
+   *  state so changing customPath cannot drop protection for a running
+   *  binary. Cleared when the tracked child is finalized (real exit event or
+   *  launch failure with no tracked process); retained on unconfirmed stop. */
+  private activeBinaryPath: string | null = null
+  private activeBinarySource: 'none' | 'custom' | 'cache' = 'none'
+  private activeBinaryCached = false
   private config: ConfigMessage | null = null
   private configRevision = 0
   private theme: ThemeMessage | null = null
@@ -918,6 +925,9 @@ export class HelperManager {
         return { protected: true, code: 'could_not_resolve' }
       }
       const candidates: { code: string; raw: string }[] = []
+      if (this.activeBinaryPath) {
+        candidates.push({ code: 'protected_running_path', raw: this.activeBinaryPath })
+      }
       const customRaw = this.customPath.trim()
       if (customRaw) candidates.push({ code: 'protected_custom_path', raw: customRaw })
       if (this.binaryPath) candidates.push({ code: 'protected_running_path', raw: this.binaryPath })
@@ -1046,6 +1056,9 @@ export class HelperManager {
   ): { code: string; detail?: string } | null {
     const versionDirCanonical = normalizePathForComparison(resolve(versionDir), this.nodePlatform)
     const candidates: { code: string; raw: string }[] = []
+    if (this.activeBinaryPath) {
+      candidates.push({ code: 'protected_running_path', raw: this.activeBinaryPath })
+    }
     const customRaw = this.customPath.trim()
     if (customRaw) candidates.push({ code: 'protected_custom_path', raw: customRaw })
     if (this.binaryPath) candidates.push({ code: 'protected_running_path', raw: this.binaryPath })
@@ -2619,6 +2632,9 @@ export class HelperManager {
         settleReady: null
       }
       this.active = proc
+      this.activeBinaryPath = binaryPath
+      this.activeBinarySource = this.source
+      this.activeBinaryCached = this.cached
       // A new helper process gets a fresh avatar replay lifecycle.
       this.sentAvatars.clear()
       this.pid = typeof child.pid === 'number' ? child.pid : null
@@ -2738,6 +2754,13 @@ export class HelperManager {
     }
     // Unconfirmed exit: keep `this.active` (and the child record) plus the
     // original source/path information, and mark the stop failure visibly.
+    // setCustomPath may have cleared the ready state while the process was
+    // running; restore the source/path captured when the child was spawned.
+    if (this.activeBinaryPath) {
+      this.binaryPath = this.activeBinaryPath
+      this.source = this.activeBinarySource
+      this.cached = this.activeBinaryCached
+    }
     this.running = false
     this.setErrorInfo(
       this.stopFailedError(this.stopOperationForReason(reason)),
@@ -2978,6 +3001,9 @@ export class HelperManager {
     }
     if (this.active === proc) {
       this.active = null
+      this.activeBinaryPath = null
+      this.activeBinarySource = 'none'
+      this.activeBinaryCached = false
       this.running = false
       this.pid = null
       proc.decoder.reset()

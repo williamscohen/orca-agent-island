@@ -501,6 +501,8 @@ interface WindowHarnessOptions {
   focusWindowByKeyError?: unknown
   openBotChatError?: unknown
   openBotWindowError?: unknown
+  hasWorkspaceOpen?: boolean
+  workspaceOpenError?: unknown
   includeListWindows?: boolean
   includeFocusWindowByKey?: boolean
   includeOpenBotWindow?: boolean
@@ -520,10 +522,16 @@ function makeWindowHarness(options: WindowHarnessOptions = {}): WindowHarness {
       calls.push({ name: 'focusWindow', args: [] })
       if (options.focusWindowError) throw options.focusWindowError
     },
-    hasHost() {
-      return false
+    hasHost(method) {
+      return (options.hasWorkspaceOpen ?? false) && method === 'workspace.open'
     },
-    callHost: (async () => ({ ok: true })) as unknown as JumpHostMethod,
+    callHost: (async (method: 'workspace.open' | 'terminal.focus', params: Record<string, unknown>) => {
+      calls.push({ name: method, args: [params] })
+      if (method === 'workspace.open' && options.workspaceOpenError) {
+        throw options.workspaceOpenError
+      }
+      return { ok: true }
+    }) as unknown as JumpHostMethod,
     async openBotChat(chatId, bot, environment) {
       calls.push({
         name: 'openBotChat',
@@ -890,6 +898,102 @@ describe('executeJump — remote Bot desktop window resolution (Issue #21)', () 
       message: '无法打开远程 Bot 对话：chat missing'
     })
     expect(callNames(h)).toEqual(['openBotChat'])
+  })
+})
+
+describe('executeJump — remote Bot main-window workspace.open (Issue #51)', () => {
+  const baseTarget = {
+    type: 'bot_chat' as const,
+    bot: 'RemoteAlpha',
+    chatId: 'chat-1',
+    environment: 'remote-a',
+    environmentId: 'env-a',
+    botId: 'bot-1',
+    workspaceId: 'folder:wt-1'
+  }
+
+  it('focuses the main window and opens the remote Bot workspace there without a new window', async () => {
+    const h = makeWindowHarness({ windows: [], hasWorkspaceOpen: true })
+    const result = await executeJump(h.deps, baseTarget)
+    expect(result.ok).toBe(true)
+    expect(result.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'window-focus', ok: true },
+      { step: 'workspace-open', ok: true }
+    ])
+    expect(callNames(h)).toEqual(['openBotChat', 'listWindows', 'focusWindow', 'workspace.open'])
+    expect(h.calls.find((call) => call.name === 'workspace.open')?.args).toEqual([
+      { workspaceId: 'folder:wt-1' }
+    ])
+    expect(callNames(h)).not.toContain('openBotWindow')
+  })
+
+  it('skips workspace.open and falls back to a new window when the host lacks the method', async () => {
+    const h = makeWindowHarness({ windows: [], hasWorkspaceOpen: false })
+    const result = await executeJump(h.deps, baseTarget)
+    expect(result.ok).toBe(true)
+    expect(result.steps.map((step) => `${step.step}:${step.ok}`)).toEqual([
+      'open-bot-chat:true',
+      'open-bot-window:true'
+    ])
+    expect(callNames(h)).toEqual(['openBotChat', 'listWindows', 'openBotWindow'])
+    expect(callNames(h)).not.toContain('focusWindow')
+    expect(callNames(h)).not.toContain('workspace.open')
+  })
+
+  it('falls back to a new window when workspace.open fails', async () => {
+    const h = makeWindowHarness({
+      windows: [],
+      hasWorkspaceOpen: true,
+      workspaceOpenError: Object.assign(new Error('remote server offline'), {
+        code: 'workspace_not_found'
+      })
+    })
+    const result = await executeJump(h.deps, baseTarget)
+    expect(result.ok).toBe(true)
+    expect(result.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'window-focus', ok: true },
+      { step: 'workspace-open', ok: false, detail: 'remote server offline' },
+      { step: 'open-bot-window', ok: true }
+    ])
+    expect(callNames(h)).toContain('openBotWindow')
+    expect(h.calls.find((call) => call.name === 'openBotWindow')?.args).toEqual([
+      'bot-1',
+      'runtime:env-a'
+    ])
+    expect(h.logs.join('\n')).toContain('workspace.open 失败：workspace_not_found')
+  })
+
+  it('still calls workspace.open when focusing the main window fails', async () => {
+    const h = makeWindowHarness({
+      windows: [],
+      hasWorkspaceOpen: true,
+      focusWindowError: Object.assign(new Error('focus denied'), { code: 'window_focus_failed' })
+    })
+    const result = await executeJump(h.deps, baseTarget)
+    expect(result.ok).toBe(true)
+    expect(result.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'window-focus', ok: false, detail: 'focus denied' },
+      { step: 'workspace-open', ok: true }
+    ])
+    expect(callNames(h)).toEqual(['openBotChat', 'listWindows', 'focusWindow', 'workspace.open'])
+    expect(callNames(h)).not.toContain('openBotWindow')
+    expect(h.logs.join('\n')).toContain('window focus 失败：window_focus_failed')
+  })
+
+  it('skips workspace.open and falls back to a new window when the target has no workspaceId', async () => {
+    const h = makeWindowHarness({ windows: [], hasWorkspaceOpen: true })
+    const { workspaceId: _workspaceId, ...target } = baseTarget
+    const result = await executeJump(h.deps, target)
+    expect(result.ok).toBe(true)
+    expect(result.steps.map((step) => `${step.step}:${step.ok}`)).toEqual([
+      'open-bot-chat:true',
+      'open-bot-window:true'
+    ])
+    expect(callNames(h)).not.toContain('focusWindow')
+    expect(callNames(h)).not.toContain('workspace.open')
   })
 })
 

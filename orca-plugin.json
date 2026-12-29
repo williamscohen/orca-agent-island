@@ -3,7 +3,7 @@
   "manifestVersion": 2,
   "id": "agent-island",
   "name": "Agent Island",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "桌面边缘的垂直胶囊悬浮岛：实时查看 Orca Bot（本机与配对远程主机）的干活进度、完工与 Needs you 提醒，点击展开分组卡片并一键跳回对应 Bot 对话；悬停仅做纯 CSS 高亮。终端 Coding Agent 行保留在控制台面板默认折叠的追溯分组中。零遥测、零端口、无外链；没有 Helper 时自动降级为状态栏计数 + 控制台 + 系统通知。",
   "license": "MIT",
   "repository": "https://github.com/williamscohen/orca-agent-island",
@@ -20,7 +20,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "docs/screenshots/cover.png",
-    "alt": "Agent Island v0.2.4 商店概览：只显示 Bot 的深色右侧竖向悬浮岛与点击展开的分组卡片、浅色底部横向悬浮岛、Helper 区块置顶的控制台面板，以及原版 Coding Agent 品牌图标（清爽中性圆底）"
+    "alt": "Agent Island v0.2.5 商店概览：只显示 Bot 的深色右侧竖向悬浮岛与点击展开的分组卡片、浅色底部横向悬浮岛、Helper 区块置顶的控制台面板，以及原版 Coding Agent 品牌图标（清爽中性圆底）"
   },
   "screenshots": [
     {

@@ -12,10 +12,13 @@
 //                     `orca bot chats open <chat-id> --bot <name>
 //                     [--environment <selector>] --focus --json`.
 //
-// Remote Bot chats (`target.environment` set) never focus the local main
-// window first. They best-effort open the remote chat, then look for a live
-// local desktop window claiming that remote Bot (or already showing its exact
-// workspace), and finally open a new local window for the Bot via
+// Remote Bot chats (`target.environment` set) best-effort open the remote chat,
+// then look for a live local desktop window claiming that remote Bot (or
+// already showing its exact workspace). When none matches and the target
+// carries the Bot's folder workspace, they focus the local main window and try
+// the host's `workspace.open { workspaceId }` so the paired remote workspace
+// (Bot home) opens in the existing main window. If that is unsupported or
+// fails, they finally open a new local window for the Bot via
 // `orca open --new-window --bot <bot> [--host runtime:<environmentId>] --json`.
 //
 // Remote terminal/workspace targets (`target.environment` set) cannot be
@@ -427,6 +430,32 @@ async function jumpRemoteBotChat(
         steps.push({ step: 'focus-bot-window', ok: false, detail: message })
         safeLog(deps, `聚焦主窗口失败：${code} ${message}`)
       }
+    }
+  }
+
+  // Prefer opening the remote Bot's folder workspace (Bot home) in the existing
+  // main window instead of spawning a new window. The host routes folder
+  // workspaces of paired servers to the main window; focusing the window first
+  // is best-effort and a failure here never blocks `workspace.open`.
+  if (target.workspaceId && deps.hasHost('workspace.open')) {
+    try {
+      await deps.focusWindow()
+      steps.push({ step: 'window-focus', ok: true })
+    } catch (error) {
+      const code = asErrorCode(error, 'window_focus_failed')
+      const message = asErrorMessage(error, t(language, 'jump.windowFocusFailed'), language)
+      steps.push({ step: 'window-focus', ok: false, detail: message })
+      safeLog(deps, `window focus 失败：${code} ${message}`)
+    }
+    try {
+      await deps.callHost('workspace.open', { workspaceId: target.workspaceId })
+      steps.push({ step: 'workspace-open', ok: true })
+      return { ok: true, target, steps }
+    } catch (error) {
+      const code = asErrorCode(error, 'action_failed')
+      const message = asErrorMessage(error, describeHostFailure(code, language), language)
+      steps.push({ step: 'workspace-open', ok: false, detail: message })
+      safeLog(deps, `workspace.open 失败：${code} ${message}`)
     }
   }
 

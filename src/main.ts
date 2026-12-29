@@ -757,6 +757,73 @@ function itemBotChatKey(item: IslandItemView): string | null {
   return `remote\u0000${environment}\u0000${botName}\u0000${chatId}`
 }
 
+function remoteBotTargetEnvironmentMatches(
+  a: Extract<JumpTarget, { type: 'bot_chat' }>,
+  b: Extract<JumpTarget, { type: 'bot_chat' }>
+): boolean {
+  const aSelector = (a.environment ?? '').trim().toLowerCase()
+  const bSelector = (b.environment ?? '').trim().toLowerCase()
+  if (aSelector && bSelector && aSelector === bSelector) return true
+  const aId = (a.environmentId ?? '').trim().toLowerCase()
+  const bId = (b.environmentId ?? '').trim().toLowerCase()
+  return Boolean(aId && bId && aId === bId)
+}
+
+/** Finds the folder `workspaceId` of the remote Bot home row that matches a
+ *  BotTracker remote target. Matching prefers the exact conversation chat id,
+ *  then the Bot id, then the Bot name within the same paired environment. */
+export function remoteBotWorkspaceIdForTarget(
+  item: IslandItemView,
+  target: Extract<JumpTarget, { type: 'bot_chat' }>,
+  remoteItems: readonly IslandItemView[]
+): string | undefined {
+  if (!target.environment && !target.environmentId) return undefined
+  const chatId = canonicalBotChatId(target.chatId)
+  const botId = (target.botId ?? '').trim()
+  const botName = (item.botName ?? target.bot ?? '').trim().toLowerCase()
+  let best: { score: number; updatedAt: number; id: string; workspaceId: string } | undefined
+  for (const candidate of remoteItems) {
+    const home = candidate.target
+    if (home?.type !== 'bot_chat') continue
+    if (!remoteBotTargetEnvironmentMatches(target, home)) continue
+    const workspaceId = (home.workspaceId ?? '').trim()
+    if (!workspaceId) continue
+    const homeChatId = canonicalBotChatId(home.chatId)
+    const homeBotId = (home.botId ?? '').trim()
+    const homeBotName = (candidate.botName ?? home.bot ?? '').trim().toLowerCase()
+    let score = 0
+    if (chatId && homeChatId && chatId === homeChatId) score = 3
+    else if (botId && homeBotId && botId === homeBotId) score = 2
+    else if (botName && homeBotName && botName === homeBotName) score = 1
+    if (score === 0) continue
+    const updatedAt = candidate.updatedAt ?? 0
+    if (
+      !best ||
+      score > best.score ||
+      (score === best.score &&
+        (updatedAt > best.updatedAt ||
+          (updatedAt === best.updatedAt && candidate.id < best.id)))
+    ) {
+      best = { score, updatedAt, id: candidate.id, workspaceId }
+    }
+  }
+  return best?.workspaceId
+}
+
+/** Carries the remote Bot home row's folder workspace onto a BotTracker remote
+ *  `bot_item` / `bot_chat` target so jumps can open the Bot home in the main
+ *  window (`workspace.open`) instead of always spawning a new window. */
+export function withRemoteBotWorkspace(
+  item: IslandItemView,
+  remoteItems: readonly IslandItemView[]
+): IslandItemView {
+  if (item.target?.type !== 'bot_chat') return item
+  if (item.target.workspaceId) return item
+  const workspaceId = remoteBotWorkspaceIdForTarget(item, item.target, remoteItems)
+  if (!workspaceId) return item
+  return { ...item, target: { ...item.target, workspaceId } }
+}
+
 /** History folding key: local rows keep the original Bot-name key; remote rows
  *  include the stable environment identity to keep same-named remote Bots
  *  separate. */
@@ -2207,12 +2274,13 @@ export class AgentIslandRuntime {
     const agentItems = this.tracker
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
+    const remoteEntries = this.remoteTracker.getEntries()
     const botItems = this.botTracker
       .getEntries()
+      .map((item) => withRemoteBotWorkspace(item, remoteEntries))
       .map(enrichRemoteBot)
       .map(withBrandAvatarFallback)
-    const remoteItems = this.remoteTracker
-      .getEntries()
+    const remoteItems = remoteEntries
       .map(enrichRemoteBot)
       .map(withBrandAvatarFallback)
     const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode)
@@ -2749,10 +2817,10 @@ export class AgentIslandRuntime {
   private findAnyEntry(id: string): IslandItemView | undefined {
     const rawEntry = this.tracker.getEntry(id)
     if (rawEntry) return this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot())
-    return (
-      this.botTracker.getEntries().find((item) => item.id === id) ??
-      this.remoteTracker.getEntries().find((item) => item.id === id)
-    )
+    const remoteEntries = this.remoteTracker.getEntries()
+    const botEntry = this.botTracker.getEntries().find((item) => item.id === id)
+    if (botEntry) return withRemoteBotWorkspace(botEntry, remoteEntries)
+    return remoteEntries.find((item) => item.id === id)
   }
 
   private markItemRead(id: string): void {

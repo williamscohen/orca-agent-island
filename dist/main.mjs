@@ -10702,6 +10702,48 @@ function itemBotChatKey(item) {
   const botName = (item.botName ?? item.target.bot ?? "").trim().toLowerCase();
   return `remote\0${environment}\0${botName}\0${chatId}`;
 }
+function remoteBotTargetEnvironmentMatches(a, b) {
+  const aSelector = (a.environment ?? "").trim().toLowerCase();
+  const bSelector = (b.environment ?? "").trim().toLowerCase();
+  if (aSelector && bSelector && aSelector === bSelector) return true;
+  const aId = (a.environmentId ?? "").trim().toLowerCase();
+  const bId = (b.environmentId ?? "").trim().toLowerCase();
+  return Boolean(aId && bId && aId === bId);
+}
+function remoteBotWorkspaceIdForTarget(item, target, remoteItems) {
+  if (!target.environment && !target.environmentId) return void 0;
+  const chatId = canonicalBotChatId(target.chatId);
+  const botId = (target.botId ?? "").trim();
+  const botName = (item.botName ?? target.bot ?? "").trim().toLowerCase();
+  let best;
+  for (const candidate of remoteItems) {
+    const home = candidate.target;
+    if (home?.type !== "bot_chat") continue;
+    if (!remoteBotTargetEnvironmentMatches(target, home)) continue;
+    const workspaceId = (home.workspaceId ?? "").trim();
+    if (!workspaceId) continue;
+    const homeChatId = canonicalBotChatId(home.chatId);
+    const homeBotId = (home.botId ?? "").trim();
+    const homeBotName = (candidate.botName ?? home.bot ?? "").trim().toLowerCase();
+    let score = 0;
+    if (chatId && homeChatId && chatId === homeChatId) score = 3;
+    else if (botId && homeBotId && botId === homeBotId) score = 2;
+    else if (botName && homeBotName && botName === homeBotName) score = 1;
+    if (score === 0) continue;
+    const updatedAt = candidate.updatedAt ?? 0;
+    if (!best || score > best.score || score === best.score && (updatedAt > best.updatedAt || updatedAt === best.updatedAt && candidate.id < best.id)) {
+      best = { score, updatedAt, id: candidate.id, workspaceId };
+    }
+  }
+  return best?.workspaceId;
+}
+function withRemoteBotWorkspace(item, remoteItems) {
+  if (item.target?.type !== "bot_chat") return item;
+  if (item.target.workspaceId) return item;
+  const workspaceId = remoteBotWorkspaceIdForTarget(item, item.target, remoteItems);
+  if (!workspaceId) return item;
+  return { ...item, target: { ...item.target, workspaceId } };
+}
 function botHistoryKey(item) {
   const botName = (item.botName ?? "").trim();
   if (!botName) return null;
@@ -11825,8 +11867,9 @@ var AgentIslandRuntime = class {
       return applyRemoteBotVisual(item, visual);
     };
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
-    const botItems = this.botTracker.getEntries().map(enrichRemoteBot).map(withBrandAvatarFallback);
-    const remoteItems = this.remoteTracker.getEntries().map(enrichRemoteBot).map(withBrandAvatarFallback);
+    const remoteEntries = this.remoteTracker.getEntries();
+    const botItems = this.botTracker.getEntries().map((item) => withRemoteBotWorkspace(item, remoteEntries)).map(enrichRemoteBot).map(withBrandAvatarFallback);
+    const remoteItems = remoteEntries.map(enrichRemoteBot).map(withBrandAvatarFallback);
     const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode);
     const counts = countItems(items);
     const referencedAvatarKeys = new Set(
@@ -12292,7 +12335,10 @@ var AgentIslandRuntime = class {
   findAnyEntry(id) {
     const rawEntry = this.tracker.getEntry(id);
     if (rawEntry) return this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot());
-    return this.botTracker.getEntries().find((item) => item.id === id) ?? this.remoteTracker.getEntries().find((item) => item.id === id);
+    const remoteEntries = this.remoteTracker.getEntries();
+    const botEntry = this.botTracker.getEntries().find((item) => item.id === id);
+    if (botEntry) return withRemoteBotWorkspace(botEntry, remoteEntries);
+    return remoteEntries.find((item) => item.id === id);
   }
   markItemRead(id) {
     this.tracker.markRead(id);
@@ -12494,10 +12540,12 @@ export {
   normalizeHelperPath,
   panelStateSignature,
   pruneNotifyCache,
+  remoteBotWorkspaceIdForTarget,
   sanitizeRemoteBotAvatars,
   sanitizeStoredPosition,
   setRuntimeOverrides,
   stripRemotePrefix2 as stripRemotePrefix,
   toSnapshotItem,
-  withBrandAvatarFallback
+  withBrandAvatarFallback,
+  withRemoteBotWorkspace
 };

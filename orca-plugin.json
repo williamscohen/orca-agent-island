@@ -20,7 +20,7 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "docs/screenshots/cover.png",
-    "alt": "Agent Island v0.2.5 商店概览：只显示 Bot 的深色右侧竖向悬浮岛与点击展开的分组卡片、浅色底部横向悬浮岛、Helper 区块置顶的控制台面板，以及原版 Coding Agent 品牌图标（清爽中性圆底）"
+    "alt": "Agent Island v0.2.4 商店概览（v0.2.5 纯插件侧发布沿用 v0.2.4 截图）：只显示 Bot 的深色右侧竖向悬浮岛与点击展开的分组卡片、浅色底部横向悬浮岛、Helper 区块置顶的控制台面板，以及原版 Coding Agent 品牌图标（清爽中性圆底）"
   },
   "screenshots": [
     {

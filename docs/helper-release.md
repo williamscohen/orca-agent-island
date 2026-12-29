@@ -22,7 +22,7 @@ Agent Island 的桌面悬浮岛 Helper 是一个独立编译的原生可执行�
 >
 > **v0.1.0 历史状态（已正式发布，保持不动）：** Release workflow run `51713068677` 在 M1 `b8eba5034106b1c5ba754564bbab649dc8b2f312` 上构建并验证了三平台资产与 `SHA256SUMS.txt`；PR #2 合入 `main` 得到 M2 `cefb43b6fc9bf6417ddf6bcb95983c60fdf37d85`，回填摘要、商店资产并将 `release.yml` 触发解耦为 `helper-v*`。`v0.1.0` annotated tag 打在 M2 上，正式 GitHub Release `Agent Island v0.1.0`（tag `v0.1.0`）已发布三平台资产与 `SHA256SUMS.txt`。**已公开/已发布的 `v0.1.0` tag 与 Release 绝不移动、删除、重推或覆盖资产；不要修改/重跑 v0.1.0 Release workflow，也不要编辑或替换 run `51713068677` 产出的资产或已回填摘要。**
 >
-> **红线（v0.1.1 起各版本，含 v0.2.0、v0.2.1、v0.2.2、v0.2.3 与 v0.2.4）：** 绝不重推/移动已公开 tag，绝不覆盖已公开 Release 资产；`helper-v*` 只用于触发新版本构建，插件发布 tag `vX.Y.Z` 打在包含真实回填摘要与商店资源的发布提交上。**v0.2.2 复用已公开的 v0.2.1 Helper，不创建 `helper-v0.2.2` tag、不重建 Helper；v0.2.3 的 Helper 为新建版本，已在 `M1` 上打 `helper-v0.2.3` 触发全新构建（run `52285177376`，Draft Release `v0.2.3`）；v0.2.4 的 Helper 为新建版本，已在 `M1_v024` 上打 `helper-v0.2.4` 触发全新构建（run `52459497647`，已发布 Release `v0.2.4`），不得复用或覆盖任何已公开资产。**
+> **红线（v0.1.1 起各版本，含 v0.2.0、v0.2.1、v0.2.2、v0.2.3 与 v0.2.4）：** 绝不重推/移动已公开 tag，绝不覆盖已公开 Release 资产；`helper-v*` 只用于触发新版本构建，插件发布 tag `vX.Y.Z` 打在包含真实回填摘要与商店资源的发布提交上。**v0.2.2 复用已公开的 v0.2.1 Helper，不创建 `helper-v0.2.2` tag、不重建 Helper；v0.2.3 的 Helper 为新建版本，已在 `M1` 上打 `helper-v0.2.3` 触发全新构建（run `52285177376`，已发布 Release `v0.2.3`）；v0.2.4 的 Helper 为新建版本，已在 `M1_v024` 上打 `helper-v0.2.4` 触发全新构建（run `52459497647`，已发布 Release `v0.2.4`），不得复用或覆盖任何已公开资产。**
 
 ## 1. 平台与资产名
 
@@ -218,7 +218,7 @@ Release workflow **只在向仓库推送 `helper-v*` tag 时触发**（`on.push.
 
 分阶段发版流程（v0.1.0、v0.1.1、v0.2.0、v0.2.1 均已按此流程完成发布；`v0.2.2` 为纯插件侧轻量修复发布，不重建 Helper，复用已公开的 `v0.2.1` Helper 二进制，不执行下方步骤 1 的 `helper-v*` 构建且已完成发布；v0.2.3 为两阶段发版，历史快照：Stage 1（PR #43）已合并得到 `M1 = 311f3f7b6051079d15d448dbccd6d43bd2034309`，已在 `M1` 打 `helper-v0.2.3` 触发 run `52285177376` 并生成 Draft Release `v0.2.3`（id `500786141`），Stage 2 PR（分支 `release/v0.2.3-stage2-checksums`，基于 `M1`）已回填 `HELPER_SHA256['0.2.3']`，后续 PR #44 已合并并完成步骤 2/3；v0.2.4 为两阶段发版，Stage 1（PR #50）已合并得到 `M1_v024 = 1c3cf7ba92a7a391ee70ca7fb28a0d5a0a9f2c83`，已在 `M1_v024` 打 `helper-v0.2.4` 触发 run `52459497647` 并生成、后续已发布为正式 Release `v0.2.4`（id `501934080`），步骤 1 已完成；Stage 2 PR（PR #53 已合入 `main` 为 `M2_v024 = d731a7dcd3cff41c9d7a7796a83f082e364c251b`）已回填 `HELPER_SHA256['0.2.4']`，Release `v0.2.4` 已发布）：
 
-1. **推送 `helper-vX.Y.Z`**：触发三平台构建矩阵生成 Helper 二进制；`release` 任务下载全部 artifact、生成 `SHA256SUMS.txt` 并创建 draft Release `vX.Y.Z`（v0.2.4 已完成：`helper-v0.2.4` → run `52459497647` 4/4 SUCCESS → 已发布 Release `v0.2.4`；v0.2.3 已完成：`helper-v0.2.3` → run `52285177376` 4/4 SUCCESS → Draft Release `v0.2.3`；v0.2.1 对应 `helper-v0.2.1`；v0.2.0 对应 `helper-v0.2.0`；v0.1.1 对应 `helper-v0.1.1`；v0.2.2 为纯插件侧发布，无此步骤）。
+1. **推送 `helper-vX.Y.Z`**：触发三平台构建矩阵生成 Helper 二进制；`release` 任务下载全部 artifact、生成 `SHA256SUMS.txt` 并创建 draft Release `vX.Y.Z`（v0.2.4 已完成：`helper-v0.2.4` → run `52459497647` 4/4 SUCCESS → 已发布 Release `v0.2.4`；v0.2.3 已完成：`helper-v0.2.3` → run `52285177376` 4/4 SUCCESS → 已发布 Release `v0.2.3`；v0.2.1 对应 `helper-v0.2.1`；v0.2.0 对应 `helper-v0.2.0`；v0.1.1 对应 `helper-v0.1.1`；v0.2.2 为纯插件侧发布，无此步骤）。
 2. **PR 回填并合入**：开 PR 回填 SHA-256 摘要与商店资源并合入 `main`（得到发布提交 `M`；v0.1.0 对应 `M2`）。
 3. **打发布 tag 并发布**：将 annotated tag `vX.Y.Z` 打在发布提交 `M` 上；因为 Release workflow 仅触发于 `helper-v*`，在 `M` 上推送 `vX.Y.Z` 不触发重建/覆盖已验证资产；随后在 GitHub Release 页面 Publish Release `vX.Y.Z`（v0.1.0 的 tag/Release 已发布，勿再动）。
 4. **社区目录收录**：以发布提交 `M` 收录插件（`releases.lock.json` 锁定含真实摘要与商店图片的完整发布提交；v0.1.0 已锁定到 `M2`）。

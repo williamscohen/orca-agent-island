@@ -24,9 +24,9 @@ import {
   VISIBILITY_LABELS,
   capsuleHistoryWindowLabel,
   sortModeLabel,
+  cleanupResultNotice,
   currentElapsed,
   dockLabel,
-  formatBytes,
   formatElapsed,
   formatRelativeTime,
   isUnreadFinished,
@@ -1215,26 +1215,12 @@ async function cleanupOldHelpers(): Promise<void> {
       return
     }
     const cleanup = result.cleanup
-    const removed = Array.isArray(cleanup?.removedVersions) ? cleanup.removedVersions : []
-    const skipped = Array.isArray(cleanup?.skippedVersions) ? cleanup.skippedVersions : []
-    const size = formatBytes(cleanup?.freedBytes ?? 0)
-    if (removed.length === 0 && skipped.length === 0) {
+    if (!cleanup) {
       showNotice('info', t(language, 'panel.helperCleanupNothing'))
-    } else if (skipped.length > 0) {
-      showNotice(
-        'warning',
-        t(language, 'panel.helperCleanupPartial', {
-          versions: removed.length > 0 ? removed.join(', ') : '—',
-          size,
-          skipped: skipped.join(', ')
-        })
-      )
-    } else {
-      showNotice(
-        'success',
-        t(language, 'panel.helperCleanupDone', { versions: removed.join(', '), size })
-      )
+      return
     }
+    const notice = cleanupResultNotice(language, cleanup)
+    showNotice(notice.tone, notice.text)
   })
 }
 

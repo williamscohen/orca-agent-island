@@ -3194,20 +3194,39 @@ describe('Helper re-download and old-version cleanup UI (Issue #56)', () => {
     const base = helperState(
       cleanHelper({ oldCacheVersions: [{ version: '0.1.0', bytes: 10 }] })
     )
-    const downloading = renderHelper({
-      ...base,
-      helper: { ...base.helper, phase: 'downloading', running: false }
-    })
-    const downloadingDoc = parseHtml(downloading)
-    assertSafeDom(downloadingDoc, downloading)
-    const redownload = buttonByAction(downloadingDoc, 'helper-redownload')!
+    const firstDownload = parseHtml(
+      renderHelper(
+        { ...base, helper: { ...base.helper, phase: 'downloading', running: false } },
+        { pending: new Set(['helper-download']) }
+      )
+    )
+    assertSafeDom(firstDownload, renderHelper(
+      { ...base, helper: { ...base.helper, phase: 'downloading', running: false } },
+      { pending: new Set(['helper-download']) }
+    ))
+    const firstDownloadRedownload = buttonByAction(firstDownload, 'helper-redownload')!
+    expect('disabled' in firstDownloadRedownload.attrs).toBe(true)
+    // A normal first download must not label the redownload button as re-downloading.
+    expect(textOf(firstDownloadRedownload)).toContain('重新下载 Helper')
+    expect(textOf(firstDownloadRedownload)).not.toContain('正在重新下载')
+    expect('disabled' in buttonByAction(firstDownload, 'helper-cleanup')!.attrs).toBe(true)
+    expect('disabled' in buttonByAction(firstDownload, 'helper-restart')!.attrs).toBe(true)
+    const firstDownloadButton = buttonByAction(firstDownload, 'helper-download')!
+    expect('disabled' in firstDownloadButton.attrs).toBe(true)
+    expect(textOf(firstDownloadButton)).toContain('正在下载…')
+
+    const redownloading = parseHtml(
+      renderHelper(
+        { ...base, helper: { ...base.helper, phase: 'downloading', running: false } },
+        { pending: new Set(['helper-redownload']) }
+      )
+    )
+    const redownload = buttonByAction(redownloading, 'helper-redownload')!
     expect('disabled' in redownload.attrs).toBe(true)
     expect(textOf(redownload)).toContain('正在重新下载…')
-    const cleanup = buttonByAction(downloadingDoc, 'helper-cleanup')!
-    expect('disabled' in cleanup.attrs).toBe(true)
-    const download = buttonByAction(downloadingDoc, 'helper-download')!
-    expect('disabled' in download.attrs).toBe(true)
-    expect(textOf(download)).toContain('正在下载…')
+    expect('disabled' in buttonByAction(redownloading, 'helper-cleanup')!.attrs).toBe(true)
+    expect('disabled' in buttonByAction(redownloading, 'helper-restart')!.attrs).toBe(true)
+    expect('disabled' in buttonByAction(redownloading, 'helper-download')!.attrs).toBe(true)
 
     const pendingRedownload = parseHtml(
       renderHelper(base, { pending: new Set(['helper-redownload']) })
@@ -3215,13 +3234,25 @@ describe('Helper re-download and old-version cleanup UI (Issue #56)', () => {
     const pendingRedownloadButton = buttonByAction(pendingRedownload, 'helper-redownload')!
     expect('disabled' in pendingRedownloadButton.attrs).toBe(true)
     expect(textOf(pendingRedownloadButton)).toContain('处理中…')
+    expect('disabled' in buttonByAction(pendingRedownload, 'helper-cleanup')!.attrs).toBe(true)
+    expect('disabled' in buttonByAction(pendingRedownload, 'helper-restart')!.attrs).toBe(true)
 
+    const idleBase = helperState(
+      cleanHelper({
+        phase: 'ready',
+        running: false,
+        oldCacheVersions: [{ version: '0.1.0', bytes: 10 }]
+      })
+    )
     const pendingCleanup = parseHtml(
-      renderHelper(base, { pending: new Set(['helper-cleanup']) })
+      renderHelper(idleBase, { pending: new Set(['helper-cleanup']) })
     )
     const pendingCleanupButton = buttonByAction(pendingCleanup, 'helper-cleanup')!
     expect('disabled' in pendingCleanupButton.attrs).toBe(true)
     expect(textOf(pendingCleanupButton)).toContain('正在清理…')
+    expect('disabled' in buttonByAction(pendingCleanup, 'helper-redownload')!.attrs).toBe(true)
+    expect('disabled' in buttonByAction(pendingCleanup, 'helper-download')!.attrs).toBe(true)
+    expect('disabled' in buttonByAction(pendingCleanup, 'helper-restart')!.attrs).toBe(true)
   })
 
   it('keeps cleanup available with a custom path while disabling re-download', () => {
@@ -3282,6 +3313,46 @@ describe('Helper re-download and old-version cleanup UI (Issue #56)', () => {
     expect(download).toBeDefined()
     expect('disabled' in download.attrs).toBe(false)
     expect(textOf(download)).toContain('下载并启用桌面悬浮岛')
+  })
+
+  it('shows cache root read errors instead of "no old versions" and disables cleanup', () => {
+    const state = helperState(
+      cleanHelper({
+        oldCacheVersions: [],
+        oldCacheError: 'EACCES: permission denied'
+      })
+    )
+    const html = renderHelper(state)
+    const doc = parseHtml(html)
+    assertSafeDom(doc, html)
+    expect(html).toContain('无法读取旧版本缓存：EACCES: permission denied')
+    expect(html).not.toContain('没有旧版本缓存')
+    const cleanup = buttonByAction(doc, 'helper-cleanup')!
+    expect('disabled' in cleanup.attrs).toBe(true)
+  })
+
+  it('keeps cache_delete_failed with an intact cached binary out of the not-installed state', () => {
+    const state = helperState(
+      cleanHelper({
+        phase: 'error',
+        running: false,
+        source: 'cache',
+        cached: true,
+        binaryPath: '/cache/0.2.4/helper.exe',
+        lastError: {
+          code: 'cache_delete_failed',
+          title: '无法删除当前版本的 Helper 缓存',
+          message: '删除当前版本的缓存 Helper 失败：EBUSY',
+          unsignedGuidance: false,
+          at: NOW
+        }
+      })
+    )
+    expect(isHelperNotInstalled(state.helper)).toBe(false)
+    const header = panelSectionHeaderInfo(state, 'helper')
+    expect(header.summary).not.toBe('未安装 Helper')
+    const html = renderHelper(state)
+    expect(html).toContain('无法删除当前版本的 Helper 缓存')
   })
 
   it('escapes old version names and tolerates malformed byte counts', () => {

@@ -1468,7 +1468,8 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
       removedVersions: ['0.1.0'],
       skippedVersions: [],
       freedBytes: 128,
-      skippedFiles: []
+      skippedFiles: [],
+      skippedReasons: []
     })
     expect(result.state.helper.running).toBe(true)
     expect(result.state.helper.oldCacheVersions).toEqual([])
@@ -1476,6 +1477,23 @@ describe('helper redownload and old-version cleanup (Issue #56)', () => {
     expect(spawn.records[0].child.stdinEnded).toBe(false)
     await expect(stat(oldDir)).rejects.toThrow()
     await expect(readFile(dest)).resolves.toEqual(GOOD_BYTES)
+    await runtime.dispose()
+  })
+
+  it('island.helper.cleanup reports a failure when the cache root cannot be read', async () => {
+    const root = cacheRoot()
+    await mkdir(path.dirname(root), { recursive: true })
+    await writeFile(root, 'not a directory')
+    const mock = createMockOrca()
+    addSnapshotHost(mock)
+    const runtime = await boot(mock, createFakeCli(), {
+      manifest: manifest(),
+      spawn: createFakeSpawn().spawn
+    })
+    const result = (await mock.request('island.helper.cleanup')) as IslandActionResult
+    expect(result.ok).toBe(false)
+    expect(result.error).toBeTruthy()
+    expect(result.state.helper.oldCacheError).toBeTruthy()
     await runtime.dispose()
   })
 })

@@ -19,6 +19,7 @@ export type HelperErrorCode =
   | 'checksum_mismatch'
   | 'cache_write_failed'
   | 'cache_delete_failed'
+  | 'stop_failed'
   | 'binary_missing'
   | 'macos_gatekeeper_killed'
   | 'macos_not_executable'

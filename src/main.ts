@@ -2816,8 +2816,9 @@ export class AgentIslandRuntime {
   }
 
   private async redownloadHelper(): Promise<IslandActionResult> {
-    const status = await this.helper.redownload()
-    if (status.phase === 'running') {
+    const result = await this.helper.redownload()
+    const status = result.status
+    if (result.ok) {
       this.helperEnabled = true
       this.islandVisible = true
       await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
@@ -2825,17 +2826,16 @@ export class AgentIslandRuntime {
     }
     this.pushState('helper-redownload')
     const language = this.uiLanguage()
-    const error =
-      status.phase === 'running'
-        ? undefined
-        : status.lastError
-          ? t(language, 'error.degradedWithError', {
-              title: status.lastError.title,
-              message: status.lastError.message
-            })
-          : t(language, 'error.helperStartFailed')
+    const error = result.ok
+      ? undefined
+      : status.lastError
+        ? t(language, 'error.degradedWithError', {
+            title: status.lastError.title,
+            message: status.lastError.message
+          })
+        : t(language, 'error.helperStartFailed')
     return {
-      ok: status.phase === 'running',
+      ok: result.ok,
       ...(error ? { error } : {}),
       state: this.getState()
     }
@@ -2844,6 +2844,9 @@ export class AgentIslandRuntime {
   private async cleanupOldHelperVersions(): Promise<IslandActionResult> {
     const cleanup = await this.helper.cleanOldVersions()
     this.pushState('helper-cleanup')
+    if (cleanup.error) {
+      return { ok: false, error: cleanup.error, cleanup, state: this.getState() }
+    }
     return { ok: true, cleanup, state: this.getState() }
   }
 

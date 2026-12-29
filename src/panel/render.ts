@@ -128,8 +128,9 @@ export function isHelperNotInstalled(h: HelperStatusView): boolean {
       code.startsWith('custom_path') ||
       code === 'binary_missing' ||
       code === 'manifest_placeholder' ||
-      code.includes('cache') ||
-      code.includes('download') ||
+      code === 'cache_unavailable' ||
+      code === 'download_failed' ||
+      code === 'checksum_mismatch' ||
       code === 'unsupported_platform'
     ) {
       return true
@@ -1065,6 +1066,7 @@ export function helperDownloadDisabled(
   return (
     pending.has('helper-download') ||
     pending.has('helper-redownload') ||
+    pending.has('helper-cleanup') ||
     phaseBusy ||
     pending.has('path') ||
     !h.supported ||
@@ -1087,6 +1089,7 @@ export function helperRedownloadDisabled(
   return (
     pending.has('helper-redownload') ||
     pending.has('helper-download') ||
+    pending.has('helper-cleanup') ||
     pending.has('helper-restart') ||
     phaseBusy ||
     pending.has('path') ||
@@ -1111,6 +1114,7 @@ export function helperCleanupDisabled(
     pending.has('path') ||
     phaseBusy ||
     !h.supported ||
+    Boolean(h.oldCacheError) ||
     oldVersions.length === 0
   )
 }
@@ -1141,10 +1145,12 @@ export function renderHelper(
   else if (h.phase === 'starting') downloadLabel = t(language, 'helper.starting')
   else if (pending.has('helper-download')) downloadLabel = t(language, 'helper.processing')
   let redownloadLabel = t(language, 'helper.redownload')
-  if (h.phase === 'downloading') redownloadLabel = t(language, 'helper.redownloading')
-  else if (h.phase === 'verifying') redownloadLabel = t(language, 'helper.verifying')
-  else if (h.phase === 'starting') redownloadLabel = t(language, 'helper.starting')
-  else if (pending.has('helper-redownload')) redownloadLabel = t(language, 'helper.processing')
+  if (pending.has('helper-redownload')) {
+    if (h.phase === 'downloading') redownloadLabel = t(language, 'helper.redownloading')
+    else if (h.phase === 'verifying') redownloadLabel = t(language, 'helper.verifying')
+    else if (h.phase === 'starting') redownloadLabel = t(language, 'helper.starting')
+    else redownloadLabel = t(language, 'helper.processing')
+  }
   const oldVersions = Array.isArray(h.oldCacheVersions) ? h.oldCacheVersions : []
   const oldVersionsBytes = oldVersions.reduce(
     (sum, entry) => sum + (typeof entry.bytes === 'number' && Number.isFinite(entry.bytes) ? entry.bytes : 0),
@@ -1152,6 +1158,7 @@ export function renderHelper(
   )
   const cleanupPending = pending.has('helper-cleanup')
   const cleanupLabel = cleanupPending ? t(language, 'helper.cleaning') : t(language, 'helper.cleanup')
+  const oldCacheError = typeof h.oldCacheError === 'string' && h.oldCacheError ? h.oldCacheError : ''
   const oldVersionItems = oldVersions
     .map(
       (entry) =>
@@ -1168,7 +1175,14 @@ export function renderHelper(
   const downloadDisabled = helperDownloadDisabled(h, pending)
   const redownloadDisabled = helperRedownloadDisabled(h, pending, hasCustomPath)
   const cleanupDisabled = helperCleanupDisabled(h, pending)
-  const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported
+  const restartDisabled =
+    restartPending ||
+    pending.has('helper-download') ||
+    pending.has('helper-redownload') ||
+    pending.has('helper-cleanup') ||
+    phaseBusy ||
+    pathPending ||
+    !h.supported
   const pathHint = `${t(language, 'helper.pathHint')}${pathDirty ? t(language, 'helper.pathDirty') : ''}`
   const pathExpanded = options.pathExpanded ?? (pathDirty || pathValue.trim() !== '')
   const pathLabel = t(language, 'helper.pathLabel')
@@ -1203,9 +1217,11 @@ export function renderHelper(
         ${oldVersions.length > 0 ? `<span class="cache-old-size">${escapeHtml(t(language, 'helper.cleanupSize', { size: formatBytes(oldVersionsBytes) }))}</span>` : ''}
       </div>
       ${
-        oldVersions.length > 0
-          ? `<ul class="cache-old-list">${oldVersionItems}</ul>`
-          : `<div class="cache-old-empty">${escapeHtml(t(language, 'helper.oldVersionsNone'))}</div>`
+        oldCacheError
+          ? `<div class="cache-old-empty" data-cache-error="true">${escapeHtml(t(language, 'helper.oldVersionsError', { detail: oldCacheError }))}</div>`
+          : oldVersions.length > 0
+            ? `<ul class="cache-old-list">${oldVersionItems}</ul>`
+            : `<div class="cache-old-empty">${escapeHtml(t(language, 'helper.oldVersionsNone'))}</div>`
       }
       <div class="cache-old-actions">
         <button class="btn btn-sm" type="button" data-action="helper-cleanup" ${cleanupDisabled ? 'disabled' : ''}>${icon(cleanupPending ? 'refresh' : 'trash', 13)}${escapeHtml(cleanupLabel)}</button>

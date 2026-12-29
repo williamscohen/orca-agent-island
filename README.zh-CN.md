@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；任一步失败复用现有下载错误文案；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：24 个测试文件 / 857 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；下载失败复用现有下载错误文案，而缓存删除/进程停止失败有各自的可读错误；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：24 个测试文件 / 874 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 >
 > **上一版本：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败时回退到现有新窗口逻辑。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。
 >
@@ -67,7 +67,7 @@ v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数�
   - **控制台分区折叠**：「实时概览」「悬浮岛控制」「桌面悬浮岛 Helper」分区与「完工与失败」分组可通过标题切换按钮折叠/展开，偏好持久化在本地；每个分区标题实时显示本地化摘要（`{total} 个条目 · 待确认 {needsYou}`、`已开启 · {percent}%` / `已关闭 · {percent}%`、`{summary} · v{version}`、`{count} 条未读`）及本地化收起/展开 aria 标签。Helper 分区仅对真实故障（`error` 阶段、不支持的平台，或忙碌阶段之外的致命 `lastError`）自动展开一次并显示提醒徽标；`downloading/verifying/starting/stopped/idle/ready` 等正常阶段以及健康 → 停止 → 启动中 → 运行中的正常重启保持中性，不会误报降级警告。新增未读完工条目仍会自动展开一次完工分组。
   - **macOS 固定画布平滑悬浮岛**：可见状态下的 macOS 面板在整个生命周期内保持展开画布尺寸；原生阶段（`hidden / showing / collapsed-stable / expanding / expanded-stable / collapsing / hiding`）与槽位 CSS 变量通过 `window.__agentIsland.setPhase` / `setSlots` 下发，展开/收起仅切换合成层透明度/变换阶段而不调用 `SetFrame`。过渡时长（显示 120 ms、展开 160 ms、收起 140 ms、隐藏 120 ms，含 24 ms 显示延迟）在 `prefers-reduced-motion: reduce` 下归零。透明区域点击穿透（`ignoresMouseEvents` 加原生命中区域）；延迟窗口边框提交等待双 rAF `frame_applied` token 确认或 150 ms 兜底，仅在 token 匹配且目标矩形仍与期望布局一致时提交，过期帧直接丢弃，并将 CSS 槽位、命中区域与引擎度量随边框原子提交，使拖拽释放及换朝向/换卡片侧时保持一致。卡片问题气泡限制为 3 行，完整文本通过 title 提示展示。
 - **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。远程 Bot 会先 best-effort 打开远程对话、若本机存活窗口已显示匹配的 Bot 窗口或精确远程工作区则聚焦它，随后（v0.2.5，Issue #51）聚焦主窗口并调用宿主 `workspace.open { workspaceId: 'folder:<id>' }` 在当前主窗口打开该 Bot 首页，失败或宿主不支持时才回退 `orca open --new-window --bot <bot> --host runtime:<environmentId>` 新窗口逻辑。
-- **Helper 重新下载与旧版本清理（v0.2.6，Issue #56）**：控制台 Helper 区块新增 **重新下载 Helper** 与 **清理旧版本**。重新下载会先停止运行中的 Helper，只删除当前 `HELPER_VERSION` 的缓存文件，再从该版本官方 GitHub Release 重新下载、校验 SHA-256 并启动；不下载其他版本、不跳过校验，下载中按钮置灰并显示进度，失败复用现有下载错误文案，旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口。清理会列出缓存目录中除 `HELPER_VERSION` 外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹（删除前再次确认当前版本不在列表内），跳过并说明无法删除的条目，不中断且不影响运行中的 Helper；使用自定义 `helperBinaryPath` 时仍可清理缓存旧版本但不触碰自定义文件。
+- **Helper 重新下载与旧版本清理（v0.2.6，Issue #56）**：控制台 Helper 区块新增 **重新下载 Helper** 与 **清理旧版本**。重新下载会先停止运行中的 Helper，只删除当前 `HELPER_VERSION` 的缓存文件，再从该版本官方 GitHub Release 重新下载、校验 SHA-256 并启动；不下载其他版本、不跳过校验，下载中按钮置灰并显示进度，下载失败复用现有下载错误文案（缓存删除/进程停止失败另有可读错误），旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口。清理会列出缓存目录中除 `HELPER_VERSION` 外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹（删除前再次确认当前版本不在列表内），跳过并说明无法删除的条目，不中断且不影响运行中的 Helper；使用自定义 `helperBinaryPath` 时仍可清理缓存旧版本但不触碰自定义文件。
 - **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与点击展开的分组卡片 UI：
   - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
@@ -196,7 +196,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（857 个用例，24 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（874 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -271,7 +271,7 @@ orca plugin dev unload .
 
 ### v0.2.6 发布说明
 
-- **纯插件侧功能发布（Issue #56）：** 新增 **重新下载 Helper**（`island.helper.redownload` → `HelperManager.redownload()`）：运行中先停止，只删除 `<cache root>/bin/<HELPER_VERSION>/<asset>`，从同一固定版本的官方 Release 重新下载，校验 SHA-256 后写回缓存并启动；清单缺失/占位时在任何删除或网络请求前拒绝；失败复用现有下载错误文案，旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口。新增 **清理旧版本**（`island.helper.cleanup` → `HelperManager.cleanOldVersions()`）：列出 `bin` 缓存根目录中除 `HELPER_VERSION` 外的版本号非符号链接文件夹及递归普通文件大小（`state.helper.oldCacheVersions`），只删除这些文件夹（再次确认不含当前版本、不跟随符号链接、无法删除条目跳过并在结果中说明、不报错中断），返回已删除/跳过版本、跳过文件与释放字节数，保持运行中的 Helper 不受影响；使用自定义 `helperBinaryPath` 时仍可清理缓存旧版本但不触碰自定义文件。UI 增加进度/置灰状态与四语言文案（`en` / `zh-CN` / `ko` / `ja`），capabilities 保持 7 项不变。
+- **纯插件侧功能发布（Issue #56）：** 新增 **重新下载 Helper**（`island.helper.redownload` → `HelperManager.redownload()`）：运行中先停止，只删除 `<cache root>/<HELPER_VERSION>/<asset>`（缓存根目录在 Windows 为 `%LOCALAPPDATA%\orca-agent-island\bin`，在 macOS 为 `~/Library/Application Support/orca-agent-island/bin`），从同一固定版本的官方 Release 重新下载，校验 SHA-256 后写回缓存并启动；清单缺失/占位时在任何删除或网络请求前拒绝；下载失败复用现有下载错误文案，而缓存删除/进程停止失败有各自的可读错误；旧文件已删除而下载失败时回到「未安装 Helper」状态并保留「下载并启用」入口。删除/写入前会确认当前版本文件夹是缓存根目录内的真实目录，并在删除每个版本文件夹前通过 realpath 按 Windows/macOS 大小写不敏感方式重新比对当前自定义/运行中 Helper 路径，无法确认无关时跳过该版本；旧进程未确认退出时中止且不删除、不启动。新增 **清理旧版本**（`island.helper.cleanup` → `HelperManager.cleanOldVersions()`）：列出 `bin` 缓存根目录中除 `HELPER_VERSION` 外的版本号非符号链接文件夹及递归普通文件大小（`state.helper.oldCacheVersions`），只删除这些文件夹（再次确认不含当前版本、不跟随符号链接、无法删除条目跳过并在结果中说明、不报错中断），返回已删除/跳过版本、跳过文件与释放字节数，保持运行中的 Helper 不受影响；使用自定义 `helperBinaryPath` 时仍可清理缓存旧版本但不触碰自定义文件。UI 增加进度/置灰状态与四语言文案（`en` / `zh-CN` / `ko` / `ja`），capabilities 保持 7 项不变。
 - **复用 v0.2.4 Helper：** 插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256` 保留已回填的 `0.2.4` 摘要与历史条目，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。
 - 测试规模：24 个测试文件 / 857 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 
@@ -491,7 +491,7 @@ Get-FileHash .\orca-agent-island-helper-win32-x64.exe -Algorithm SHA256
 校验通过后的缓存位置：
 
 - Windows：`%LOCALAPPDATA%\orca-agent-island\bin\<version>\<asset>`
-- macOS：`~/Library/Application Support/orca-agent-island/bin/<version>\<asset>`
+- macOS：`~/Library/Application Support/orca-agent-island/bin/<version>/<asset>`
 
 发布流程细节、禁止操作规则与后续版本回填步骤见 [`docs/helper-release.md`](docs/helper-release.md)。
 

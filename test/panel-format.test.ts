@@ -7,8 +7,10 @@ import {
   STATE_LABELS,
   VISIBILITY_LABELS,
   botHint,
+  cleanupResultNotice,
   currentElapsed,
   escapeHtml,
+  formatBytes,
   formatElapsed,
   formatRelativeTime,
   formatTokens,
@@ -30,6 +32,7 @@ import {
   ISLAND_STATES,
   type AgentState,
   type BotMonitorView,
+  type HelperCleanupResult,
   type HelperPhase,
   type RemoteMonitorView
 } from '../src/types'
@@ -425,5 +428,65 @@ describe('localized formatting (en / zh-CN / ko / ja)', () => {
     expect(botHint(botMonitor({ bots: 2, items: 1, lastPolledAt: null }), now, 'en')).toBe(
       'Monitoring 2 bots · 1 visible item · Not polled yet'
     )
+  })
+})
+
+describe('formatBytes and cleanupResultNotice', () => {
+  it('carries at unit boundaries without printing 1024 of a smaller unit', () => {
+    expect(formatBytes(0)).toBe('0 B')
+    expect(formatBytes(Number.NaN)).toBe('0 B')
+    expect(formatBytes(1023.4)).toBe('1023 B')
+    expect(formatBytes(1023.6)).toBe('1.0 KiB')
+    expect(formatBytes(1024)).toBe('1.0 KiB')
+    expect(formatBytes(1023.99 * 1024)).toBe('1.00 MiB')
+    expect(formatBytes(1024 * 1024 - 1)).toBe('1.00 MiB')
+    expect(formatBytes(1024 * 1024)).toBe('1.00 MiB')
+    expect(formatBytes(1023.995 * 1024 * 1024)).toBe('1.00 GiB')
+  })
+
+  it('formats success, partial, skipped-only and nothing cleanup notices', () => {
+    const base: HelperCleanupResult = {
+      removedVersions: [],
+      skippedVersions: [],
+      freedBytes: 0,
+      skippedFiles: [],
+      skippedReasons: []
+    }
+    const nothing = cleanupResultNotice('zh-CN', base)
+    expect(nothing).toEqual({ tone: 'info', text: '没有可清理的旧版本缓存。' })
+
+    const done = cleanupResultNotice('zh-CN', {
+      ...base,
+      removedVersions: ['0.1.0', '0.2.1'],
+      freedBytes: 3072
+    })
+    expect(done.tone).toBe('success')
+    expect(done.text).toContain('0.1.0, 0.2.1')
+    expect(done.text).toContain('3.0 KiB')
+
+    const partial = cleanupResultNotice('en', {
+      ...base,
+      removedVersions: ['0.1.0'],
+      skippedVersions: ['0.2.1'],
+      freedBytes: 1024,
+      skippedFiles: [{ version: '0.2.1', file: 'locked.bin', reason: 'EACCES: permission denied' }],
+      skippedReasons: [{ version: '0.2.1', reason: 'protected custom helper path' }]
+    })
+    expect(partial.tone).toBe('warning')
+    expect(partial.text).toContain('0.1.0')
+    expect(partial.text).toContain('0.2.1')
+    expect(partial.text).toContain('0.2.1/locked.bin: EACCES: permission denied')
+    expect(partial.text).toContain('0.2.1: protected custom helper path')
+
+    const skippedOnly = cleanupResultNotice('zh-CN', {
+      ...base,
+      skippedVersions: ['0.2.1'],
+      skippedReasons: [{ version: '0.2.1', reason: 'protected custom helper path' }]
+    })
+    expect(skippedOnly.tone).toBe('warning')
+    expect(skippedOnly.text).toContain('未能清理旧版本：0.2.1')
+    expect(skippedOnly.text).toContain('protected custom helper path')
+    expect(skippedOnly.text).not.toContain('—')
+    expect(skippedOnly.text).not.toContain('已清理旧版本')
   })
 })

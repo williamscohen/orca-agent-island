@@ -318,27 +318,28 @@ export function nextUnreadFlag(
 }
 
 /** Sort tier shared by the panel, BotTracker and the helper snapshot.
- *  - `status-recent` (default): needs you (`blocked`/`waiting`) > `working` >
- *    unread `done`/`failed` > read `done`/`failed`.
- *  - `unread-first`: needs you > unread `done`/`failed` > `working` > read
- *    `done`/`failed`.
- *  - `recent`: needs you > everything else.
+ *  - `status-recent` (default): needs you (`blocked`) > `waiting` > `working`
+ *    > unread `done`/`failed` > read `done`/`failed`.
+ *  - `unread-first`: needs you (`blocked`) > `waiting` > unread `done`/`failed`
+ *    > `working` > read `done`/`failed`.
+ *  - `recent`: needs you (`blocked`) > `waiting` > everything else.
  *  Within a tier `sortItems` orders by `updatedAt` descending. */
 export function itemSortRank(
   item: Pick<IslandItemView, 'state' | 'unread'>,
   mode: SortMode = DEFAULT_SORT_MODE
 ): number {
-  if (item.state === 'blocked' || item.state === 'waiting') return 0
+  if (item.state === 'blocked') return 0
+  if (item.state === 'waiting') return 1
   const unreadFinished = item.unread && (item.state === 'done' || item.state === 'failed')
-  if (mode === 'recent') return 1
+  if (mode === 'recent') return 2
   if (mode === 'unread-first') {
-    if (unreadFinished) return 1
-    if (item.state === 'working') return 2
-    return 3
+    if (unreadFinished) return 2
+    if (item.state === 'working') return 3
+    return 4
   }
-  if (item.state === 'working') return 1
-  if (unreadFinished) return 2
-  return 3
+  if (item.state === 'working') return 2
+  if (unreadFinished) return 3
+  return 4
 }
 
 export function sortItems<T extends Pick<IslandItemView, 'state' | 'unread' | 'updatedAt' | 'id'>>(
@@ -368,7 +369,7 @@ export function countItems(items: readonly Pick<IslandItemView, 'state' | 'unrea
     counts[item.state] += 1
     if (item.unread && (item.state === 'done' || item.state === 'failed')) counts.unreadDone += 1
   }
-  counts.needsYou = counts.blocked + counts.waiting
+  counts.needsYou = counts.blocked
   return counts
 }
 
@@ -1393,7 +1394,7 @@ export class AgentTracker {
       state: nextState,
       isNew,
       enteredNeedsAttention:
-        (nextState === 'blocked' || nextState === 'waiting') && previousState !== nextState,
+        nextState === 'blocked' && previousState !== nextState,
       enteredTerminal:
         isTerminalState(nextState) && (previousState === null || previousState !== nextState)
     }

@@ -1487,11 +1487,12 @@ mod tests {
             None,
             "suppression must persist across the deferred frame commit"
         );
-        // Leave clears the suppression; re-enter expands after 60ms.
+        // Issue #47: leaving/re-entering the capsule never auto-expands; only
+        // a click toggles the card.
         assert_eq!(hover.poll(1_520.0, false, false, true, false), None);
         assert_eq!(hover.poll(1_540.0, false, true, true, false), None);
         assert_eq!(hover.poll(1_599.0, false, true, true, false), None);
-        assert_eq!(hover.poll(1_600.0, false, true, true, false), Some(true));
+        assert_eq!(hover.poll(1_600.0, false, true, true, false), None);
     }
 
     #[test]
@@ -1504,15 +1505,16 @@ mod tests {
         assert_eq!(res.old_placement.card_side, CardSide::Left);
         assert_eq!(res.new_edge, DockEdge::Left);
         assert_eq!(res.new_placement.card_side, CardSide::Right);
-        // The 292px local/frame coordinate swap is exactly what broke the old
-        // finish_drag hit test when slots were applied ahead of the frame.
+        // The card_width + gap (370 + 6 = 376px at 0.8 scale) local/frame
+        // coordinate swap is exactly what broke the old finish_drag hit test
+        // when slots were applied ahead of the frame.
         let local_delta = res.old_layout.capsule_local.x - res.new_layout.capsule_local.x;
         assert!(
-            (local_delta - 292.0).abs() <= 1.0,
-            "expected ~292px slot swap, got {local_delta}"
+            (local_delta - 376.0).abs() <= 1.0,
+            "expected ~376px slot swap, got {local_delta}"
         );
         let frame_delta = f64::from(res.new_layout.rect.x) - f64::from(res.dragged_frame.x);
-        assert!((frame_delta - 292.0).abs() <= 1.0);
+        assert!((frame_delta - 376.0).abs() <= 1.0);
         let old_cap = capsule_screen_rect(&res.dragged_frame, &res.old_layout);
         let new_cap = capsule_screen_rect(&res.new_layout.rect, &res.new_layout);
         assert!((old_cap.x - new_cap.x).abs() <= 1.0);
@@ -1588,9 +1590,12 @@ mod tests {
             res.new_layout.card_local,
             inside_mouse,
         ));
+        // Issue #47: hovering onto the committed capsule never auto-expands.
         assert_eq!(hover.poll(2_020.0, false, true, true, false), None);
         assert_eq!(hover.poll(2_079.0, false, true, true, false), None);
-        assert_eq!(hover.poll(2_080.0, false, true, true, false), Some(true));
+        assert_eq!(hover.poll(2_080.0, false, true, true, false), None);
+        // A fresh click outside an expanded card collapses it instead.
+        assert_eq!(hover.poll(2_100.0, true, false, true, true), Some(false));
     }
 
     struct ReleaseMatrixCase {

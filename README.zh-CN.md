@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.3 概览：深色右侧悬浮岛、浅色底部悬浮岛、控制台，以及 10 个原版 SVG 与 35 个原版 PNG Coding Agent 品牌图标（清爽中性圆底）">
+  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.4 概览：只显示 Bot 的深色右侧悬浮岛与点击展开的分组卡片、浅色底部悬浮岛，以及 Helper 区块置顶的控制台">
 </p>
 
-Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以无边框胶囊悬浮岛实时展示 **Orca 终端 Agent** 与 **Orca Bot** 的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应终端、工作区或 Bot 对话。
+Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以无边框胶囊悬浮岛实时展示 **Orca Bot**（本机与配对远程主机）的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应 Bot 对话；终端 Coding Agent 行保留在控制台面板默认折叠的「终端 Agent（追溯）」分组中。
 
 - 零遥测、零统计、零数据上报
 - 零网络端口：插件与桌面 Helper 只通过父子进程 `stdin/stdout` 的 NDJSON 通信
@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.3（两阶段发版；Stage 2 摘要回填 PR 已准备于 `release/v0.2.3-stage2-checksums`，尚未合并）。** TypeScript Worker、控制面板、本地 `orca` CLI 封装、跳转逻辑、Helper 下载/校验/进程管理（`src/`）；Rust 原生悬浮岛 Helper（`helper/`）；CI 与 Release workflow（`.github/workflows/`）均已实现。Stage 1 升版 PR #43 已 squash 合入 `main` 得到 **`M1 = 311f3f7b6051079d15d448dbccd6d43bd2034309`**，`main` push CI run `52285132647` 7/7 jobs 通过。annotated tag `helper-v0.2.3`（tag 对象 `88bc49b4bcbfe6d92bfc5fcbeb4dc105ff5382f8`，解引用 `M1`）已触发 Release workflow run **`52285177376`**（4/4 jobs 成功），创建 Draft Release `v0.2.3`（id `500786141`、`tag_name: v0.2.3`、4 个资产已上传）；该 Release **仍为 Draft 且未 Publish**，`refs/tags/v0.2.3` 尚不存在。**v0.2.3 亮点：** 控制台面板的「实时概览」「悬浮岛控制」「桌面悬浮岛 Helper」分区与「完工与失败」分组支持折叠/展开并显示实时摘要，且仅真实 Helper 故障会自动展开 Helper 分区（正常生命周期阶段与正常重启保持中性，不再被误报为降级/危险）；macOS 悬停卡片采用固定画布合成层，零闪屏平滑过渡（显示 / 展开 / 收起 / 隐藏，遵循系统减少动态效果设置），透明区域点击穿透，拖拽释放时窗口边框、CSS 槽位与原生命中区域在换朝向/换卡片侧时保持一致，问题气泡限制为 3 行并保留完整文本提示。**v0.2.3 同时将插件与 Helper 升至 `0.2.3`：** 插件版本标记（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、控制台顶栏四语言副标题与 Worker 构建 banner）以及 Helper 标记（`helper/Cargo.toml`、`helper/Cargo.lock` 的 `orca-agent-island-helper` 条目、`HELPER_VERSION = '0.2.3'`、`helper/README.md` 的 crate 版本）统一为 `0.2.3`。**本 Stage 2 PR 已回填 `HELPER_SHA256['0.2.3']` 三项真实摘要**，经 Draft Release `v0.2.3` 的 `SHA256SUMS.txt`（311 字节，SHA-256 `e0c61635f5f8c7570ad3fab85120b81e2f3a3b02253c6a3eba5fc8f3cacdfa7c`）、本地资产重算与 GitHub API `assets[].digest` 核验一致（详见下文校验表）；`digestFor('0.2.3', platform)` / `isDigestReady('0.2.3', platform)` 报告就绪，默认 `detect()` 报告 `manifestReady: true`，正常下载指向 `v0.2.3` Release URL（旧缓存 v0.2.1 Helper 不会被 v0.2.3 复用）。由于 Draft Release `v0.2.3` 尚未 Publish，v0.2.3 公开下载 URL 需在本 Stage 2 PR 合入、合并提交上打 annotated tag `v0.2.3` 并手动 Publish 后才可用。历史 `HELPER_SHA256['0.1.0']`、`['0.1.1']`、`['0.2.0']` 与 `['0.2.1']` 真实摘要保持不变且就绪；v0.2.2 复用已公开 v0.2.1 Helper 的纯插件发布记录保持不动。Stage 2 PR 停在 OPEN 等待评审，不合并自身、不启用 auto-merge、不创建 `v0.2.3` 或其他任何 tag、不 Publish Draft 或触碰任何 Release 资产、不在 GitHub 评论或修改任何已有 PR/Issue；历史 tag 与 Release 保持不可变。Helper 二进制**不提交进仓库**，由 Release workflow 从源码构建分发。
+> **当前状态：v0.2.4（Stage 1 升版准备中，尚未发布）。** 基线 `main` 为 **`31b9ce1405fdf785c4a289a8f71eff7b57b8ca0d`**（v0.2.3，插件与 Helper 均为 `0.2.3`）。本分支将插件与 Helper 统一升至 **`0.2.4`**（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、`helper/Cargo.toml`、`helper/Cargo.lock` 本包条目、`helper/README.md`、`HELPER_VERSION = '0.2.4'`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`），并新增 **`HELPER_SHA256['0.2.4']` 三平台空字符串占位**；占位期间 `detect()` 报告 `manifestReady: false`，`downloadAndEnable()` 在任何网络请求前以 `manifest_placeholder` 拒绝，待合并后打 `helper-v0.2.4` tag → Release 工作流出产物 → Stage 2 回填真实摘要。历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 真实摘要逐字不变且就绪。**v0.2.4 亮点：** Issue #45 悬浮岛/Helper 只显示 Bot 行（终端 Agent 保留在控制台默认折叠的 Agent 分组）；Issue #46 远程 Bot 无头像时显示稳定的「服务器色 + Bot 名首字母」占位（按 server selector / `hostLabel` 确定性配色，面板与悬浮岛一致；`bot list` 的合法 `avatar`/`avatarColor` 与面板手选仍优先）；Issue #47 移除悬停展开（悬停仅纯 CSS 高亮），单击岛面 / `Enter` / `Space` 展开 360–400px 分组卡片（待你确认 → 等待中 → 进行中 → 已完成/失败默认折叠，高度上限 60% 屏幕并内部滚动，拖拽后抑制点击，`Esc`/点击卡片外收起），项目名完整换行、任务标题单行省略，行上悬停在该行下方展开项目 / 最近消息 / 消息数与 token 二级信息；Issue #48 等待中不再计入待确认（独立中性分组、排序与通知同步调整）；Issue #49 控制台「桌面悬浮岛 Helper」区块移到顶部、默认折叠，未安装时折叠标题行显示「未安装 Helper」提醒标签与「下载并启用」入口。capabilities 保持 7 项、无新增网络请求/遥测/外链，`.github/workflows/` 零改动；v0.2.3 及更早历史与 tag/Release 保持不动，未创建/触发 `helper-v0.2.4` tag、Release 或 workflow。
 
 ## 截图
 
@@ -37,10 +37,13 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 | ![深色控制台面板：品牌图标、Bot 头像、大小滑块与运行中 Helper](docs/screenshots/console-dark.png) | ![浅色控制台面板：品牌图标、Bot 头像、大小滑块与运行中 Helper](docs/screenshots/console-light.png) |
 | 真实控制面板（沿用 v0.1.1 商店截图）：中性圆底上的原版 Agent 品牌图标（含浅底 Hermes）、卡通 Bot 头像、悬浮岛大小滑块、运行中的 Helper 状态，以及真实内置的 0.1.1 SHA-256 清单摘要。 | 同一真实控制面板的浅色主题，展示白色中性品牌圆底。 |
 
-这些商店截图产自已发布的 v0.1.1 Helper，在 v0.2.0、v0.2.1、v0.2.2 与 v0.2.3 中均逐字节保持不变；`scripts/capture-panel-demo.mjs` 仍固定读取 v0.1.1 摘要以复现控制台截图，如将来需要刷新截图，须先升级该脚本。截图、封面与图标可通过 `node scripts/capture-panel-demo.mjs` 使用本地无头 Chromium 可复现生成（见[开发与构建](#开发与构建)）。
+v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数据重新生成商店截图（只显示 Bot 的悬浮岛、点击展开的分组卡片、Helper 区块置顶、远程 Bot 占位头像），不含任何真实工作区/Bot 名、本机路径、IP 或私有数据；历史遗留的 `console-narrow-520.png` 保持不动。
 
 ## 功能概览
 
+- **悬浮岛只显示 Bot（v0.2.4，Issue #45）**：悬浮胶囊与 Helper 快照只接收 `kind === 'bot'` 的行（本机 Bot + 配对远程主机 Bot）；终端 Agent 行保留在控制台面板单独的默认折叠「终端 Agent（追溯）」分组中，通知、跳转与 Needs you 逻辑不变。悬停仅通过 CSS 高亮头像与状态环，不再展开卡片；单击岛面 / 键盘 `Enter` / `Space` 展开分组卡片，再次单击、点击卡片外或 `Esc` 收起，拖拽越过阈值后松手不会误触发展开。卡片按「待你确认 → 等待中 → 进行中 → 已完成/失败（默认折叠并显示计数）」分组，项目名完整换行显示、任务标题单行省略，鼠标移到某行时在该行下方展开项目 / 最近消息 / 消息数与 token 二级信息。
+- **远程 Bot 占位头像（v0.2.4，Issue #46）**：无面板手选头像且 `bot list` 未提供合法 `avatar` 的远程 Bot 显示稳定的「服务器色 + Bot 名首字母」占位（同一服务器颜色一致、跨刷新/重启不变，不同服务器颜色不同，支持 CJK 字符）；优先级为面板手选覆盖 > 宿主 `bot list` 的合法 `avatar`/`avatarColor`（如 `mascot:T1` + `#b3dbf4`，`toBot()` 已解析，零改动前向兼容）> 占位。面板头像选择器仍可用，并提示远程 Bot 头像需等待 Orca 版本支持自动获取。
+- **Helper 区块置顶（v0.2.4，Issue #49）**：控制台将「桌面悬浮岛 Helper」作为第一个区块放在概览 KPI 之前，新用户与重置设置后默认折叠（手动展开偏好会记住）。没有可用 Helper 二进制时（未下载、下载失败、平台不支持、自定义路径无效）折叠标题行直接显示提醒色「未安装 Helper」标签与行内「下载并启用」入口；已安装并运行时保持「运行中 · v版本」摘要。
 - **Agent 状态机**：把 Orca 的 `working / blocked / waiting / done`（+ `outcome=failure`）统一为五态 `working / blocked / waiting / done / failed`，并追踪：
   - 初始快照（`workspace.list({ includeStatus: true })`、`agents.list({ workspaceId })`、`agent.listSessions({ limit: 50 })`）
   - 4 个实时事件：`agent.status.changed`、`workspace.created`、`workspace.removed`、`workspace.changed`

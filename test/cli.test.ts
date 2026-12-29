@@ -1534,6 +1534,24 @@ describe('Bot avatar fields in `bot list` parsing', () => {
     expect(toBot({ name: 'EmojiBot', avatar: '🦄' })).toMatchObject({ avatar: '🦄' })
   })
 
+  it('parses forward-compatible mascot:T1 + #b3dbf4 from bot list entries (upstream avatar fields)', () => {
+    expect(
+      toBot({
+        id: 'b-t1',
+        name: 'RemoteT1',
+        avatar: 'mascot:T1',
+        avatarColor: '#b3dbf4',
+        server: { name: 'server-a', on: 'server-a' }
+      })
+    ).toMatchObject({
+      id: 'b-t1',
+      name: 'RemoteT1',
+      remote: true,
+      avatar: 'mascot:T1',
+      avatarColor: '#b3dbf4'
+    })
+  })
+
   it('treats missing, null and malformed optional fields as unset without dropping the Bot', () => {
     const bots = [
       { id: 'b1', name: 'MissingFields' },

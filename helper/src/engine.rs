@@ -13,8 +13,8 @@ use crate::state::{
     dismiss_all_message, dismiss_message_for_item, jump_message_for_item, SessionState,
 };
 use crate::ui::{
-    apply_state_script_with_layout_offsets, build_state_payload_with_layout_offsets,
-    set_avatar_script,
+    apply_state_script_with_layout_offsets_and_card_size,
+    build_state_payload_with_layout_offsets_and_card_size, set_avatar_script,
 };
 
 /// First retry delay after a webview failure.
@@ -88,6 +88,8 @@ pub struct Engine {
     capsule_offset_y: Option<f64>,
     /// Avatars already injected into the current webview lifetime.
     sent_avatars: BTreeMap<String, String>,
+    /// Card dimensions reported by the platform placement (logical px).
+    card_size: Option<(i32, i32)>,
 }
 
 impl Default for Engine {
@@ -113,6 +115,7 @@ impl Engine {
             capsule_offset_x: None,
             capsule_offset_y: None,
             sent_avatars: BTreeMap::new(),
+            card_size: None,
         }
     }
 
@@ -144,6 +147,19 @@ impl Engine {
                 self.state.config.scale,
             )
         })
+    }
+
+    /// Record the card dimensions chosen by platform layout (width 360–400px,
+    /// height capped at 60% of the screen).
+    pub fn set_card_size(&mut self, width: i32, height: i32) {
+        if width < 1 || height < 1 {
+            return;
+        }
+        let next = Some((width, height));
+        if self.card_size != next {
+            self.card_size = next;
+            self.last_ui_signature = None;
+        }
     }
 
     /// Record the optional cross-axis capsule offsets chosen by platform
@@ -222,7 +238,7 @@ impl Engine {
             .unwrap_or_else(|| crate::layout::default_card_side(self.state.config.dock_edge));
         let island_visible = self.state.should_show();
         let pads = self.effective_edge_pads();
-        let payload = build_state_payload_with_layout_offsets(
+        let payload = build_state_payload_with_layout_offsets_and_card_size(
             &self.state,
             island_visible,
             self.snapshot_received_at_ms,
@@ -230,6 +246,7 @@ impl Engine {
             pads,
             self.capsule_offset_x,
             self.capsule_offset_y,
+            self.card_size,
         );
         let signature = visible_state_signature(&payload);
         if !force {
@@ -241,7 +258,7 @@ impl Engine {
                 }
             }
         }
-        let script = apply_state_script_with_layout_offsets(
+        let script = apply_state_script_with_layout_offsets_and_card_size(
             &self.state,
             island_visible,
             self.snapshot_received_at_ms,
@@ -249,6 +266,7 @@ impl Engine {
             pads,
             self.capsule_offset_x,
             self.capsule_offset_y,
+            self.card_size,
         );
         // `None` means the payload could not be serialized for comparison; it
         // is never cached, so the next call also pushes unconditionally.
@@ -493,6 +511,7 @@ mod tests {
             avatar_key: None,
             avatar_bg: None,
             avatar_emoji: None,
+            host_label: None,
         }
     }
 
@@ -1115,8 +1134,8 @@ mod tests {
             100.0,
         );
         let script = assert_visible_push(&mut engine, 100.0, "\"dockEdge\":\"bottom\"");
-        assert!(script.contains("\"cardWidth\":386"));
-        assert!(script.contains("\"cardHeight\":386"));
+        assert!(script.contains("\"cardWidth\":398"));
+        assert!(script.contains("\"cardHeight\":482"));
 
         scaled.monitor_bot = false;
         engine.apply_worker(

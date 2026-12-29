@@ -1200,9 +1200,10 @@ export class RemoteTracker {
   private capServerCandidates(candidates: ServerCandidate[]): ServerCandidate[] {
     if (candidates.length <= this.maxEntriesPerServer) return candidates
     const rank = (candidate: ServerCandidate): number => {
-      if (candidate.row.state === 'blocked' || candidate.row.state === 'waiting') return 0
-      if (candidate.row.state === 'working') return 1
-      return candidate.unread ? 2 : 3
+      if (candidate.row.state === 'blocked') return 0
+      if (candidate.row.state === 'waiting') return 1
+      if (candidate.row.state === 'working') return 2
+      return candidate.unread ? 3 : 4
     }
     return [...candidates]
       .sort((a, b) => {

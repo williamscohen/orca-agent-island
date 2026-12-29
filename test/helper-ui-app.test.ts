@@ -394,8 +394,8 @@ function installCaptureSpies(app: BootedApp): { captured: number[]; released: nu
 function makeItem(id: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id,
-    kind: 'agent',
-    source: 'terminal',
+    kind: 'bot',
+    source: 'bot_item',
     state: 'working',
     unread: false,
     title: `任务 ${id}`,
@@ -821,14 +821,29 @@ describe('helper app.js worker ordering (production script)', () => {
     const snapshot = { ...(base.snapshot as Record<string, unknown>), items }
     app.applyState({ ...base, snapshot })
 
-    const expectedOrder = ['done-read', 'working-1', 'waiting-1', 'blocked-1', 'unread-done']
+    // The capsule keeps the worker's order verbatim; the card groups rows by
+    // status (needs you -> working -> done/failed) preserving order inside each.
+    const expectedCapsule = ['done-read', 'working-1', 'waiting-1', 'blocked-1', 'unread-done']
     const slots = app.capsule.querySelectorAll('.slot').map((slot) => slot.getAttribute('data-id'))
-    expect(slots).toEqual(expectedOrder)
+    expect(slots).toEqual(expectedCapsule)
     const rows = app.card.querySelectorAll('.row')
-    expect(rows.map((row) => row.getAttribute('data-id'))).toEqual(expectedOrder)
+    expect(rows.map((row) => row.getAttribute('data-id'))).toEqual([
+      'blocked-1',
+      'waiting-1',
+      'working-1',
+      'done-read',
+      'unread-done'
+    ])
 
     // priorityOf still drives visual styling metadata only.
-    expect(rows.map((row) => row.getAttribute('data-priority'))).toEqual(['3', '2', '0', '0', '1'])
+    const priorityById = new Map(
+      rows.map((row) => [row.getAttribute('data-id'), row.getAttribute('data-priority')])
+    )
+    expect(priorityById.get('blocked-1')).toBe('0')
+    expect(priorityById.get('waiting-1')).toBe('1')
+    expect(priorityById.get('working-1')).toBe('3')
+    expect(priorityById.get('done-read')).toBe('4')
+    expect(priorityById.get('unread-done')).toBe('2')
   })
 })
 
@@ -884,101 +899,46 @@ describe('helper app.js Bot identity, avatars and brand icons', () => {
     expect(byId.get('bot-2')?.querySelector('.row-name')?.textContent).toBe('claude')
     expect(byId.get('bot-3')?.querySelector('.row-name')?.textContent).toBe('wk')
     expect(byId.get('bot-4')?.querySelector('.row-name')?.textContent).toBe('Bot')
-    expect(byId.get('agent-1')?.querySelector('.row-name')?.textContent).toBe('codex')
+    // Issue #45: terminal Agent rows never reach the floating island.
+    expect(byId.has('agent-1')).toBe(false)
     const slots = app.capsule.querySelectorAll('.slot')
     const slot1 = slots.find((slot) => slot.getAttribute('data-id') === 'bot-1')!
     expect(slot1.getAttribute('aria-label')).toMatch(/^Writer · /)
-    const slotAgent = slots.find((slot) => slot.getAttribute('data-id') === 'agent-1')!
-    expect(slotAgent.getAttribute('aria-label')).toMatch(/^codex · /)
+    expect(slots.some((slot) => slot.getAttribute('data-id') === 'agent-1')).toBe(false)
   })
 
-  it('renders original static SVG brand icons on neutral circles for known agents without URLs', () => {
+  it('filters terminal Agent rows out of the island and never assigns brand marks to Bot rows', () => {
     const app = bootApp()
-    const brands = [
-      ['claude', 'claude'],
-      ['claude-code', 'claude'],
-      ['openclaude', 'claude'],
-      ['claude-agent-teams', 'claude'],
-      ['codex', 'codex'],
-      ['openai', 'codex'],
-      ['cursor-agent', 'cursor-agent'],
-      ['opencode', 'opencode'],
-      ['opencode2', 'opencode'],
-      ['copilot', 'copilot'],
-      ['Claude Code', 'claude'],
-      ['droid', 'droid'],
-      ['aider', 'aider'],
-      ['pi', 'pi'],
-      ['omp', 'omp'],
-      ['grok', 'grok'],
-      ['kilo', 'kilo']
-    ] as const
-    const items = brands.map(([agent], index) => makeItem(`brand-${index}`, { kind: 'agent', agent }))
-    // Bots never fall back to a Coding Agent brand mark; they get the dedicated Bot glyph.
-    items.push(makeItem('brand-bot', { kind: 'bot', source: 'bot_item', agent: 'codex', botName: 'Writer' }))
-    items.push(makeItem('unknown-agent', { kind: 'agent', agent: 'mystery' }))
-    // PNG-only brands without an avatarKey never use the old hand-drawn glyph.
-    items.push(makeItem('png-bare', { kind: 'agent', agent: 'antigravity' }))
-    items.push(makeItem('png-hermes-bare', { kind: 'agent', agent: 'hermes' }))
+    const items = [
+      makeItem('claude-agent', { kind: 'agent', source: 'terminal', agent: 'claude', title: '终端 Agent 行' }),
+      makeItem('codex-agent', { kind: 'agent', source: 'terminal', agent: 'codex', title: '终端 Agent 行 2' }),
+      makeItem('brand-bot', { kind: 'bot', source: 'bot_item', agent: 'codex', botName: 'Writer' }),
+      makeItem('unknown-bot', { kind: 'bot', source: 'bot_item', agent: 'mystery', botName: 'Mystery' })
+    ]
     app.applyState(makePayload(app, {
       expanded: true,
       snapshot: { ...(makePayload(app).snapshot as Record<string, unknown>), items }
     }))
+    // Only Bot rows render in the capsule and card; terminal Agents are filtered.
+    const slots = app.capsule.querySelectorAll('.slot').map((slot) => slot.getAttribute('data-id'))
+    expect(slots).toEqual(['brand-bot', 'unknown-bot'])
     const rows = app.card.querySelectorAll('.row')
-    const rowById = new Map(rows.map((row) => [row.getAttribute('data-id'), row]))
-    brands.forEach(([agent, canonical], index) => {
-      const row = rowById.get(`brand-${index}`)!
-      const brand = row.querySelector('.avatar-brand')
-      if (canonical === 'cursor-agent') {
-        // Cursor is a PNG brand icon now; without a data URI it keeps the neutral initial.
-        expect(brand, agent).toBeNull()
-        return
-      }
-      expect(brand, agent).not.toBeNull()
-      // Neutral circle background comes from CSS variables, never inline brand colours.
-      expect(brand?.style.backgroundColor, agent).toBe('')
-      const glyph = brand?.querySelector('.avatar-glyph')
-      expect(glyph?.innerHTML, agent).toContain('<svg class="brand-icon"')
-      expect(glyph?.innerHTML, agent).not.toContain('http://')
-      expect(glyph?.innerHTML, agent).not.toContain('https://')
-      expect(glyph?.innerHTML, agent).not.toContain('xmlns')
-      expect(glyph?.innerHTML, agent).not.toContain('<script')
-    })
-    const botRow = rowById.get('brand-bot')!
-    expect(botRow.querySelector('.avatar-brand')).toBeNull()
-    const botAvatar = botRow.querySelector('.row-avatar')!
-    expect(botAvatar.className).toBe('row-avatar avatar-bot-fallback')
-    const botGlyph = botAvatar.querySelector('.avatar-glyph')
-    expect(botGlyph?.innerHTML).toContain('<svg class="bot-fallback-icon"')
-    expect(botGlyph?.innerHTML).not.toContain('brand-icon')
-    expect(botGlyph?.innerHTML).not.toContain('xmlns')
-    expect(botGlyph?.innerHTML).not.toContain('http://')
-    expect(botGlyph?.innerHTML).not.toContain('https://')
-    expect(botGlyph?.innerHTML).not.toMatch(/\son[a-z]+=/i)
-    const slots = app.capsule.querySelectorAll('.avatar-brand')
-    // The capsule caps visible slots at 8; visible branded slots use the same markup.
-    expect(slots.length).toBeGreaterThan(0)
-    expect(slots.length).toBeLessThanOrEqual(8)
-    for (const slot of slots) {
-      expect(slot.querySelector('.avatar-glyph')?.innerHTML ?? '').toContain('<svg class="brand-icon"')
-    }
-    const unknownRow = rowById.get('unknown-agent')!
-    expect(unknownRow.querySelectorAll('.avatar-brand')).toHaveLength(0)
-    expect(unknownRow.querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBe('M')
-    for (const id of ['png-bare', 'png-hermes-bare']) {
-      const row = rowById.get(id)!
-      expect(row.querySelectorAll('.avatar-brand')).toHaveLength(0)
-      expect(row.querySelector('.avatar-brand-img')).toBeNull()
-      expect(row.querySelector('.row-avatar')?.querySelector('.avatar-glyph')?.textContent).toBeTruthy()
+    expect(rows.map((row) => row.getAttribute('data-id'))).toEqual(['brand-bot', 'unknown-bot'])
+    expect(app.card.querySelectorAll('.avatar-brand')).toHaveLength(0)
+    for (const row of rows) {
+      const avatar = row.querySelector('.row-avatar')!
+      expect(avatar.className).toContain('avatar-bot-fallback')
+      const glyph = avatar.querySelector('.avatar-glyph')
+      expect(glyph?.innerHTML).toContain('<svg class="bot-fallback-icon"')
+      expect(glyph?.innerHTML).not.toContain('brand-icon')
+      expect(glyph?.innerHTML).not.toContain('xmlns')
+      expect(glyph?.innerHTML).not.toContain('http://')
+      expect(glyph?.innerHTML).not.toContain('https://')
     }
     const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
     expect(css).toContain('--brand-bg: #222733;')
     expect(css).toContain('--brand-ink: #f4f4f5;')
-    expect(css).toContain('--brand-bg: #ffffff;')
-    expect(css).toContain('--brand-ink: #18181b;')
-    expect(css).toContain('box-shadow: inset 0 0 0 1px var(--brand-border);')
-    expect(css).not.toContain('background: #D97757')
-    expect(css).not.toContain('color: #ffffff;\n  border-radius: 50%')
+    expect(css).toContain('.avatar-bot-fallback,')
   })
 
   it('uses cached raster avatars first, applies validated backgrounds and falls back on image error', () => {
@@ -1504,7 +1464,7 @@ function wheelEvent(app: BootedApp, deltaY: number, deltaX: number): { prevented
   return { prevented: prevented.value }
 }
 
-describe('helper app.js overflow button, capsule wheel scrolling and pointerenter hover', () => {
+describe('helper app.js overflow button, capsule wheel scrolling and click/keyboard expansion', () => {
   const manyItems = (count: number): Record<string, unknown>[] =>
     Array.from({ length: count }, (_, index) =>
       makeItem(`many-${String(index).padStart(2, '0')}`, { title: `任务 ${index}` })
@@ -1555,7 +1515,6 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     overflow.dispatch('click', slotEvent(suppressed))
     expect(suppressed.value).toBe(true)
     expect(app.sent).toEqual([])
-    // The next genuine click is no longer suppressed.
     overflow.dispatch('click', slotEvent({ value: false }))
     expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
   })
@@ -1571,7 +1530,7 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     const overflowText = (): string => app.capsule.querySelector('.overflow')?.textContent ?? ''
     const initial = visibleIds()
     expect(initial).toHaveLength(8)
-    expect(app.capsule.children).toHaveLength(10) // grip + 8 slots + overflow
+    expect(app.capsule.children).toHaveLength(10)
     expect(overflowText()).toBe('+3')
     const seen = new Set(initial)
     const hidden = allIds.filter((id) => !seen.has(id))
@@ -1582,11 +1541,10 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     const afterOne = visibleIds()
     expect(afterOne).toHaveLength(8)
     expect(afterOne).toEqual([...initial.slice(1), hidden[0]])
-    expect(app.capsule.children).toHaveLength(10) // slot count/height stays fixed
+    expect(app.capsule.children).toHaveLength(10)
     expect(overflowText()).toBe('+2')
     expect(app.sent).toEqual([])
 
-    // Wheel deltaX also scrolls; negative/positive moves one slot per event.
     expect(wheelEvent(app, 0, -1).prevented).toBe(true)
     expect(visibleIds()).toEqual(initial)
     expect(overflowText()).toBe('+3')
@@ -1594,7 +1552,6 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     expect(visibleIds()).toEqual(afterOne)
     expect(overflowText()).toBe('+2')
 
-    // Reach the bottom: overflow shows ▲ and a bottom-specific label.
     while (overflowText() !== '▲') {
       wheelEvent(app, 1, 0)
     }
@@ -1606,12 +1563,10 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     expect(bottomOverflow.textContent).toBe('▲')
     expect(bottomOverflow.title).toBe('已到底部，点击展开全部详情')
     expect(bottomOverflow.getAttribute('aria-label')).toBe('已到底部，点击展开全部详情')
-    // Further scrolling at the bottom is a no-op and does not prevent default.
     expect(wheelEvent(app, 5, 0).prevented).toBe(false)
     expect(wheelEvent(app, 0, -5).prevented).toBe(true)
     expect(overflowText()).toBe('+1')
 
-    // Reaching bottom again and receiving a smaller snapshot clamps the offset.
     wheelEvent(app, 1, 0)
     expect(overflowText()).toBe('▲')
     app.applyState(itemsPayload(app, manyItems(9), { expanded: false, visible: true }))
@@ -1619,7 +1574,6 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     expect(clamped).toHaveLength(8)
     expect(overflowText()).toBe('▲')
     expect(clamped).not.toContain('many-00')
-    // Snapshot with <= 8 items clears overflow and rejects wheel scrolling.
     app.applyState(itemsPayload(app, manyItems(4), { expanded: false, visible: true }))
     expect(visibleIds()).toHaveLength(4)
     expect(app.capsule.querySelector('.overflow')).toBeNull()
@@ -1628,65 +1582,85 @@ describe('helper app.js overflow button, capsule wheel scrolling and pointerente
     expect(app.sent).toEqual([])
   })
 
-  it('binds pointerenter on the capsule to request expansion without waiting for document mouseenter', () => {
+  it('does not expand on pointerenter or mouseenter; click expands and collapses', () => {
     const app = bootApp()
     app.applyState(makePayload(app, { expanded: false, visible: true }))
     app.sent.length = 0
     app.capsule.dispatch('pointerenter', {})
+    app.capsule.dispatch('mouseenter', {})
+    app.document.documentElement.dispatch('mouseenter', {})
     expect(app.sent).toEqual([])
-    app.fireTimeout(60)
-    expect(app.sent).toEqual([{ type: 'hover', hovered: true }])
-  })
-
-  it('cancels pending hover-enter/hover-leave timers when clicking the overflow button', () => {
-    const app = bootApp()
-    const eleven = manyItems(11)
-    app.applyState(itemsPayload(app, eleven, { expanded: false, visible: true }))
-    app.sent.length = 0
-
-    // A pending pointerenter expand timer must not fire again after the click.
-    app.capsule.dispatch('pointerenter', {})
-    app.capsule.querySelector('.overflow')!.dispatch('click', slotEvent({ value: false }))
-    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
     expect(() => app.fireTimeout(60)).toThrow('no timeout registered for 60ms')
+    expect(app.shell.getAttribute('data-expanded')).toBe('false')
+
+    app.capsule.dispatch('click', slotEvent({ value: false }))
     expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
 
-    // A pending mouseleave collapse timer must not emit a reverse hover later.
-    app.applyState(itemsPayload(app, eleven, { expanded: true, visible: true }))
-    app.sent.length = 0
-    app.document.documentElement.dispatch('mouseleave', {})
-    app.capsule.querySelector('.overflow')!.dispatch('click', slotEvent({ value: false }))
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
-    expect(() => app.fireTimeout(150)).toThrow('no timeout registered for 150ms')
-    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
-  })
-
-  it('drops a pending leave timer once the card has already collapsed', () => {
-    const app = bootApp()
     app.applyState(makePayload(app, { expanded: true, visible: true }))
     app.sent.length = 0
-    app.document.documentElement.dispatch('mouseleave', {})
+    app.capsule.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+  })
+
+  it('collapses on Escape, outside pointerdown and keyboard Enter/Space expands', () => {
+    const app = bootApp()
     app.applyState(makePayload(app, { expanded: false, visible: true }))
-    app.fireTimeout(150)
+    app.sent.length = 0
+    app.capsule.dispatch('keydown', { key: 'Enter', preventDefault(): void {}, stopPropagation(): void {} })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.capsule.dispatch('keydown', { key: ' ', preventDefault(): void {}, stopPropagation(): void {} })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.capsule.dispatch('keydown', { key: 'Escape', preventDefault(): void {}, stopPropagation(): void {} })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.document.documentElement.dispatch('keydown', { key: 'Escape', preventDefault(): void {} })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    app.sent.length = 0
+    const outside = app.document.createElement('div')
+    app.document.documentElement.dispatch('pointerdown', { target: outside, preventDefault(): void {} })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false, manual: true }])
+
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.document.documentElement.dispatch('pointerdown', { target: app.card, preventDefault(): void {} })
+    expect(app.sent).toEqual([])
+
+    app.applyState(makePayload(app, { expanded: false, visible: false }))
+    app.sent.length = 0
+    app.capsule.dispatch('click', slotEvent({ value: false }))
+    app.capsule.dispatch('keydown', { key: 'Enter', preventDefault(): void {}, stopPropagation(): void {} })
     expect(app.sent).toEqual([])
   })
 
-  it('cancels pending hover timers when the island becomes hidden', () => {
-    const enterApp = bootApp()
-    enterApp.applyState(makePayload(enterApp, { expanded: false, visible: true }))
-    enterApp.sent.length = 0
-    enterApp.capsule.dispatch('pointerenter', {})
-    enterApp.applyState(makePayload(enterApp, { expanded: false, visible: false }))
-    expect(() => enterApp.fireTimeout(60)).toThrow('no timeout registered for 60ms')
-    expect(enterApp.sent).toEqual([])
-
-    const leaveApp = bootApp()
-    leaveApp.applyState(makePayload(leaveApp, { expanded: true, visible: true }))
-    leaveApp.sent.length = 0
-    leaveApp.document.documentElement.dispatch('mouseleave', {})
-    leaveApp.applyState(makePayload(leaveApp, { expanded: true, visible: false }))
-    expect(() => leaveApp.fireTimeout(150)).toThrow('no timeout registered for 150ms')
-    expect(leaveApp.sent).toEqual([])
+  it('does not expand when a drag ends and suppresses only the following click', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent).toEqual([
+      { type: 'pointer_press', pressed: true },
+      { type: 'hover', hovered: false },
+      { type: 'drag_start' }
+    ])
+    app.pointerUp()
+    app.sent.length = 0
+    const dragClick = { value: false }
+    app.capsule.dispatch('click', slotEvent(dragClick))
+    expect(dragClick.value).toBe(true)
+    expect(app.sent).toEqual([])
+    app.capsule.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
   })
 })
 
@@ -1694,9 +1668,9 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
   it('renders brand:<key> PNG icons with a pending placeholder and repaints when setAvatar arrives', () => {
     const app = bootApp()
     const items = [
-      makeItem('dsh-agent', { kind: 'agent', agent: 'dsh', avatarKey: 'brand:dsh' }),
-      makeItem('deepseek-agent', { kind: 'agent', agent: 'deepseek', avatarKey: 'brand:dsh' }),
-      makeItem('hermes-agent', { kind: 'agent', agent: 'hermes', avatarKey: 'brand:hermes', avatarBg: '#f8fafc' }),
+      makeItem('dsh-agent', { kind: 'bot', source: 'bot_item', agent: 'dsh', botName: 'DshBot', avatarKey: 'brand:dsh' }),
+      makeItem('deepseek-agent', { kind: 'bot', source: 'bot_item', agent: 'deepseek', botName: 'DeepBot', avatarKey: 'brand:dsh' }),
+      makeItem('hermes-agent', { kind: 'bot', source: 'bot_item', agent: 'hermes', botName: 'HermesBot', avatarKey: 'brand:hermes', avatarBg: '#f8fafc' }),
       makeItem('antigravity-bot', {
         kind: 'bot',
         source: 'bot_item',
@@ -1789,10 +1763,11 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     expect(css).toContain('height: 100%;')
   })
 
-  it('prefers the real Bot name once an Agent-looking item gets a cached avatar, updating names in place', () => {
+  it('keeps the real Bot name and updates the raster avatar in place when setAvatar arrives', () => {
     const app = bootApp()
     const item = makeItem('av-bot', {
-      kind: 'agent',
+      kind: 'bot',
+      source: 'bot_item',
       agent: 'claude',
       botName: '高级开发',
       avatarKey: 'mascot:Z9',
@@ -1802,14 +1777,11 @@ describe('helper app.js PNG brand avatars, late Bot avatar naming and bottom edg
     app.applyState(itemsPayload(app, [item], { expanded: true, visible: true }))
     const row = app.card.querySelectorAll('.row').find((entry) => entry.getAttribute('data-id') === 'av-bot')!
     const slot = app.capsule.querySelectorAll('.slot').find((entry) => entry.getAttribute('data-id') === 'av-bot')!
-    // No raster data yet: the Agent label stays primary.
-    expect(row.querySelector('.row-name')?.textContent).toBe('claude')
-    expect(slot.getAttribute('aria-label')).toBe('claude · 任务 av-bot')
+    expect(row.querySelector('.row-name')?.textContent).toBe('高级开发')
+    expect(slot.getAttribute('aria-label')).toBe('高级开发 · 任务 av-bot')
     const rowAvatar = row.querySelector('.row-avatar')!
     expect(rowAvatar.querySelector('.avatar-img')).toBeNull()
-    expect(rowAvatar.className).toContain('avatar-brand')
 
-    // Late avatar arrives: real Bot avatar and Bot name replace the fallback in place.
     expect(app.window.__agentIsland.setAvatar('mascot:Z9', SAFE_PNG_URI)).toBe(true)
     expect(row.querySelector('.row-name')?.textContent).toBe('高级开发')
     expect(rowAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
@@ -1981,7 +1953,8 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     expect(listFor(app)).toBe(list)
     expect(rowIds(app)).toEqual(['d', 'a', 'c'])
     expect(app.card.querySelectorAll('.row')).toHaveLength(3)
-    expect(list.children).toHaveLength(3)
+    expect(list.children).toHaveLength(1)
+    expect(list.querySelectorAll('.row')).toHaveLength(3)
     expect(rowIds(app)).not.toContain('b')
     expect(rowFor(app, 'd').querySelector('.row-title')?.textContent).toBe('任务 d')
     expect(rowFor(app, 'a')).not.toBe(rowA)
@@ -1994,7 +1967,8 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     const blocked = makeItem('urgent', { state: 'blocked', title: '需要你' })
     const afterPriority = [d, aUpdated, c, blocked]
     app.applyState(itemsPayload(app, afterPriority, { expanded: true }))
-    expect(rowIds(app)).toEqual(['d', 'a', 'c', 'urgent'])
+    // Status grouping puts the blocked row first; order within each group is stable.
+    expect(rowIds(app)).toEqual(['urgent', 'd', 'a', 'c'])
     expect(rowFor(app, 'c')).toBe(rowC)
     expect(list.scrollTop).toBe(300)
   })
@@ -2065,7 +2039,8 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     expect(app.card.querySelectorAll('.card-empty')).toHaveLength(0)
     expect(rowIds(app)).toEqual(['e', 'f'])
     expect(app.card.children.map((child) => child.className)).toEqual(['card-head', 'card-list'])
-    expect(freshList.children).toHaveLength(2)
+    expect(freshList.children).toHaveLength(1)
+    expect(freshList.querySelectorAll('.row')).toHaveLength(2)
   })
 
   it('uses the real DOM insertBefore and removeChild branches for reorder, add and remove', () => {
@@ -2075,18 +2050,19 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     const c = makeItem('c', { title: '任务 c' })
     app.applyState(itemsPayload(app, [a, b, c], { expanded: true }))
     const list = listFor(app)
-    expect(typeof list.insertBefore).toBe('function')
-    expect(typeof list.removeChild).toBe('function')
+    const body = list.querySelector('.card-group-body')!
+    expect(typeof body.insertBefore).toBe('function')
+    expect(typeof body.removeChild).toBe('function')
 
     let insertCalls = 0
     let removeCalls = 0
-    const originalInsert = list.insertBefore.bind(list)
-    const originalRemove = list.removeChild.bind(list)
-    list.insertBefore = (child: FakeElement, ref: FakeElement | null): FakeElement => {
+    const originalInsert = body.insertBefore.bind(body)
+    const originalRemove = body.removeChild.bind(body)
+    body.insertBefore = (child: FakeElement, ref: FakeElement | null): FakeElement => {
       insertCalls += 1
       return originalInsert(child, ref)
     }
-    list.removeChild = (child: FakeElement): FakeElement => {
+    body.removeChild = (child: FakeElement): FakeElement => {
       removeCalls += 1
       return originalRemove(child)
     }
@@ -2111,7 +2087,7 @@ describe('helper app.js hover card incremental rendering and scroll preservation
     expect(rowIds(app)).toEqual(['a', 'c', 'd'])
     expect(insertCalls).toBeGreaterThan(0)
     expect(removeCalls).toBeGreaterThan(0)
-    expect(list.children).toHaveLength(3)
+    expect(body.querySelectorAll('.row')).toHaveLength(3)
   })
 
   it('restores focus with preventScroll and reasserts scrollTop after focus moves', () => {
@@ -2275,41 +2251,28 @@ describe('helper app.js hover card incremental rendering and scroll preservation
 })
 
 describe('helper app.js brand token resolution guard', () => {
-  it('rejects long malformed agent tokens quickly while keeping versioned brands', () => {
+  it('rejects long malformed agent tokens quickly without rendering brand SVGs for Bot rows', () => {
     const app = bootApp()
     const started = Date.now()
     const items = [
-      // Long digit-ending tokens used to be handed to the suffix regex.
-      makeItem('huge-digit-end', { agent: `${'a'.repeat(20_000)}1` }),
-      // Long digit run followed by a letter (backtracking shape) must be
-      // rejected by the cheap trailing-digit guard before the regex.
-      makeItem('huge-backtrack-shape', { agent: `claude${'9'.repeat(20_000)}b` }),
-      makeItem('long-alias-prefix', { agent: `claude${'9'.repeat(20_000)}` }),
-      makeItem('huge-letters', { agent: 'a'.repeat(20_000) }),
-      // Regression: versioned suffix resolution still works.
-      makeItem('valid-versioned', { agent: 'claude2' }),
-      makeItem('valid-hyphenated', { agent: 'claude-code' })
+      makeItem('huge-digit-end', { kind: 'bot', source: 'bot_item', botName: 'Huge1', agent: `${'a'.repeat(20_000)}1` }),
+      makeItem('huge-backtrack-shape', { kind: 'bot', source: 'bot_item', botName: 'Huge2', agent: `claude${'9'.repeat(20_000)}b` }),
+      makeItem('long-alias-prefix', { kind: 'bot', source: 'bot_item', botName: 'Huge3', agent: `claude${'9'.repeat(20_000)}` }),
+      makeItem('huge-letters', { kind: 'bot', source: 'bot_item', botName: 'Huge4', agent: 'a'.repeat(20_000) }),
+      makeItem('valid-versioned', { kind: 'bot', source: 'bot_item', botName: 'Versioned', agent: 'claude2' }),
+      makeItem('valid-hyphenated', { kind: 'bot', source: 'bot_item', botName: 'Hyphenated', agent: 'claude-code' })
     ]
     app.applyState(itemsPayload(app, items, { expanded: true }))
     const elapsed = Date.now() - started
     expect(elapsed).toBeLessThan(1000)
 
-    const rowFor = (id: string): FakeElement =>
-      app.card.querySelectorAll('.row').find((row) => row.getAttribute('data-id') === id)!
-    for (const id of [
-      'huge-digit-end',
-      'huge-backtrack-shape',
-      'long-alias-prefix',
-      'huge-letters'
-    ]) {
-      expect(rowFor(id).querySelector('.avatar-brand'), id).toBeNull()
-      expect(rowFor(id).querySelector('.avatar-brand-pending'), id).toBeNull()
+    const rows = app.card.querySelectorAll('.row')
+    expect(rows).toHaveLength(items.length)
+    for (const row of rows) {
+      expect(row.querySelector('.avatar-brand')).toBeNull()
+      expect(row.querySelector('.avatar-brand-pending')).toBeNull()
+      expect(row.querySelector('.avatar-bot-fallback')).not.toBeNull()
     }
-    expect(rowFor('valid-versioned').querySelector('.avatar-brand')).not.toBeNull()
-    expect(rowFor('valid-versioned').querySelector('.avatar-glyph')?.innerHTML).toContain(
-      '<svg class="brand-icon"'
-    )
-    expect(rowFor('valid-hyphenated').querySelector('.avatar-brand')).not.toBeNull()
   })
 })
 describe('helper app.js remote Bot title display (Issue #21)', () => {
@@ -2429,12 +2392,9 @@ describe('helper app.js dedicated Bot fallback avatar', () => {
     expect(emojiAvatar.className).toBe('row-avatar avatar-emoji')
     expect(emojiAvatar.querySelector('.avatar-glyph')?.textContent).toBe('🤖')
 
-    // Non-Bot agents keep their original inline brand SVG on the neutral circle.
-    const agentAvatar = rowFor('agent-claude').querySelector('.row-avatar')!
-    expect(agentAvatar.className).toBe('row-avatar avatar-brand')
-    const agentGlyph = agentAvatar.querySelector('.avatar-glyph')!
-    expect(agentGlyph.innerHTML).toContain('<svg class="brand-icon"')
-    expect(agentGlyph.innerHTML).not.toContain('bot-fallback-icon')
+    // Issue #45: terminal Agent rows are filtered out of the island entirely.
+    expect(rows.some((row) => row.getAttribute('data-id') === 'agent-claude')).toBe(false)
+    expect(app.card.querySelectorAll('.avatar-brand')).toHaveLength(0)
 
     const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
     expect(css).toContain('--bot-bg: #2a3140;')
@@ -2442,6 +2402,216 @@ describe('helper app.js dedicated Bot fallback avatar', () => {
     expect(css).toContain('--bot-bg: #eef2f9;')
     expect(css).toContain('--bot-ink: #334155;')
     expect(css).toContain('.avatar-bot-fallback,')
+  })
+})
+
+describe('helper app.js Issue #45 Bot-only island + Issue #46 remote placeholder', () => {
+  it('filters kind agent rows out of both the capsule and the card', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('agent-row', { kind: 'agent', source: 'terminal', agent: 'claude', workspaceName: 'Project A', title: '终端任务' }),
+      makeItem('bot-row', { kind: 'bot', source: 'bot_item', botName: 'WatchBot', workspaceName: 'Project A', title: 'Bot 任务' })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const slotIds = app.capsule.querySelectorAll('.slot').map((slot) => slot.getAttribute('data-id'))
+    expect(slotIds).toEqual(['bot-row'])
+    const rowIds = app.card.querySelectorAll('.row').map((row) => row.getAttribute('data-id'))
+    expect(rowIds).toEqual(['bot-row'])
+    expect(app.card.querySelectorAll('.row').some((row) => row.getAttribute('data-id') === 'agent-row')).toBe(false)
+  })
+
+  it('renders a stable server-colour + Bot-initial placeholder for remote Bots and keeps manual/auto avatars first', () => {
+    const app = bootApp()
+    const alpha = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+      makeItem('alpha', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: '远程助手',
+        hostLabel: 'server-a',
+        ...overrides
+      })
+    const beta = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+      makeItem('beta', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'BetaBot',
+        hostLabel: 'server-b',
+        ...overrides
+      })
+    app.applyState(itemsPayload(app, [alpha(), beta()], { expanded: true, visible: true }))
+    const slotFor = (id: string) =>
+      app.capsule.querySelectorAll('.slot').find((slot) => slot.getAttribute('data-id') === id)!
+    const avatarA = slotFor('alpha').querySelector('.avatar')!
+    const avatarB = slotFor('beta').querySelector('.avatar')!
+    expect(avatarA.className).toContain('avatar-remote-initial')
+    expect(avatarA.querySelector('.avatar-glyph')?.textContent).toBe('远')
+    expect(avatarB.querySelector('.avatar-glyph')?.textContent).toBe('B')
+    expect(avatarA.style.backgroundColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(avatarB.style.backgroundColor).toMatch(/^#[0-9a-f]{6}$/)
+    expect(avatarA.style.backgroundColor).not.toBe(avatarB.style.backgroundColor)
+    const colorA = avatarA.style.backgroundColor
+
+    // Refreshing with new sequence/order keeps the exact same server colour.
+    app.applyState(itemsPayload(app, [beta(), alpha()], { expanded: true, visible: true, seq: 2 }))
+    expect(slotFor('alpha').querySelector('.avatar')?.style.backgroundColor).toBe(colorA)
+
+    // A cached raster avatar and emoji both take priority over the placeholder.
+    expect(app.window.__agentIsland.setAvatar('mascot:A1', SAFE_PNG_URI)).toBe(true)
+    app.applyState(itemsPayload(app, [alpha({ avatarKey: 'mascot:A1', avatarBg: '#112233' })], { expanded: true, visible: true }))
+    const rasterAvatar = app.capsule.querySelector('.slot')!.querySelector('.avatar')!
+    expect(rasterAvatar.className).not.toContain('avatar-remote-initial')
+    expect(rasterAvatar.querySelector('.avatar-img')?.getAttribute('src')).toBe(SAFE_PNG_URI)
+    expect(rasterAvatar.style.backgroundColor).toBe('#112233')
+
+    app.applyState(itemsPayload(app, [alpha({ avatarEmoji: '🚀' })], { expanded: true, visible: true }))
+    const emojiAvatar = app.capsule.querySelector('.slot')!.querySelector('.avatar')!
+    expect(emojiAvatar.className).toContain('avatar-emoji')
+    expect(emojiAvatar.querySelector('.avatar-glyph')?.textContent).toBe('🚀')
+
+    // Local Bots without avatars keep the dedicated Bot glyph.
+    app.applyState(itemsPayload(app, [makeItem('local', { kind: 'bot', source: 'bot_item', botName: 'LocalBot' })], { expanded: true, visible: true }))
+    expect(app.capsule.querySelector('.slot')!.querySelector('.avatar')!.className).toContain('avatar-bot-fallback')
+  })
+})
+
+describe('helper app.js Issue #48 waiting is separate from needs-you', () => {
+  it('keeps waiting rows out of the needs-you group, shows them in a neutral waiting group and never marks them as alerts', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('blocked-row', { state: 'blocked', botName: 'Blocker', title: '待确认任务' }),
+      makeItem('waiting-row', { state: 'waiting', botName: 'Waiter', title: '等待中任务' }),
+      makeItem('working-row', { state: 'working', botName: 'Worker', title: '进行中任务' })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const groups = app.card.querySelectorAll('.card-group')
+    expect(groups.map((group) => group.getAttribute('data-group'))).toEqual(['needs', 'waiting', 'working'])
+    const needs = groups.find((group) => group.getAttribute('data-group') === 'needs')!
+    const waiting = groups.find((group) => group.getAttribute('data-group') === 'waiting')!
+    expect(needs.querySelectorAll('.row').map((row) => row.getAttribute('data-id'))).toEqual(['blocked-row'])
+    expect(waiting.querySelectorAll('.row').map((row) => row.getAttribute('data-id'))).toEqual(['waiting-row'])
+    expect(waiting.getAttribute('data-collapsed')).toBeNull()
+    expect(waiting.querySelector('.card-group-body')!.hidden).toBe(false)
+    expect(waiting.querySelector('.card-group-title')?.textContent).toBe('等待中')
+    expect(app.card.querySelector('.card-summary')?.textContent).toContain('待确认 1')
+    expect(app.card.querySelector('.card-summary')?.textContent).toContain('等待中 1')
+
+    // Only the blocked slot carries the needs-you warning badge; waiting stays neutral.
+    const slotFor = (id: string) =>
+      app.capsule.querySelectorAll('.slot').find((slot) => slot.getAttribute('data-id') === id)!
+    expect(slotFor('blocked-row').querySelector('.badge')).not.toBeNull()
+    expect(slotFor('waiting-row').querySelector('.badge')).toBeNull()
+
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    expect(css).toContain('.row[data-state="waiting"] .row-state-bar {')
+    expect(css).toContain('background: var(--dim);')
+    expect(css).toContain('.slot[data-state="waiting"] .ring-arc {')
+  })
+})
+
+describe('helper app.js Issue #47 grouped click-expand card and inline row details', () => {
+  it('groups rows by status in needs-you -> working -> done/failed order with finished collapsed by default', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('w1', { state: 'working', workspaceName: '项目 A', title: '进行中任务' }),
+      makeItem('d1', { state: 'done', workspaceName: '项目 B', title: '完成任务' }),
+      makeItem('n1', { state: 'blocked', workspaceName: '项目 C', title: '待确认任务' }),
+      makeItem('f1', { state: 'failed', workspaceName: '项目 D', title: '失败任务' })
+    ]
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const groups = app.card.querySelectorAll('.card-group')
+    expect(groups.map((group) => group.getAttribute('data-group'))).toEqual(['needs', 'working', 'finished'])
+    expect(groups.map((group) => group.querySelector('.card-group-count')?.textContent)).toEqual(['1', '1', '2'])
+    expect(groups[0].querySelector('.row')?.getAttribute('data-id')).toBe('n1')
+    expect(groups[1].querySelector('.row')?.getAttribute('data-id')).toBe('w1')
+
+    const finished = groups[2]
+    const finishedBody = finished.querySelector('.card-group-body')!
+    expect(finishedBody.hidden).toBe(true)
+    expect(finished.getAttribute('data-collapsed')).toBe('true')
+    const toggle = finished.querySelector('.card-group-toggle')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+
+    // Clicking the group header expands the finished group with both rows.
+    toggle.dispatch('click', { stopPropagation(): void {} })
+    const expandedGroups = app.card.querySelectorAll('.card-group')
+    const expandedFinished = expandedGroups.find((group) => group.getAttribute('data-group') === 'finished')!
+    expect(expandedFinished.getAttribute('data-collapsed')).toBe('false')
+    expect(expandedFinished.querySelector('.card-group-body')!.hidden).toBe(false)
+    expect(
+      expandedFinished.querySelectorAll('.row').map((row) => row.getAttribute('data-id'))
+    ).toEqual(['d1', 'f1'])
+  })
+
+  it('shows full project name, single-line task title and inline secondary details under the hovered row', () => {
+    const app = bootApp()
+    const longProject = '一个非常非常长的示例项目名称-用于验证完整显示而不被省略号截断'
+    const item = makeItem('detail-row', {
+      state: 'working',
+      workspaceName: longProject,
+      title: '任务标题',
+      subtitle: '最近一条消息摘要',
+      botName: 'WorkerBot',
+      hostLabel: 'server-a',
+      messageCount: 3,
+      tokens: 5200
+    })
+    app.applyState(itemsPayload(app, [item], { expanded: true, visible: true }))
+    const row = app.card.querySelector('.row')!
+    expect(row.querySelector('.row-project')?.textContent).toBe(longProject)
+    expect(row.querySelector('.row-title')?.textContent).toBe('任务标题')
+    const detail = row.querySelector('.row-detail')!
+    expect(detail).not.toBeNull()
+    expect(detail.hidden).toBe(true)
+
+    row.dispatch('mouseenter', {})
+    expect(detail.hidden).toBe(false)
+    const detailValues = detail
+      .querySelectorAll('.row-detail-value')
+      .map((node) => node.textContent)
+    expect(detailValues).toContain(longProject)
+    expect(detailValues).toContain('最近一条消息摘要')
+    expect(detailValues).toContain('server-a')
+    const detailMeta = detail.querySelector('.row-meta')?.textContent ?? ''
+    expect(detailMeta).toContain('3 条消息')
+    expect(detailMeta).toContain('Token 5.2k')
+
+    row.dispatch('mouseleave', {})
+    expect(detail.hidden).toBe(true)
+
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    // Project names wrap in full; task titles stay single-line with ellipsis.
+    const projectRule = css.slice(css.indexOf('.row-project {'), css.indexOf('.row-project {') + 260)
+    expect(projectRule).toContain('white-space: normal;')
+    expect(projectRule).toContain('overflow-wrap: anywhere;')
+    expect(projectRule).not.toContain('text-overflow: ellipsis')
+    const titleRule = css.slice(css.indexOf('.row-title {'), css.indexOf('.row-title {') + 200)
+    expect(titleRule).toContain('white-space: nowrap;')
+    expect(titleRule).toContain('text-overflow: ellipsis;')
+    // Card has a fixed 360–400px width and fixed height with internal scrolling.
+    expect(css).toContain('width: var(--card-width, 380px);')
+    expect(css).toContain('height: var(--card-height, 480px);')
+    expect(css).toContain('overflow-y: auto;')
+  })
+
+  it('keeps the card fixed while inline details expand and clamps the list scroll', () => {
+    const app = bootApp()
+    const items = Array.from({ length: 8 }, (_, index) =>
+      makeItem(`row-${index}`, { state: 'working', workspaceName: `项目 ${index}`, title: `任务 ${index}`, subtitle: '摘要' })
+    )
+    app.applyState(itemsPayload(app, items, { expanded: true, visible: true }))
+    const list = app.card.querySelector('.card-list')!
+    list.scrollHeight = 1000
+    list.clientHeight = 300
+    list.scrollTop = 720
+    const cardNode = app.card
+    const row = app.card.querySelectorAll('.row')[0]!
+    row.dispatch('mouseenter', {})
+    // The same card/list nodes remain mounted, card metrics are untouched and
+    // the scroll position is clamped instead of moving the card.
+    expect(app.card).toBe(cardNode)
+    expect(app.card.querySelector('.card-list')).toBe(list)
+    expect(list.scrollTop).toBeLessThanOrEqual(700)
+    expect(row.querySelector('.row-detail')!.hidden).toBe(false)
   })
 })
 
@@ -2468,8 +2638,8 @@ describe('helper app.js embedded 4-language UI dictionary', () => {
 
   const expectations = {
     en: {
-      summary: 'Active 2 · Needs you 1 · Unread done 1',
-      clearAll: 'Clear all',
+      summary: 'In progress 1 · Needs you 1 · Done 1',
+      clearAll: 'Mark all read',
       empty: 'No tasks in progress',
       botOff: 'Bot monitoring is off (informational only; Agent tasks are unaffected)',
       toast: 'Done',
@@ -2478,8 +2648,8 @@ describe('helper app.js embedded 4-language UI dictionary', () => {
       overflow: '2 more; click to expand all details'
     },
     'zh-CN': {
-      summary: '进行中 2 · 需要你 1 · 未读完成 1',
-      clearAll: '全部清除',
+      summary: '进行中 1 · 待确认 1 · 已完成 1',
+      clearAll: '全部已读',
       empty: '暂无进行中的任务',
       botOff: 'Bot 监控已关闭（仅提示，不影响 Agent 任务）',
       toast: '已完成',
@@ -2488,8 +2658,8 @@ describe('helper app.js embedded 4-language UI dictionary', () => {
       overflow: '还有 2 项，点击展开全部详情'
     },
     ko: {
-      summary: '진행 중 2 · 확인 필요 1 · 미확인 완료 1',
-      clearAll: '모두 지우기',
+      summary: '진행 중 1 · 확인 필요 1 · 완료 1',
+      clearAll: '모두 읽음',
       empty: '진행 중인 작업이 없습니다',
       botOff: 'Bot 모니터링이 꺼져 있습니다(안내만 표시되며 Agent 작업에는 영향 없음)',
       toast: '완료됨',
@@ -2498,8 +2668,8 @@ describe('helper app.js embedded 4-language UI dictionary', () => {
       overflow: '2개 더 있음. 클릭하여 전체 상세 보기'
     },
     ja: {
-      summary: '実行中 2 · 要確認 1 · 未読の完了 1',
-      clearAll: 'すべてクリア',
+      summary: '進行中 1 · 要確認 1 · 完了 1',
+      clearAll: 'すべて既読',
       empty: '進行中のタスクはありません',
       botOff: 'Bot 監視はオフです（表示のみで Agent タスクには影響しません）',
       toast: '完了',
@@ -2571,8 +2741,8 @@ describe('helper app.js embedded 4-language UI dictionary', () => {
         })
       })
       app.applyState(payload)
-      expect(app.card.querySelector('.card-summary')?.textContent).toBe('未读完成 1')
-      expect(app.card.querySelector('.clear-all')?.textContent).toBe('全部清除')
+      expect(app.card.querySelector('.card-summary')?.textContent).toBe('进行中 0 · 待确认 0 · 已完成 1')
+      expect(app.card.querySelector('.clear-all')?.textContent).toBe('全部已读')
       expect(app.card.querySelector('.card-foot')?.textContent).toContain('Bot 监控已关闭')
     }
   })
@@ -2626,7 +2796,7 @@ describe('helper app.js language metadata, plurals and dictionary alignment', ()
       expanded: true,
       snapshot: { items: [makeItem('solo')] }
     }))
-    expect(app.card.querySelector('.card-summary')?.textContent).toBe('1 item')
+    expect(app.card.querySelector('.card-summary')?.textContent).toBe('In progress 1 · Needs you 0 · Done 0')
     expect(app.window.__agentIsland.t('overflowMore', { count: undefined })).toBe(
       ' more; click to expand all details'
     )
@@ -2902,18 +3072,20 @@ describe('capsule render signature completeness on shared UI', () => {
 
   it('updates fallback mode when kind changes and background when avatarBg changes', () => {
     const app = bootApp()
-    const base = { kind: 'agent', agent: 'zzcustomcli', title: 'Same Title' }
+    const base = { kind: 'bot', source: 'bot_item', botName: '例', title: 'Same Title' }
     app.applyState(snapshotPayload(app, [makeItem('kind-1', base)], 1))
     const initialSlot = app.capsule.querySelector('.slot')!
     const initialAvatar = initialSlot.querySelector('.avatar')!
-    expect(initialAvatar.className).not.toContain('avatar-bot-fallback')
-    expect(initialSlot.querySelector('.avatar-glyph')?.innerHTML).not.toContain('bot-fallback-icon')
+    expect(initialAvatar.className).toContain('avatar-bot-fallback')
+    expect(initialSlot.querySelector('.avatar-glyph')?.innerHTML).toContain('bot-fallback-icon')
 
-    app.applyState(snapshotPayload(app, [makeItem('kind-1', { ...base, kind: 'bot' })], 2))
+    // Adding remote server identity switches to the stable server-colour initial.
+    app.applyState(snapshotPayload(app, [makeItem('kind-1', { ...base, hostLabel: 'server-a' })], 2))
     const botSlot = app.capsule.querySelector('.slot')!
     const botAvatar = botSlot.querySelector('.avatar')!
-    expect(botAvatar.className).toContain('avatar-bot-fallback')
-    expect(botSlot.querySelector('.avatar-glyph')?.innerHTML).toContain('bot-fallback-icon')
+    expect(botAvatar.className).toContain('avatar-remote-initial')
+    expect(botAvatar.querySelector('.avatar-glyph')?.textContent).toBe('例')
+    expect(botAvatar.style.backgroundColor).toMatch(/^#[0-9a-f]{6}$/)
 
     expect(app.window.__agentIsland.setAvatar('custom:bg', SAFE_PNG_URI)).toBe(true)
     const withBg = (bg: string): Record<string, unknown> =>
@@ -2926,8 +3098,8 @@ describe('capsule render signature completeness on shared UI', () => {
 
   it('has no colon or pipe delimiter collisions in capsule slot labels', () => {
     const app = bootApp()
-    const item = (agent: string, title: string, seq: number): Record<string, unknown> =>
-      makeItem('delim-1', { kind: 'agent', agent, title, state: 'working', unread: false })
+    const item = (name: string, title: string, seq: number): Record<string, unknown> =>
+      makeItem('delim-1', { kind: 'bot', source: 'bot_item', botName: name, title, state: 'working', unread: false })
     app.applyState(snapshotPayload(app, [item('A:B', 'C|D', 1)], 1))
     const before = app.capsule.querySelector('.slot')!
     expect(before.getAttribute('aria-label')).toBe('A:B · C|D')

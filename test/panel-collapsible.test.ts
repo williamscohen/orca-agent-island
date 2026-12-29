@@ -404,7 +404,7 @@ function makeHelper(overrides: Partial<HelperStatusView> = {}): HelperStatusView
     phase: 'running',
     platform: 'darwin-arm64',
     supported: true,
-    version: '0.2.3',
+    version: '0.2.4',
     binaryPath: '/Applications/Agent Island Helper',
     source: 'cache',
     cached: true,
@@ -414,7 +414,7 @@ function makeHelper(overrides: Partial<HelperStatusView> = {}): HelperStatusView
     running: true,
     pid: 4242,
     readyAt: 1_700_000_000_000,
-    helperVersion: '0.2.3',
+    helperVersion: '0.2.4',
     lastError: null,
     summary: '运行中',
     ...overrides
@@ -424,17 +424,18 @@ function makeHelper(overrides: Partial<HelperStatusView> = {}): HelperStatusView
 function makeItem(id: string, state: IslandItemView['state'], unread = false): IslandItemView {
   return {
     id,
-    kind: 'agent',
-    source: 'terminal',
+    kind: 'bot',
+    source: 'bot_item',
     state,
     unread,
     title: `Task ${id}`,
+    botName: `Bot ${id}`,
     agent: 'codex',
     workspaceName: 'Demo Workspace',
     startedAt: 1_700_000_000_000,
     updatedAt: 1_700_000_100_000,
     elapsedMs: 60_000,
-    target: { type: 'terminal', terminalId: `term-${id}` }
+    target: { type: 'bot_chat', bot: `Bot ${id}`, chatId: `chat-${id}` }
   }
 }
 
@@ -475,7 +476,7 @@ function makeState(
     degradedReason: null,
     protocolVersion: 1,
     platform: 'darwin-arm64',
-    helperVersion: '0.2.3',
+    helperVersion: '0.2.4',
     customPosition: null,
     ...overrides
   }
@@ -599,7 +600,7 @@ describe('1. defaults, persistence whitelist and storage exception fallback', ()
     expect(sectionState('helper')).toMatchObject({ expanded: false, hidden: true })
     expect(sectionState('overview').summary.textContent).toBe('2 个条目 · 待确认 0')
     expect(sectionState('settings').summary.textContent).toBe('已开启 · 80%')
-    expect(sectionState('helper').summary.textContent).toBe('运行中 · v0.2.3')
+    expect(sectionState('helper').summary.textContent).toBe('运行中 · v0.2.4')
     expect(sectionState('helper').toggle.getAttribute('aria-label')).toContain('展开')
   })
 
@@ -958,7 +959,8 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
     expect(sectionState('helper').section.getAttribute('data-tone')).toBe('neutral')
     expect(sectionState('helper').section.getAttribute('data-attention')).toBe('false')
 
-    // Unsupported platforms are treated as an error (danger + expanded once).
+    // Unsupported/missing helpers start collapsed with the Issue #49
+    // not-installed reminder and an inline install action in the header.
     resetPanelCollapsibleState()
     resetItemsSlotState()
     mountPanel(
@@ -972,8 +974,13 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
         })
       })
     )
-    expect(sectionState('helper').expanded).toBe(true)
-    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
+    expect(sectionState('helper').expanded).toBe(false)
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('warning')
+    expect(sectionState('helper').summary.textContent).toBe('未安装 Helper')
+    const installAction = sectionState('helper').section.querySelector('[data-helper-install-action]')!
+    expect(installAction.hidden).toBe(false)
+    expect(installAction.textContent).toBe('下载并启用')
+    expect(installAction.getAttribute('data-action')).toBe('helper-download')
 
     resetPanelCollapsibleState()
     resetItemsSlotState()
@@ -990,9 +997,72 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
         })
       })
     )
-    expect(sectionState('helper').expanded).toBe(true)
-    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('danger')
+    expect(sectionState('helper').section.getAttribute('data-tone')).toBe('warning')
+    expect(sectionState('helper').summary.textContent).toBe('未安装 Helper')
     expect(sectionState('helper').section.getAttribute('data-attention')).toBe('true')
+  })
+
+  it('starts with a collapsed Helper section first, remembers manual expansion and shows the install entry', () => {
+    resetPanelCollapsibleState()
+    resetItemsSlotState()
+    const notInstalled = makeState({
+      degraded: true,
+      helper: makeHelper({
+        phase: 'idle',
+        running: false,
+        supported: true,
+        source: 'none',
+        binaryPath: null,
+        cached: false,
+        helperVersion: null,
+        manifestReady: false,
+        manifestDigest: null,
+        summary: '未下载'
+      })
+    })
+    mountPanel(notInstalled)
+    const sectionIds = fakeDoc
+      .querySelectorAll('.panel-section')
+      .map((el) => el.getAttribute('data-section-id'))
+    expect(sectionIds[0]).toBe('helper')
+    expect(sectionIds).toEqual(['helper', 'overview', 'settings'])
+    const helper = sectionState('helper')
+    expect(helper.expanded).toBe(false)
+    expect(helper.body.hidden).toBe(true)
+    expect(helper.section.getAttribute('data-tone')).toBe('warning')
+    expect(helper.summary.textContent).toBe('未安装 Helper')
+    const action = helper.section.querySelector('[data-helper-install-action]')!
+    expect(action.hidden).toBe(false)
+    expect(action.textContent).toBe('下载并启用')
+    // The existing download button inside the expanded body remains available.
+    expect(fakeDoc.querySelector('#helper-card [data-action="helper-download"]')).not.toBeNull()
+    // Clicking the header toggles the section and remembers the manual choice.
+    handleCollapsibleClick(helper.toggle as unknown as HTMLElement)
+    expect(sectionState('helper').expanded).toBe(true)
+    pushState({ ...notInstalled, generatedAt: notInstalled.generatedAt + 1000 })
+    expect(sectionState('helper').expanded).toBe(true)
+
+    // Installed + running keeps the existing running/version header without the install action.
+    storageMock.store.clear()
+    resetPanelCollapsibleState()
+    resetItemsSlotState()
+    mountPanel(
+      makeState({
+        helper: makeHelper({
+          phase: 'running',
+          running: true,
+          helperVersion: '0.2.4',
+          source: 'cache',
+          binaryPath: '/Applications/Agent Island Helper',
+          summary: '运行中'
+        })
+      })
+    )
+    const running = sectionState('helper')
+    expect(running.expanded).toBe(false)
+    expect(running.section.getAttribute('data-tone')).toBe('neutral')
+    expect(running.summary.textContent).toBe('运行中 · v0.2.4')
+    expect(running.section.querySelector('[data-helper-install-action]')!.hidden).toBe(true)
   })
 
   it('focus-helper expands first then scrolls smooth, respects reduced motion, and no-ops without target DOM', () => {
@@ -1217,6 +1287,44 @@ function serializedPanelContainsUnescapedMarkup(): boolean {
   }
   return visit(parserTree)
 }
+
+describe('terminal Agent reference group (Issue #45)', () => {
+  it('keeps agent rows in a collapsed-by-default group and toggles it open without touching Bot groups', () => {
+    const agent: IslandItemView = {
+      ...makeItem('agent-1', 'working'),
+      kind: 'agent',
+      source: 'terminal',
+      botName: undefined,
+      target: { type: 'terminal', terminalId: 'term-agent-1' }
+    }
+    const state = makeState({
+      items: [makeItem('bot-1', 'working'), agent]
+    })
+    mountPanel(state)
+    const group = fakeDoc.querySelector('.group[data-group="agents"]')!
+    expect(group).not.toBeNull()
+    const toggle = group.querySelector('[data-group-toggle="agents"]')!
+    const body = group.querySelector('.group-body')!
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(body.hidden).toBe(true)
+    expect(group.querySelector('[data-item-id="agent-1"]')).not.toBeNull()
+    expect(fakeDoc.querySelector('.group[data-group="working"] [data-item-id="bot-1"]')).not.toBeNull()
+    expect(group.querySelector('[data-item-id="bot-1"]')).toBeNull()
+    expect(itemsSlotSnapshotState().snapshots.map((row) => [row.id, row.group])).toEqual([
+      ['bot-1', 'working'],
+      ['agent-1', 'agents']
+    ])
+
+    handleCollapsibleClick(toggle as unknown as HTMLElement)
+    expect(fakeDoc.querySelector('.group[data-group="agents"] .group-body')!.hidden).toBe(false)
+    expect(
+      fakeDoc.querySelector('.group[data-group="agents"] [data-group-toggle="agents"]')!.getAttribute('aria-expanded')
+    ).toBe('true')
+    // A later state push keeps the user's expanded preference.
+    pushState({ ...state, generatedAt: state.generatedAt + 1000 })
+    expect(fakeDoc.querySelector('.group[data-group="agents"] .group-body')!.hidden).toBe(false)
+  })
+})
 
 describe('advanced helper path sub-section auto-open behavior', () => {
   it('auto-opens when a custom path is configured or custom path errors, and toggles locally', () => {

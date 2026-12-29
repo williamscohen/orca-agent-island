@@ -39,7 +39,7 @@ function helper(): HelperStatusView {
     phase: 'running',
     platform: 'win32-x64',
     supported: true,
-    version: '0.2.3',
+    version: '0.2.4',
     binaryPath: null,
     source: 'cache',
     cached: true,
@@ -49,7 +49,7 @@ function helper(): HelperStatusView {
     running: true,
     pid: 42,
     readyAt: 1,
-    helperVersion: '0.2.3',
+    helperVersion: '0.2.4',
     lastError: null,
     summary: '运行中'
   }
@@ -57,18 +57,19 @@ function helper(): HelperStatusView {
 
 function item(): IslandItemView {
   return {
-    id: 'agent:w:t',
-    kind: 'agent',
-    source: 'terminal',
+    id: 'bot:item:worker:1',
+    kind: 'bot',
+    source: 'bot_item',
     state: 'working',
     unread: false,
     title: 'Task',
+    botName: 'worker',
     agent: 'codex',
     workspaceName: 'repo',
     startedAt: 1,
     updatedAt: 2,
     elapsedMs: 1000,
-    target: { type: 'terminal', terminalId: 't' }
+    target: { type: 'bot_chat', bot: 'worker', chatId: 'chat-1' }
   }
 }
 
@@ -104,7 +105,7 @@ function state(language: UiLanguage, items: IslandItemView[] = [item()]): Island
     degradedReason: null,
     protocolVersion: 1,
     platform: 'win32-x64',
-    helperVersion: '0.2.3',
+    helperVersion: '0.2.4',
     customPosition: null
   }
 }

@@ -406,6 +406,10 @@ impl MacApp {
     fn apply_layout_state(&mut self, layout: &LayoutState) {
         self.engine.set_card_side(layout.card_side);
         self.engine.set_edge_pads(layout.pads);
+        self.engine.set_card_size(
+            layout.card_local.width.round() as i32,
+            layout.card_local.height.round() as i32,
+        );
         self.engine
             .set_capsule_offsets(layout.capsule_offset_x, layout.capsule_offset_y);
         self.capsule_local = layout.capsule_local;

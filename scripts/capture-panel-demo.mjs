@@ -208,14 +208,156 @@ function makeCartoonAvatarDataUri() {
 // Demo data (fictional names only)
 // ---------------------------------------------------------------------------
 
-function panelItems() {
+function botDemoItems() {
   const now = DEMO_NOW;
+  const shared = {
+    startedAt: now - 180000,
+    updatedAt: now - 18000,
+    elapsedMs: 18000
+  };
   return [
+    {
+      id: 'bot:item:示例Bot:1',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'blocked',
+      unread: false,
+      title: '核对示例发布清单',
+      subtitle: 'Bot · 示例 Bot · #1',
+      botName: '示例 Bot',
+      avatarKey: BOT_AVATAR_KEY,
+      avatarBg: '#fde68a',
+      workspaceName: '示例项目 Alpha',
+      itemNumber: 1,
+      tokens: 12345,
+      messageCount: 6,
+      question: '是否继续执行示例发布步骤？',
+      ...shared,
+      target: { type: 'bot_chat', bot: '示例 Bot', chatId: 'demo-chat-1' }
+    },
+    {
+      id: 'bot:item:示例Bot:2',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'waiting',
+      unread: false,
+      title: '等待示例接口字段确认',
+      subtitle: 'Bot · 示例 Bot · #2',
+      botName: '示例 Bot',
+      avatarEmoji: '🛰️',
+      workspaceName: '示例项目 Beta',
+      itemNumber: 2,
+      tokens: 8420,
+      messageCount: 4,
+      question: '等待其他示例 Bot 返回字段清单。',
+      ...shared,
+      updatedAt: now - 42000,
+      elapsedMs: 42000,
+      target: { type: 'bot_chat', bot: '示例 Bot', chatId: 'demo-chat-2' }
+    },
+    {
+      id: 'bot:item:示例文档:3',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: '整理示例公开文档大纲并校对链接',
+      subtitle: 'Bot · 示例文档 · #3',
+      botName: '示例文档',
+      avatarKey: BOT_AVATAR_KEY,
+      avatarBg: '#bfe5c8',
+      workspaceName: '示例项目 Alpha-完整长项目名称用于验证换行显示',
+      itemNumber: 3,
+      tokens: 8300,
+      messageCount: 3,
+      ...shared,
+      target: { type: 'bot_chat', bot: '示例文档', chatId: 'demo-chat-3' }
+    },
+    {
+      id: 'bot:item:远程示例:4',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: '远程示例任务：检查示例部署',
+      subtitle: '远程示例服务器 · Bot · #4',
+      botName: '远程示例',
+      hostLabel: '示例远程服务器 A',
+      workspaceName: '示例远程项目 Delta',
+      itemNumber: 4,
+      tokens: 5240,
+      messageCount: 2,
+      ...shared,
+      target: { type: 'bot_chat', bot: '远程示例', chatId: 'demo-chat-4', environment: 'demo-server-a' }
+    },
+    {
+      id: 'bot:item:远程助手:5',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: '远程示例任务：生成示例报告',
+      subtitle: '远程示例服务器 · Bot · #5',
+      botName: '远程助手',
+      hostLabel: '示例远程服务器 B',
+      workspaceName: '示例远程项目 Epsilon',
+      itemNumber: 5,
+      tokens: 3210,
+      messageCount: 2,
+      ...shared,
+      target: { type: 'bot_chat', bot: '远程助手', chatId: 'demo-chat-5', environment: 'demo-server-b' }
+    },
+    {
+      id: 'bot:item:示例 Bot:6',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'done',
+      unread: true,
+      title: '汇总本周示例待办',
+      subtitle: 'Bot · 示例 Bot · #6',
+      botName: '示例 Bot',
+      avatarKey: BOT_AVATAR_KEY,
+      avatarBg: '#fde68a',
+      workspaceName: '示例项目 Alpha',
+      itemNumber: 6,
+      tokens: 6100,
+      messageCount: 4,
+      ...shared,
+      updatedAt: now - 30000,
+      finishedAt: now - 30000,
+      elapsedMs: 42000,
+      target: { type: 'bot_chat', bot: '示例 Bot', chatId: 'demo-chat-6' }
+    },
+    {
+      id: 'bot:item:示例巡检:7',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'failed',
+      unread: false,
+      title: '示例巡检任务失败重试',
+      subtitle: 'Bot · 示例巡检 · #7',
+      botName: '示例巡检',
+      avatarEmoji: '🧪',
+      workspaceName: '示例项目 Gamma',
+      itemNumber: 7,
+      tokens: 1200,
+      messageCount: 1,
+      ...shared,
+      updatedAt: now - 60000,
+      finishedAt: now - 60000,
+      elapsedMs: 30000,
+      target: { type: 'bot_chat', bot: '示例巡检', chatId: 'demo-chat-7' }
+    }
+  ];
+}
+
+function panelItems() {
+  const agents = [
     {
       id: 'agent:demo-ws-1:demo-term-1',
       kind: 'agent',
       source: 'terminal',
-      state: 'blocked',
+      state: 'working',
       unread: false,
       title: '检查示例发布清单',
       subtitle: '示例项目 Alpha',
@@ -226,75 +368,31 @@ function panelItems() {
       sessionId: 'demo-session-1',
       tokens: 12345,
       messageCount: 6,
-      startedAt: now - 180000,
-      updatedAt: now - 18000,
+      startedAt: DEMO_NOW - 180000,
+      updatedAt: DEMO_NOW - 18000,
       elapsedMs: 18000,
-      question: '是否继续执行示例发布步骤？',
       target: { type: 'terminal', workspaceId: 'demo-ws-1', terminalId: 'demo-term-1' }
     },
     {
-      id: 'agent:demo-ws-2:demo-term-2',
-      kind: 'agent',
-      source: 'terminal',
-      state: 'waiting',
-      unread: false,
-      title: '等待示例接口字段确认',
-      subtitle: '示例项目 Beta',
-      agent: 'Codex',
-      workspaceId: 'demo-ws-2',
-      workspaceName: '示例项目 Beta',
-      terminalId: 'demo-term-2',
-      sessionId: 'demo-session-2',
-      tokens: 8420,
-      messageCount: 4,
-      startedAt: now - 240000,
-      updatedAt: now - 42000,
-      elapsedMs: 42000,
-      question: '请确认示例接口的字段顺序是否沿用旧版。',
-      target: { type: 'workspace', workspaceId: 'demo-ws-2' }
-    },
-    {
-      id: 'agent:demo-ws-1:demo-term-3',
+      id: 'agent:demo-ws-2:demo-term-3',
       kind: 'agent',
       source: 'terminal',
       state: 'working',
       unread: false,
       title: '整理公开文档大纲',
-      subtitle: '示例项目 Alpha',
+      subtitle: '示例项目 Beta',
       agent: 'DeepSeek',
       avatarKey: 'brand:dsh',
-      workspaceId: 'demo-ws-1',
-      workspaceName: '示例项目 Alpha',
+      workspaceId: 'demo-ws-2',
+      workspaceName: '示例项目 Beta',
       terminalId: 'demo-term-3',
       sessionId: 'demo-session-3',
       tokens: 8300,
       messageCount: 3,
-      startedAt: now - 65000,
-      updatedAt: now - 2000,
+      startedAt: DEMO_NOW - 65000,
+      updatedAt: DEMO_NOW - 2000,
       elapsedMs: 65000,
-      target: { type: 'terminal', workspaceId: 'demo-ws-1', terminalId: 'demo-term-3' }
-    },
-    {
-      id: 'agent:demo-ws-2:demo-term-5',
-      kind: 'agent',
-      source: 'terminal',
-      state: 'working',
-      unread: false,
-      title: '复核示例迁移脚本',
-      subtitle: '示例项目 Beta',
-      agent: 'Hermes',
-      avatarKey: 'brand:hermes',
-      avatarBg: '#f8fafc',
-      workspaceId: 'demo-ws-2',
-      workspaceName: '示例项目 Beta',
-      terminalId: 'demo-term-5',
-      sessionId: 'demo-session-5',
-      tokens: 5240,
-      messageCount: 2,
-      startedAt: now - 48000,
-      updatedAt: now - 5000,
-      elapsedMs: 48000,
-      target: { type: 'terminal', workspaceId: 'demo-ws-2', terminalId: 'demo-term-5' }
+      target: { type: 'terminal', workspaceId: 'demo-ws-2', terminalId: 'demo-term-3' }
     },
     {
       id: 'agent:demo-ws-3:demo-term-4',
@@ -312,45 +410,26 @@ function panelItems() {
       sessionId: 'demo-session-4',
       tokens: 6100,
       messageCount: 4,
-      startedAt: now - 120000,
-      updatedAt: now - 30000,
-      finishedAt: now - 30000,
+      startedAt: DEMO_NOW - 120000,
+      updatedAt: DEMO_NOW - 30000,
+      finishedAt: DEMO_NOW - 30000,
       elapsedMs: 42000,
       target: { type: 'workspace', workspaceId: 'demo-ws-3' }
-    },
-    {
-      id: 'bot:chat:demo-chat-1',
-      kind: 'bot',
-      source: 'bot_chat',
-      state: 'done',
-      unread: true,
-      title: '汇总本周示例待办',
-      subtitle: '示例 Bot 会话',
-      botName: '示例 Bot',
-      avatarKey: BOT_AVATAR_KEY,
-      avatarBg: '#fde68a',
-      itemNumber: 2,
-      tokens: 0,
-      messageCount: 2,
-      startedAt: now - 90000,
-      updatedAt: now - 30000,
-      finishedAt: now - 30000,
-      elapsedMs: 1200,
-      target: { type: 'bot_chat', bot: '示例 Bot', chatId: 'demo-chat-1' }
     }
   ];
+  return [...botDemoItems(), ...agents];
 }
 
 function panelState(theme, avatars, manifestDigest) {
   const items = panelItems();
   const counts = {
-    working: 2,
-    blocked: 1,
-    waiting: 1,
-    done: 2,
-    failed: 0,
-    unreadDone: 2,
-    needsYou: 2,
+    working: items.filter((item) => item.state === 'working').length,
+    blocked: items.filter((item) => item.state === 'blocked').length,
+    waiting: items.filter((item) => item.state === 'waiting').length,
+    done: items.filter((item) => item.state === 'done').length,
+    failed: items.filter((item) => item.state === 'failed').length,
+    unreadDone: items.filter((item) => item.unread && (item.state === 'done' || item.state === 'failed')).length,
+    needsYou: items.filter((item) => item.state === 'blocked').length,
     total: items.length
   };
   return {
@@ -368,11 +447,27 @@ function panelState(theme, avatars, manifestDigest) {
     counts,
     items,
     avatars,
+    remoteBots: [
+      {
+        key: 'bot:item:demo-server-a:远程示例',
+        name: '远程示例',
+        serverName: '示例远程服务器 A',
+        selector: 'demo-server-a',
+        hasOverride: false
+      },
+      {
+        key: 'bot:item:demo-server-b:远程助手',
+        name: '远程助手',
+        serverName: '示例远程服务器 B',
+        selector: 'demo-server-b',
+        hasOverride: false
+      }
+    ],
     helper: {
       phase: 'running',
       platform: 'win32-x64',
       supported: true,
-      version: '0.1.1',
+      version: '0.2.4',
       binaryPath: null,
       source: 'cache',
       cached: true,
@@ -382,9 +477,9 @@ function panelState(theme, avatars, manifestDigest) {
       running: true,
       pid: 4242,
       readyAt: DEMO_NOW - 600000,
-      helperVersion: '0.1.1',
+      helperVersion: '0.2.4',
       lastError: null,
-      summary: 'Helper 正在运行，负责绘制桌面悬浮岛。'
+      summary: '运行中'
     },
     botMonitor: {
       enabled: true,
@@ -401,102 +496,13 @@ function panelState(theme, avatars, manifestDigest) {
     degradedReason: null,
     protocolVersion: 1,
     platform: 'win32-x64',
-    helperVersion: '0.1.1'
+    helperVersion: '0.2.4'
   };
 }
 
 function helperItems() {
-  const now = DEMO_NOW;
-  return [
-    {
-      id: 'agent:demo-ws-1:demo-term-1',
-      kind: 'agent',
-      source: 'terminal',
-      state: 'blocked',
-      unread: false,
-      title: '检查示例发布清单',
-      agent: 'Claude',
-      workspaceId: 'demo-ws-1',
-      workspaceName: '示例项目 Alpha',
-      terminalId: 'demo-term-1',
-      sessionId: 'demo-session-1',
-      startedAt: now - 180000,
-      updatedAt: now - 18000,
-      elapsedMs: 18000,
-      target: { type: 'terminal', workspaceId: 'demo-ws-1', terminalId: 'demo-term-1' }
-    },
-    {
-      id: 'agent:demo-ws-1:demo-term-2',
-      kind: 'agent',
-      source: 'terminal',
-      state: 'working',
-      unread: false,
-      title: '核对示例接口字段',
-      agent: 'Codex',
-      workspaceId: 'demo-ws-1',
-      workspaceName: '示例项目 Alpha',
-      terminalId: 'demo-term-2',
-      sessionId: 'demo-session-2',
-      startedAt: now - 90000,
-      updatedAt: now - 3000,
-      elapsedMs: 42000,
-      target: { type: 'terminal', workspaceId: 'demo-ws-1', terminalId: 'demo-term-2' }
-    },
-    {
-      id: 'agent:demo-ws-2:demo-term-3',
-      kind: 'agent',
-      source: 'terminal',
-      state: 'working',
-      unread: false,
-      title: '整理公开文档大纲',
-      agent: 'DeepSeek',
-      avatarKey: 'brand:dsh',
-      workspaceId: 'demo-ws-2',
-      workspaceName: '示例项目 Beta',
-      terminalId: 'demo-term-3',
-      sessionId: 'demo-session-3',
-      startedAt: now - 65000,
-      updatedAt: now - 2000,
-      elapsedMs: 65000,
-      target: { type: 'terminal', workspaceId: 'demo-ws-2', terminalId: 'demo-term-3' }
-    },
-    {
-      id: 'agent:demo-ws-3:demo-term-4',
-      kind: 'agent',
-      source: 'terminal',
-      state: 'done',
-      unread: true,
-      title: '生成示例发布说明',
-      agent: 'Antigravity',
-      avatarKey: 'brand:antigravity',
-      workspaceId: 'demo-ws-3',
-      workspaceName: '示例工作室 Gamma',
-      terminalId: 'demo-term-4',
-      sessionId: 'demo-session-4',
-      startedAt: now - 120000,
-      updatedAt: now - 30000,
-      finishedAt: now - 30000,
-      elapsedMs: 42000,
-      target: { type: 'workspace', workspaceId: 'demo-ws-3' }
-    },
-    {
-      id: 'bot:chat:demo-chat-1',
-      kind: 'bot',
-      source: 'bot_chat',
-      state: 'done',
-      unread: true,
-      title: '汇总本周示例待办',
-      botName: '示例 Bot',
-      avatarKey: BOT_AVATAR_KEY,
-      avatarBg: '#fde68a',
-      itemNumber: 2,
-      startedAt: now - 90000,
-      updatedAt: now - 30000,
-      finishedAt: now - 30000,
-      elapsedMs: 1200,
-      target: { type: 'bot_chat', bot: '示例 Bot', chatId: 'demo-chat-1' }
-    }
-  ];
+  // Issue #45: the floating island only receives Bot rows.
+  return botDemoItems();
 }
 
 function helperCounts(items) {
@@ -507,7 +513,7 @@ function helperCounts(items) {
     done: items.filter((item) => item.state === 'done').length,
     failed: items.filter((item) => item.state === 'failed').length,
     unreadDone: items.filter((item) => item.unread && (item.state === 'done' || item.state === 'failed')).length,
-    needsYou: items.filter((item) => item.state === 'blocked' || item.state === 'waiting').length,
+    needsYou: items.filter((item) => item.state === 'blocked').length,
     total: items.length
   };
 }
@@ -516,7 +522,10 @@ function scaledMetrics(scale) {
   const ratio = scale / 0.8;
   const scaled = (base) => Math.max(1, Math.round(base * ratio));
   const cardScale = 0.85 + (scale - 0.8) * 0.6;
-  const cardDim = Math.max(1, Math.round(336 * cardScale));
+  const widthRatio = Math.max(0, Math.min(1, (scale - 0.6) / (1.3 - 0.6)));
+  const rawWidth = 360 + 40 * widthRatio;
+  const snapped = Math.round((rawWidth - 2) / 4) * 4 + 2;
+  const cardWidth = Math.max(362, Math.min(398, snapped));
   return {
     capsuleThickness: scaled(48),
     capsulePad: scaled(8),
@@ -527,8 +536,8 @@ function scaledMetrics(scale) {
     shadowPad: 16,
     cardGap: 6,
     edgeMargin: Math.max(1, Math.round(10 * scale)),
-    cardWidth: cardDim,
-    cardHeight: cardDim,
+    cardWidth,
+    cardHeight: 482,
     cardScale
   };
 }
@@ -675,6 +684,10 @@ function buildHelperHtml({ payload, avatars }) {
       window.__agentIsland.setAvatar(key, avatars[key]);
     });
     window.__agentIsland.applyState(payload);
+    var hoverRow = document.querySelector('.card-group[data-group="working"] .row');
+    if (hoverRow && typeof MouseEvent === 'function') {
+      hoverRow.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+    }
   }
 })();
 </script>`;
@@ -812,8 +825,10 @@ function iconPageHtml() {
 
 function sceneDarkHtml(helperSrc) {
   const scale = 1.4;
-  const shellW = 502;
-  const shellH = 418;
+  // Logical expanded window at 1.3 island scale (right dock, 7 Bot rows):
+  // 16 + 0 + card(398) + gap(6) + capsule(78) x 16 + 16 + max(capsule, card(482)).
+  const shellW = 498;
+  const shellH = 514;
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -923,7 +938,7 @@ function sceneDarkHtml(helperSrc) {
   </div>
   <div class="caption">
     <strong>深色主题 · 右侧竖向胶囊</strong>
-    <span>悬停详情卡向左展开 · 16px 阴影安全边距完整无裁切</span>
+    <span>点击展开的分组详情卡向左展开 · 16px 阴影安全边距完整无裁切</span>
   </div>
   <div class="island"><iframe src="${helperSrc}" title="Agent Island dark right dock"></iframe></div>
 </body>
@@ -932,8 +947,10 @@ function sceneDarkHtml(helperSrc) {
 
 function sceneLightHtml(helperSrc) {
   const scale = 1.36;
-  const shellW = 418;
-  const shellH = 502;
+  // Logical expanded window at 1.3 island scale (bottom dock, 7 Bot rows):
+  // 16 + 16 + max(capsule(439), card(398)) x 16 + 0 + capsule(78) + gap(6) + card(482).
+  const shellW = 480;
+  const shellH = 582;
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1038,7 +1055,7 @@ function sceneLightHtml(helperSrc) {
   </div>
   <div class="caption">
     <strong>浅色主题 · 底部横向胶囊</strong>
-    <span>卡片向上展开 · 16px 柔和阴影无裁切</span>
+    <span>点击展开的分组卡片向上展开 · 16px 柔和阴影无裁切</span>
   </div>
   <div class="island"><iframe src="${helperSrc}" title="Agent Island light bottom dock"></iframe></div>
 </body>
@@ -1409,8 +1426,8 @@ try {
   const helperLightSrc = pathToFileURL(helperLightPath).href;
 
   // 1. Real control panel, dark and light themes.
-  const manifestDigest = readManifestDigest();
-  console.log(`[assets] helper manifest digest (0.1.1 win32-x64): ${manifestDigest}`);
+  const manifestDigest = readManifestDigest('0.2.3');
+  console.log(`[assets] helper manifest digest (0.2.3 win32-x64 historical): ${manifestDigest}`);
   const consoleBytes = {};
   for (const theme of ['dark', 'light']) {
     const state = panelState(theme, panelAvatars, manifestDigest);

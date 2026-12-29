@@ -456,6 +456,10 @@ impl WinApp {
             let placement = place_detailed(edge, expanded, items, work, scale, ui_scale, position);
             self.engine.set_card_side(placement.card_side);
             self.engine.set_edge_pads(placement.pads);
+            self.engine.set_card_size(
+                placement.card_width.round() as i32,
+                placement.card_height.round() as i32,
+            );
             self.engine
                 .set_capsule_offsets(placement.capsule_offset_x, placement.capsule_offset_y);
             let rect = placement.rect;

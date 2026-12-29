@@ -2205,7 +2205,10 @@ export class AgentIslandRuntime {
       const historyWindowMs =
         CAPSULE_HISTORY_WINDOW_MS[this.settings.capsuleHistoryWindow] ??
         CAPSULE_HISTORY_WINDOW_MS['24h']
+      // Issue #45: the floating island and Helper only render Orca Bot rows.
+      // Terminal Agent rows stay in `state.items` for the console panel.
       const helperItems = state.items
+        .filter((item) => item.kind === 'bot')
         .filter((item) => {
           const active =
             item.state === 'working' || item.state === 'blocked' || item.state === 'waiting'

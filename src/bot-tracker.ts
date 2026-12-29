@@ -1269,7 +1269,7 @@ export class BotTracker {
       ok: error === null,
       bots: this.lastBotCount,
       remoteBots: this.lastRemoteBotCount,
-      needsYou: this.entries.filter(({ item }) => item.state === 'blocked' || item.state === 'waiting').length,
+      needsYou: this.entries.filter(({ item }) => item.state === 'blocked').length,
       items: this.entries.length,
       lastPolledAt: this.lastPolledAt,
       lastError: error,

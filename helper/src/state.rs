@@ -381,6 +381,7 @@ mod tests {
             avatar_key: None,
             avatar_bg: None,
             avatar_emoji: None,
+            host_label: None,
         }
     }
 

@@ -264,6 +264,10 @@ pub struct Item {
     pub avatar_bg: Option<String>,
     #[serde(rename = "avatarEmoji", skip_serializing_if = "Option::is_none")]
     pub avatar_emoji: Option<String>,
+    /// Remote server display name for paired Remote Orca Server Bot rows
+    /// (Issue #46: server-colour placeholder identity).
+    #[serde(rename = "hostLabel", skip_serializing_if = "Option::is_none")]
+    pub host_label: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -759,6 +763,7 @@ fn parse_item(v: &Value) -> Option<Item> {
     let avatar_key = parse_optional_avatar_text(map, "avatarKey", is_avatar_key)?;
     let avatar_bg = parse_optional_avatar_text(map, "avatarBg", is_avatar_bg)?;
     let avatar_emoji = parse_optional_avatar_text(map, "avatarEmoji", is_avatar_emoji)?;
+    let host_label = opt_text("hostLabel", MAX_NAME_CHARS)?;
 
     Some(Item {
         id,
@@ -786,6 +791,7 @@ fn parse_item(v: &Value) -> Option<Item> {
         avatar_key,
         avatar_bg,
         avatar_emoji,
+        host_label,
     })
 }
 
@@ -1259,13 +1265,13 @@ mod tests {
         let value: Value = serde_json::from_str(line.trim_end()).unwrap();
         assert_eq!(value["type"], "ready");
         assert_eq!(value["protocol"], 1);
-        assert_eq!(value["helperVersion"], "0.2.3");
+        assert_eq!(value["helperVersion"], "0.2.4");
         assert_eq!(value["platform"], "win32-x64");
         assert!(value["capabilities"].as_array().unwrap().len() <= MAX_CAPABILITIES);
         // Field order matches docs/protocol.md (serde_json::Value sorts keys,
         // so assert against the raw serialized line).
         assert!(line.starts_with(
-            r#"{"type":"ready","protocol":1,"helperVersion":"0.2.3","platform":"win32-x64","capabilities":["#
+            r#"{"type":"ready","protocol":1,"helperVersion":"0.2.4","platform":"win32-x64","capabilities":["#
         ));
     }
 
@@ -1684,5 +1690,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn decode_snapshot_parses_optional_host_label_for_remote_bot_placeholders() {
+        let line = r#"{"type":"snapshot","seq":1,"generatedAt":1.0,"counts":{"working":1,"blocked":0,"waiting":0,"done":0,"failed":0,"unreadDone":0,"needsYou":0,"total":1},"items":[{"id":"bot:item:server-a:RemoteAlpha:1","kind":"bot","source":"bot_item","state":"working","unread":false,"title":"Task","startedAt":1.0,"updatedAt":2.0,"elapsedMs":0.0,"hostLabel":"server-a"}]}"#;
+        let decoded = decode_worker_line(line.as_bytes()).expect("valid snapshot");
+        let WorkerMessage::Snapshot(snapshot) = decoded else {
+            panic!("expected snapshot");
+        };
+        assert_eq!(snapshot.items[0].host_label.as_deref(), Some("server-a"));
+        let encoded = serde_json::to_value(&snapshot.items[0]).unwrap();
+        assert_eq!(encoded["hostLabel"], "server-a");
+        // Malformed/overlong hostLabel is rejected as an invalid optional text field.
+        let bad = line.replace(r#""hostLabel":"server-a""#, r#""hostLabel":42"#);
+        assert!(decode_worker_line(bad.as_bytes()).is_err());
     }
 }

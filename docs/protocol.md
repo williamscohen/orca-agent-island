@@ -85,7 +85,7 @@
 | `seq` | 整数 ≥ 1 | 每个 Worker 生命周期内单调递增；Helper 应忽略比已见 `seq` 更旧的快照 |
 | `generatedAt` | epoch ms | 生成时间；Helper 用它推算运行中条目的已用时长 |
 | `counts` | `IslandCounts` | 见下 |
-| `items` | `IslandItemView[]` | 已按优先级排序（待确认 > 未读完工 > 未读失败 > 运行中 > 等待中 > 已读失败 > 已读完工） |
+| `items` | `IslandItemView[]` | 已按优先级排序（待确认/blocked > 等待中/waiting > 未读完工 > 未读失败 > 运行中 > 已读失败 > 已读完工）；v0.2.4（Issue #45）起 Worker 只向 Helper 下发 `kind === 'bot'` 的行，终端 Agent 行仅保留在控制台面板 |
 
 `IslandCounts`：
 
@@ -97,7 +97,7 @@
   done: number
   failed: number
   unreadDone: number // done + failed 中 unread 的数量
-  needsYou: number   // blocked + waiting
+  needsYou: number   // 仅 blocked（真正等待 Owner 确认）；waiting 单独计数（Issue #48）
   total: number
 }
 ```
@@ -131,6 +131,7 @@
   avatarKey?: string          // 1..128 字符，^[A-Za-z0-9:._-]+$；仅作本地头像映射键，不含 URL
   avatarBg?: string           // 严格 #rrggbb；不合法时忽略
   avatarEmoji?: string        // 最多 16 个 UTF-16 码元，不含控制字符
+  hostLabel?: string          // 远程服务器显示名；Helper 用它生成稳定的「服务器色 + Bot 首字母」占位头像（Issue #46）
 }
 ```
 
@@ -186,7 +187,7 @@ Bot 头像字段均由 Worker 的只读本地解析器填充（`src/bot-avatar.t
 | `key` | string | 与 `IslandItemView.avatarKey` 对应的头像键：1..128 字符，仅允许 `^[A-Za-z0-9:._-]+$` |
 | `dataUri` | string | 仅允许 `^data:image/(png\|webp);base64,[A-Za-z0-9+/=]+$`，总长度不超过 `220 * 1024` 字符；拒绝 SVG、HTTP(S)、javascript:、裸 data 与非 base64 负载 |
 
-Worker 侧 `HelperManager.setAvatars()` 只把通过校验的键值保留在内存映射中；同一 Helper 进程内每个唯一 `key -> dataUri` 仅写一次，进程重启或新进程启动后在 `ready` 时经 `flushState()` 全量补发；uri 变化时重新下发；更新目标集合时同步移除已不在目标集合中的 `sentAvatars` 记账，使被移出后又重新出现的键可以再次下发。Rust 侧 `SessionState` 以最多 128 条（`MAX_AVATARS = 128`）的表格保存头像，超过容量时优先淘汰未被当前 `snapshot.items` 引用的最旧项（其次才淘汰最旧项），`Engine` 以独立脚本 `window.__agentIsland.setAvatar(key, dataUri)` 增量注入并在页面重建或 `ready` 后重放，避免把 base64 头像塞进每次 `snapshot` 状态脚本。Helper UI 只接受校验通过的键与 PNG/WebP data URI；品牌头像分两类：10 个原版内联 SVG 图形（Claude、Codex、Copilot、OpenCode、Grok、Droid、Aider、Pi、OMP、Kilo）由面板/Helper 直接内联渲染，35 个原版 PNG 品牌标以 `avatarKey = 'brand:<key>'` 经既有 avatar 通道下发 data URI；`<img>` 加载失败或缺失时回退到 emoji / 品牌图标 / 首字母（Bot 与 Agent 条目均适用，品牌覆盖 Claude、Codex/OpenAI、DeepSeek `dsh`/`reasonix`、Antigravity `agy`、Gemini、Cursor、OpenCode、Hermes、Copilot、Kimi、Qwen 等 40+ Coding Agent，零 `xmlns`/网络）。PNG 品牌标在 dataUri 尚未到达时显示中性 pending 占位（稳定首字母，不绘制旧手绘图），到达后以 `object-fit: contain`、68% 尺寸居中放入中性圆底以防裁切（深色墨色 PNG 使用 `avatarBg = #f8fafc` 浅色圆底，其余使用柔和深色中性圆底）；Bot 真实头像（`mascot:`/`upload:`/`cartoon:`）仍保持全幅 `object-fit: cover`。Bot 名称到达后更新显示名。
+Worker 侧 `HelperManager.setAvatars()` 只把通过校验的键值保留在内存映射中；同一 Helper 进程内每个唯一 `key -> dataUri` 仅写一次，进程重启或新进程启动后在 `ready` 时经 `flushState()` 全量补发；uri 变化时重新下发；更新目标集合时同步移除已不在目标集合中的 `sentAvatars` 记账，使被移出后又重新出现的键可以再次下发。Rust 侧 `SessionState` 以最多 128 条（`MAX_AVATARS = 128`）的表格保存头像，超过容量时优先淘汰未被当前 `snapshot.items` 引用的最旧项（其次才淘汰最旧项），`Engine` 以独立脚本 `window.__agentIsland.setAvatar(key, dataUri)` 增量注入并在页面重建或 `ready` 后重放，避免把 base64 头像塞进每次 `snapshot` 状态脚本。Helper UI 只接受校验通过的键与 PNG/WebP data URI；品牌头像分两类：10 个原版内联 SVG 图形（Claude、Codex、Copilot、OpenCode、Grok、Droid、Aider、Pi、OMP、Kilo）由面板/Helper 直接内联渲染，35 个原版 PNG 品牌标以 `avatarKey = 'brand:<key>'` 经既有 avatar 通道下发 data URI；`<img>` 加载失败或缺失时回退到 emoji / 品牌图标 / 首字母（Bot 与 Agent 条目均适用，品牌覆盖 Claude、Codex/OpenAI、DeepSeek `dsh`/`reasonix`、Antigravity `agy`、Gemini、Cursor、OpenCode、Hermes、Copilot、Kimi、Qwen 等 40+ Coding Agent，零 `xmlns`/网络）。PNG 品牌标在 dataUri 尚未到达时显示中性 pending 占位（稳定首字母，不绘制旧手绘图），到达后以 `object-fit: contain`、68% 尺寸居中放入中性圆底以防裁切（深色墨色 PNG 使用 `avatarBg = #f8fafc` 浅色圆底，其余使用柔和深色中性圆底）；Bot 真实头像（`mascot:`/`upload:`/`cartoon:`）仍保持全幅 `object-fit: cover`。Bot 名称到达后更新显示名。v0.2.4（Issue #46）起，无手动覆盖且 `bot list` 未提供合法 `avatar`/`avatarColor` 的远程 Bot 在面板与 Helper 均显示稳定的「服务器色 + Bot 名首字母」占位头像（颜色由 server selector / `hostLabel` 的确定性哈希决定；`helper/src/ui/app.js` 与 `src/server-avatar.ts` 使用同一调色板与算法）；合法 `avatar`（如上游未来输出的 `mascot:T1` + `avatarColor`）与面板手动覆盖仍优先于占位。
 
 ### `theme`
 
@@ -300,7 +301,7 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 {
   "type": "ready",
   "protocol": 1,
-  "helperVersion": "0.2.3",
+  "helperVersion": "0.2.4",
   "platform": "win32-x64",
   "capabilities": ["dock", "focus", "dismiss", "visibility", "webview"]
 }
@@ -330,8 +331,8 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 - **零遥测**：协议消息只包含本机 Agent/Bot 状态，不携带机器标识、账号、路径之外的身份信息，也不向任何远端发送。
 - **Helper 输出字段**：`HelperMessage` 序列化为紧凑单行 JSON + `\n`；可选字段缺失时不输出（不输出 `null`）；Java/JSON 数值仅接受非负整数，`text` 等可选字符串若提供必须非空且满足长度上限（按 UTF-16 码元计数，与 JS `String.length` 一致）。`snapshot` 最多 200 条；`config.locale` v0.1 只接受 `zh-CN`；`config.language` 可选，仅接受 `en` / `zh-CN` / `ko` / `ja`，缺省或非法值回退为 `zh-CN`；`config.dockEdge` 只接受 `left` / `right` / `top` / `bottom`；`config.position` 只接受有限 `x`/`y` 或 `null`；`config.scale` 只接受 `0.6..=1.3`；`avatar` 的键与 PNG/WebP data URI 按上表严格校验。
 - **头像本地来源与安全**：Worker 只读扫描 `<home>/.orca/bots/*/bot.json`（最多单层 64 个目录、`lstat` 拒绝符号链接、路径包含检查、`bot.json <= 64 KiB`），mascot 资源只接受匹配 `<ID>-*.webp` 且不含 `-rim-`/`-cut-`、`<= 64 KiB`、WebP magic、非符号链接的普通文件；上传头像只接受同目录 `avatar.png`、`<= 160 KiB`、PNG magic、非符号链接的普通文件；资源目录优先级为 `process.resourcesPath` → CLI/可执行文件推导路径 → 系统安装默认路径。缓存按 `bot.json` 与资源文件的 mtime/size 失效。无效/超大/非法头像静默降级到 emoji/品牌图标/首字母，只记录不含 Bot 名称、ID 或本机路径的简短通用日志；外部/Bot 目录中的 SVG 永不读取或内嵌，内置品牌图标为两端源码内的静态常量 SVG（10 个）与构建期离线嵌入的本地 PNG data URI（35 个，≤16 KiB/个，`brand:<key>` 经既有 avatar 通道下发）。
-- **缩放与卡片侧 UI payload（Helper 内部）**：`ui.rs` 生成的状态脚本包含 `scale`、`metrics`（同一份 `ScaledMetrics` 同时用于布局窗口尺寸与 CSS 变量 `--capsule-thickness`、`--capsule-pad`、`--slot-size`、`--avatar-size`、`--badge-size`、`--card-width`、`--card-height`、`--card-gap`、`--shadow-pad` 等）、`position`、`language` 与 `cardSide`；0.8 参考比例下 `capsule_thickness=48`、`capsule_pad=8`、`slot=36`、`avatar=28`、`idle_slot=30`、`badge=13`、`shadow_pad=16`、`card_gap=6`、`card_width=card_height=286`；`shadow_pad` 固定为 16 逻辑像素而不随 `ui_scale` 缩小，内联 CSS 阴影最大传播范围（offset + blur）严格小于 16，且溢出按钮盒与 `--slot-size` 对齐。头像 data URI 不进入状态脚本，只通过独立的 `setAvatar` 脚本增量注入。
-- **WebView IPC（Helper 内部，不属于 Worker⇄Helper 协议）**：Helper 页面通过 `window.ipc.postMessage` 发送 JSON 命令 `ready / heartbeat / hover / pointer_press / drag_start / drag_end / jump / dismiss / dismiss_all`；命令只影响本机窗口与 Helper→Worker 消息，不接受任意脚本或 URL。`hover` 携带 `{ hovered, manual? }`：普通悬停展开/收起省略 `manual`（或 `false`），仅在点击溢出按钮（`▲` / `+N`）手动切换时带 `manual:true`，macOS 原生侧仅对「`hovered:false, manual:true` 且光标仍在面板框内」的手动收起启用退出前抑制（普通 `mouseleave` 收起只清计时器与旧抑制，避免陈旧定时器残留）；卡片已收起后延迟到的 `mouseleave` 收起回调不再发送 `hover:false`，岛屿隐藏时也会取消待触发的悬停展开/收起计时器。页面上的胶囊任意位置（含 `.slot`）按下均可成为拖拽起点：`pointerdown`（有效主指针；拖拽进行中或 `isPrimary === false` 的二次按下会被忽略）立即发送 `pointer_press:true` 以暂停原生悬停判定（取消进行中的进入/离开计时但保留手动收起抑制），移动 `< 4px` 仍作为点击跳转（不调用 `setPointerCapture`），`>= 4px` 才发送 `hover:false` + `drag_start`、对胶囊调用 `setPointerCapture` 并仅抑制本次拖拽后的第一个 click；`clearDragState()` 释放已捕获的指针并在已发送 `pointer_press:true` 时补发 `pointer_press:false`。拖拽状态在 `pointerup` / `pointercancel` / `blur`，或收到不同 `dockEdge`/`position` 的新状态时清除；后一种状态清理同样释放指针捕获并在拖拽已启动时发送 `pointer_press:false` + `drag_end`，同方向的自由拖拽不会泄漏到下一次手势。`drag_end` 仅在拖拽真正启动（越过 4 px 阈值）后于 `pointerup` / `pointercancel` / `blur` 或状态清理时发送，未启动拖拽的短按从不发送；原生端在物理左键仍按下时忽略误发的 `drag_end`（例如移窗期间 WebView2 发出的 `pointercancel`），只在物理左键已松开时立即结束拖拽（macOS 三指拖移无物理按键位，依赖 `drag_end` 或 30 s 安全超时结束）；macOS 拖拽结束同步折叠布局后，若光标仍落在折叠胶囊框内，原生悬停抑制会保持到光标移出再重新进入，避免松手后立即自动重展。条目多于胶囊槽位时滚轮（`deltaY`/`deltaX`）调整固定高度的滚动偏移，溢出区为可点击 `<button class="overflow">`（数量或 `▲`/`全部` 动态文案），点击立即展开可滚动的完整详情卡片（同样遵守拖拽后的首击抑制）；`pointerenter` 触发悬停展开以改善非激活窗口响应。
+- **缩放与卡片侧 UI payload（Helper 内部）**：`ui.rs` 生成的状态脚本包含 `scale`、`metrics`（同一份 `ScaledMetrics` 同时用于布局窗口尺寸与 CSS 变量 `--capsule-thickness`、`--capsule-pad`、`--slot-size`、`--avatar-size`、`--badge-size`、`--card-width`、`--card-height`、`--card-gap`、`--shadow-pad` 等）、`position`、`language` 与 `cardSide`；0.8 参考比例下 `capsule_thickness=48`、`capsule_pad=8`、`slot=36`、`avatar=28`、`idle_slot=30`、`badge=13`、`shadow_pad=16`、`card_gap=6`；v0.2.4（Issue #47）起 `card_width` 为 360–400px（0.6/0.8/1.0/1.3 分别约 362/370/382/398），`card_height=482` 且由平台布局钳制为不超过屏幕工作区高度的 60%，超出由卡片内部 `.card-list` 滚动；`shadow_pad` 固定为 16 逻辑像素而不随 `ui_scale` 缩小，内联 CSS 阴影最大传播范围（offset + blur）严格小于 16，且溢出按钮盒与 `--slot-size` 对齐。头像 data URI 不进入状态脚本，只通过独立的 `setAvatar` 脚本增量注入。
+- **WebView IPC（Helper 内部，不属于 Worker⇄Helper 协议）**：Helper 页面通过 `window.ipc.postMessage` 发送 JSON 命令 `ready / heartbeat / hover / pointer_press / drag_start / drag_end / jump / dismiss / dismiss_all`；命令只影响本机窗口与 Helper→Worker 消息，不接受任意脚本或 URL。v0.2.4（Issue #47）起移除所有悬停展开路径（`HOVER_ENTER_DELAY_MS` 与 `pointerenter`/`mouseenter` 不再发送 `hover`；悬停仅做 0 延迟纯 CSS 高亮），`hover` 仅由左键单击岛面、点击卡片外、按 `Esc`、键盘 `Enter`/`Space` 或溢出手动切换触发，并携带 `{ hovered, manual: true }`；`capsule` 可聚焦（`tabindex="0"`，`aria-expanded` 同步）。macOS 原生侧 `NativeHoverTracker` 不再因悬停自动展开，只在新一次主键点击落在展开卡片/胶囊命中区域外时收起；Windows 与 macOS 行为一致。页面上的胶囊任意位置（含 `.slot`）按下均可成为拖拽起点：`pointerdown`（有效主指针；拖拽进行中或 `isPrimary === false` 的二次按下会被忽略）立即发送 `pointer_press:true`，移动 `< 4px` 仍作为点击（不调用 `setPointerCapture`），`>= 4px` 才发送 `hover:false` + `drag_start`、对胶囊调用 `setPointerCapture` 并仅抑制本次拖拽后的第一个 click（拖拽松手不得误触发展开）；`clearDragState()` 释放已捕获的指针并在已发送 `pointer_press:true` 时补发 `pointer_press:false`。拖拽状态在 `pointerup` / `pointercancel` / `blur`，或收到不同 `dockEdge`/`position` 的新状态时清除；后一种状态清理同样释放指针捕获并在拖拽已启动时发送 `pointer_press:false` + `drag_end`，同方向的自由拖拽不会泄漏到下一次手势。`drag_end` 仅在拖拽真正启动（越过 4 px 阈值）后于 `pointerup` / `pointercancel` / `blur` 或状态清理时发送，未启动拖拽的短按从不发送；原生端在物理左键仍按下时忽略误发的 `drag_end`。条目多于胶囊槽位时滚轮（`deltaY`/`deltaX`）调整固定高度的滚动偏移，溢出区为可点击 `<button class="overflow">`（数量或 `▲`/`全部` 动态文案），点击立即展开可滚动的完整详情卡片（同样遵守拖拽后的首击抑制）。卡片按状态分组：待你确认（blocked）→ 等待中（waiting，中性色）→ 进行中（working）→ 已完成/失败（默认折叠 + 计数）；每行左侧状态色条 + 头像 + Bot 名，项目名完整换行显示、任务标题单行省略，鼠标移入行时在该行下方展开项目 / 最近消息 / 消息数与 token 的二级信息（不改变卡片尺寸，列表滚动位置会被钳制）。
 
 - **WebView IPC 新增命令（v0.2.3 / PR #40，向后兼容）**：Helper 页面通过 `window.ipc.postMessage` 发送的 JSON 命令在既有 `ready / heartbeat / hover / pointer_press / drag_start / drag_end / jump / dismiss / dismiss_all` 基础上新增 `reduced_motion` 与 `frame_applied`，仍只影响本机窗口，不接受任意脚本或 URL。整条 IPC 文本上限保持 `MAX_IPC_MESSAGE_BYTES = 8 * 1024`（8 KiB）；仅当消息超过 8 KiB、非 JSON、非对象、未知 `type` 或已知字段类型不符时按 `IpcCommand::Ignore` 安全忽略（`helper/src/ipc.rs` 的 `parse_ipc`）；已知消息的多余字段会被忽略并继续解析已知字段（向前兼容），与本文第 2 节的解码规则一致。
   - `reduced_motion`：`{"type":"reduced_motion","reduced":<bool>}`，`reduced` 必须为布尔值，否则忽略。页面启动时在发送 `ready` 之前用 `window.matchMedia('(prefers-reduced-motion: reduce)')` 上报初值并监听变化；macOS 原生侧收到后更新阶段机的 `reduced_motion` 并立即运行到期动画，所有阶段过渡时长（显示 / 展开 / 收起 / 隐藏）归零，CSS 的 `@media (prefers-reduced-motion: reduce)` 同时把固定画布合成层过渡时长置零。
@@ -343,4 +344,4 @@ Worker 用它更新自适应轮询（悬浮岛隐藏且 Orca 在前台时降频�
 
 - Worker 侧：`src/protocol.ts`、`test/protocol.test.ts`（编码、解码、粘包/拆包、超长行、空行、CRLF、非法 JSON、未知类型、字段校验、`terminal` / `workspace` / `bot_chat` 目标 ID 控制字符拒绝、200 条长快照字节预算裁剪与退化）；`src/jump.ts` / `test/jump.test.ts` 与 `src/main.ts` / `test/runtime.test.ts` 覆盖同一套跳转目标 ID 控制字符拒绝（含 `U+0000`、换行、`U+2028`、`U+2029`、DEL、C1）。
 - Helper 侧：`helper/src/protocol.rs`（同一套边界与字段校验，含 `bottom`）、`helper/src/state.rs`（revision/seq 单调、可见性状态机、超过 128 个头像时优先淘汰未引用项且被淘汰键可重发）、`helper/src/ipc.rs`（WebView IPC 8 KiB 上限、`reduced_motion` / `frame_applied` 严格类型校验与未知命令忽略）、`helper/src/island_phase.rs`（固定画布阶段机、`frame_applied` token 校验与 150 ms 超时兜底、`setSlots` 脚本）、`helper/src/platform/mac.rs`（固定画布边框 / 槽位 / 命中区域提交与点击穿透）、`helper/src/layout.rs`（布局、`bottom` 向上展开、`place_fixed_canvas` 与 `settle_free_drag` 智能定边）、`helper/src/ui.rs`（内嵌资源零网络扫描与脚本转义）；端到端互通由 `scripts/helper-smoke.mjs` 启动真实 Helper 可执行文件验证。
-- 测试规模：Worker 侧 `test/` 共 23 个测试文件 768 个 Vitest 用例；Helper 侧 Windows/Linux 本地 179 个、macOS 182 个 Rust 单测（含 `parse_target` 各字段控制字符拒绝用例、`native_hover` 状态机、`parse_ipc` 原有与新增命令校验、固定画布阶段机与 `decide_frame_applied` / `drag` 加固用例）。
+- 测试规模：Worker 侧 `test/` 共 24 个测试文件 785 个 Vitest 用例；Helper 侧 Windows/Linux 本地 169 个、macOS 172 个（新增用例均为跨平台测试，macOS 仅由 CI 验证）Rust 单测（含 `parse_target` 各字段控制字符拒绝用例、`native_hover` 状态机、`parse_ipc` 原有与新增命令校验、固定画布阶段机与 `decide_frame_applied` / `drag` 加固用例）。

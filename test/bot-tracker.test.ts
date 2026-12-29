@@ -278,7 +278,7 @@ describe('BotTracker polling', () => {
       enabled: true,
       ok: true,
       bots: 1,
-      needsYou: 2,
+      needsYou: 1,
       items: 4,
       lastError: null,
       lastPolledAt: T0,

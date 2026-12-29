@@ -134,8 +134,39 @@ pub fn build_state_payload_with_layout_offsets(
     capsule_offset_x: Option<f64>,
     capsule_offset_y: Option<f64>,
 ) -> Value {
+    build_state_payload_with_layout_offsets_and_card_size(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        capsule_offset_x,
+        capsule_offset_y,
+        None,
+    )
+}
+
+/// Same as `build_state_payload_with_layout_offsets`, with an optional card
+/// size override reported by the platform placement (used to mirror the
+/// 60%-of-screen height cap into CSS metrics).
+pub fn build_state_payload_with_layout_offsets_and_card_size(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+    card_size: Option<(i32, i32)>,
+) -> Value {
     let expanded = state.expanded && island_visible;
-    let metrics = ScaledMetrics::for_scale(state.config.scale).with_pads(pads);
+    let mut metrics = ScaledMetrics::for_scale(state.config.scale).with_pads(pads);
+    if let Some((width, height)) = card_size {
+        if width > 0 && height > 0 {
+            metrics.card_width = width;
+            metrics.card_height = height;
+        }
+    }
     let (cap_x, cap_y, cap_w, cap_h) = capsule_rect_logical(
         state.config.dock_edge,
         expanded,
@@ -225,7 +256,7 @@ pub fn apply_state_script_with_layout_offsets(
     capsule_offset_x: Option<f64>,
     capsule_offset_y: Option<f64>,
 ) -> String {
-    let payload = build_state_payload_with_layout_offsets(
+    apply_state_script_with_layout_offsets_and_card_size(
         state,
         island_visible,
         now_ms,
@@ -233,6 +264,29 @@ pub fn apply_state_script_with_layout_offsets(
         pads,
         capsule_offset_x,
         capsule_offset_y,
+        None,
+    )
+}
+
+pub fn apply_state_script_with_layout_offsets_and_card_size(
+    state: &SessionState,
+    island_visible: bool,
+    now_ms: f64,
+    card_side: CardSide,
+    pads: EdgePads,
+    capsule_offset_x: Option<f64>,
+    capsule_offset_y: Option<f64>,
+    card_size: Option<(i32, i32)>,
+) -> String {
+    let payload = build_state_payload_with_layout_offsets_and_card_size(
+        state,
+        island_visible,
+        now_ms,
+        card_side,
+        pads,
+        capsule_offset_x,
+        capsule_offset_y,
+        card_size,
     );
     let json = serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string());
     format!(
@@ -287,6 +341,7 @@ mod tests {
             avatar_key: None,
             avatar_bg: None,
             avatar_emoji: None,
+            host_label: None,
         };
         state.apply(crate::protocol::WorkerMessage::Snapshot(Snapshot {
             seq: 1,
@@ -510,8 +565,8 @@ mod tests {
         assert_eq!(payload["metrics"]["pad_bottom"], 16);
         assert_eq!(payload["metrics"]["pad_left"], 16);
         assert_eq!(payload["metrics"]["cardGap"], 6);
-        assert_eq!(payload["metrics"]["cardWidth"], 386);
-        assert_eq!(payload["metrics"]["cardHeight"], 386);
+        assert_eq!(payload["metrics"]["cardWidth"], 398);
+        assert_eq!(payload["metrics"]["cardHeight"], 482);
         // snake_case aliases mirror the same values for CSS plumbing.
         assert_eq!(payload["metrics"]["slot_size"], 59);
         assert_eq!(payload["metrics"]["card_scale"], 1.15);
@@ -685,7 +740,19 @@ mod tests {
         assert!(APP_JS.contains("capsule_offset_x"));
         assert!(APP_JS.contains("metricOptionalNonNegative"));
         assert!(APP_JS.contains("capsule.addEventListener('pointerdown', beginDrag)"));
-        assert!(APP_JS.contains("capsule.addEventListener('pointerenter', requestExpand)"));
+        assert!(!APP_JS.contains("HOVER_ENTER_DELAY_MS"));
+        assert!(APP_JS.contains("capsule.addEventListener('click'"));
+        assert!(APP_JS.contains("toggleIslandExpanded"));
+        assert!(APP_JS.contains("collapseIfExpanded"));
+        assert!(APP_JS.contains("capsule.addEventListener('keydown'"));
+        assert!(APP_JS.contains(
+            "document.documentElement.addEventListener('pointerdown', onDocumentPointerDown)"
+        ));
+        assert!(APP_JS.contains("mouseenter"));
+        assert!(APP_JS.contains("row-detail"));
+        assert!(STYLES_CSS.contains(".card-group"));
+        assert!(STYLES_CSS.contains(".row-detail"));
+        assert!(STYLES_CSS.contains("width: var(--card-width, 380px);"));
         assert!(APP_JS.contains("capsule.addEventListener('wheel'"));
         assert!(APP_JS.contains("suppressNextClick"));
         assert!(APP_JS.contains("payload.position"));

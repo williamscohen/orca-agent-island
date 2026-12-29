@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败（远程机离线、`workspace_not_found`、`owned-by-other-window` 等）时回退到现有新窗口逻辑，存活主窗口已显示该精确远程工作区时仍优先聚焦主窗口。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。插件版本标记为 `0.2.5`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.5 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增网络请求/遥测/外链。测试规模：24 个测试文件 / 838 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+> **当前状态：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败（远程机离线、`workspace_not_found`、`owned-by-other-window` 等）时回退到现有新窗口逻辑，存活主窗口已显示该精确远程工作区时仍优先聚焦主窗口。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。插件版本标记为 `0.2.5`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.5 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增网络请求/遥测/外链。测试规模：24 个测试文件 / 840 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 >
 > **上一版本：v0.2.4（插件与 Helper 均为 `0.2.4`）。** 悬浮岛/Helper 只显示 Bot 行（终端 Agent 保留在控制台默认折叠的 Agent 分组）、远程 Bot 稳定的「服务器色 + Bot 名首字母」占位头像、点击展开的分组卡片（待你确认 → 等待中 → 进行中 → 已完成/失败）与行内二级信息、等待中不再计入待确认、控制台「桌面悬浮岛 Helper」区块置顶并默认折叠（未安装时显示「未安装 Helper」提醒标签）。`HELPER_SHA256['0.2.4']` 包含三项已回填真实摘要，历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 真实摘要逐字不变。
 
@@ -193,7 +193,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（838 个用例，24 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（840 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -251,7 +251,7 @@ orca plugin dev unload .
 
 说明：
 
-- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；正常下载会校验 `HELPER_VERSION`（`0.2.4`）对应的内嵌摘要，`0.2.4` 已回填 Draft Release `v0.2.4` 的三项已核验摘要（Release workflow run `52459497647`），因此默认 `detect()` 报告 `manifestReady: true`，可直接从已发布的 Release `v0.2.4` 下载、校验并缓存。历史已发布 `0.2.3`、`0.2.1`、`0.2.0`、`0.1.1` 与 `0.1.0` 摘要继续保留且就绪；空或畸形清单（例如显式注入的清单）始终在任何网络请求前以 `manifest_placeholder` 拒绝，自定义 `helperBinaryPath` 仍优先用于本地构建。
+- 首次激活不会自动下载或启动 Helper（只有用户点击「下载并启用桌面悬浮岛」并成功启动后才会记住启用状态）；正常下载会校验 `HELPER_VERSION`（`0.2.4`）对应的内嵌摘要，`0.2.4` 已回填 Release `v0.2.4` 的三项已核验摘要（Release workflow run `52459497647`），因此默认 `detect()` 报告 `manifestReady: true`，可直接从已发布的 Release `v0.2.4` 下载、校验并缓存。历史已发布 `0.2.3`、`0.2.1`、`0.2.0`、`0.1.1` 与 `0.1.0` 摘要继续保留且就绪；空或畸形清单（例如显式注入的清单）始终在任何网络请求前以 `manifest_placeholder` 拒绝，自定义 `helperBinaryPath` 仍优先用于本地构建。
 - 开发验证期间不会触发真实系统通知：`enableNotifications` 默认为 `false`；显式开启后，通知只在 Agent 状态真正发生 `→ blocked/done/failed`（v0.2.4 起 Waiting 不再作为 Needs you 提醒）转变或 Bot 首次出现新的 `Needs you` 时发送，初始快照与首次轮询保持安静。
 - `dist/` 已构建并提交；`.orca/`、`node_modules/`、`helper/target/` 已被 `.gitignore` 忽略，不会提交。
 - `docs/screenshots/` 中 manifest 引用的全部图片（`cover.png`、`island-dark.png`、`island-light.png`、`console-dark.png`、`console-light.png`）均由 `scripts/capture-panel-demo.mjs` 使用**虚构演示数据**（`示例项目 Alpha`、`示例项目 Beta`、`示例工作室 Gamma`、`示例 Bot` 等）无头渲染生成，不含任何真实工作区名、路径、PID 或账号信息。历史 `console-narrow-520.png` 保持原样且不列入商店 manifest。
@@ -268,10 +268,10 @@ orca plugin dev unload .
 
 ### v0.2.5 发布说明
 
-- **纯插件侧修复发布（Issue #51）：** `jumpRemoteBotChat` 保留原有的 best-effort 打开远程对话与存活窗口/主窗口工作区聚焦步骤，之后（`openBotWindow` 之前）在目标带远程 folder 工作区且宿主支持 `workspace.open` 时先聚焦主窗口并调用宿主 `workspace.open { workspaceId: target.workspaceId }`；成功记录 `workspace-open` 步骤且不新开窗口，失败或宿主不支持则回退现有新窗口逻辑。BotTracker 的远程 `bot_item` / `bot_chat` 行（最常见的远程任务行）会按环境 + `chatId` / `botId` / Bot 名从匹配的 RemoteTracker Bot 首页行继承 folder `workspaceId`，面板状态与 `findAnyEntry` 同步补齐，因此面板跳转与 Helper `open_bot_chat` 也能在主窗口打开。本机 Bot 跳转行为不变。
+- **纯插件侧修复发布（Issue #51）：** `jumpRemoteBotChat` 保留原有的 best-effort 打开远程对话与存活窗口/主窗口工作区聚焦步骤，之后（`openBotWindow` 之前）在目标带远程 folder 工作区且宿主支持 `workspace.open` 时先聚焦主窗口并调用宿主 `workspace.open { workspaceId: target.workspaceId }`；成功记录 `workspace-open` 步骤且不新开窗口，失败或宿主不支持则回退现有新窗口逻辑。BotTracker 的远程 `bot_item` / `bot_chat` 行（最常见的远程任务行）会从匹配的 RemoteTracker Bot 首页行继承 folder `workspaceId`（先排除 `botId` 或 Bot 名冲突的候选，`botId` 相同即视为同一 Bot；双方都有 `environmentId` 时以其为准，缺少时比较环境名且区分大小写；再按 `chatId` → `botId` → Bot 名评分），面板状态与 `findAnyEntry` 同步补齐，因此面板跳转与 Helper `open_bot_chat` 也能在主窗口打开。本机 Bot 跳转行为不变。
 - **已知局限：** `workspace.open` 只能把主窗口切到远程 Bot 首页，无法定位具体对话（逐对话远程聚焦接口尚不可用）；若该工作区被独立 Bot 窗口拥有，请求可能被路由到子窗口或失败后回退。
 - **复用 v0.2.4 Helper：** 插件版本标记为 `0.2.5`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.5 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256` 保留已回填的 `0.2.4` 摘要与历史条目，`helper/` 零改动（不发布新 Helper）。
-- 测试规模：24 个测试文件 / 834 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+- 测试规模：24 个测试文件 / 840 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 
 ### v0.2.4 发布说明
 

@@ -10725,8 +10725,11 @@ function remoteBotWorkspaceIdForTarget(item, target, remoteItems) {
     const homeChatId = canonicalBotChatId(home.chatId);
     const homeBotId = (home.botId ?? "").trim();
     const homeBotName = (candidate.botName ?? home.bot ?? "").trim().toLowerCase();
-    if (botId && homeBotId && botId !== homeBotId) continue;
-    if (botName && homeBotName && botName !== homeBotName) continue;
+    if (botId && homeBotId) {
+      if (botId !== homeBotId) continue;
+    } else if (botName && homeBotName && botName !== homeBotName) {
+      continue;
+    }
     let score = 0;
     if (chatId && homeChatId && chatId === homeChatId) score = 3;
     else if (botId && homeBotId && botId === homeBotId) score = 2;

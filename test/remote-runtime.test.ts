@@ -320,7 +320,57 @@ describe('remote Bot workspace matching identity rules (Issue #51)', () => {
     expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBe('wt-delta')
   })
 
-  it('prefers environmentId when both rows have one and compares names case-sensitively otherwise', () => {
+  it('matches when botId is equal even if Bot display names differ', () => {
+    const home = itemView(
+      'home-uniform',
+      {
+        type: 'bot_chat',
+        bot: ' Remote Uniform ',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-uniform',
+        chatId: 'chat-other',
+        workspaceId: 'wt-uniform'
+      },
+      { botName: 'Remote  Uniform' }
+    )
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'Remote Uniform',
+      chatId: 'chat-shared',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-uniform'
+    }
+    const item = itemView('uniform-item', target, { botName: 'Remote Uniform' })
+    expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBe('wt-uniform')
+  })
+
+  it('rejects a candidate with the same Bot name but a different botId', () => {
+    const home = itemView(
+      'home-same-name',
+      {
+        type: 'bot_chat',
+        bot: 'RemoteHotel',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-other',
+        workspaceId: 'wt-other'
+      },
+      { botName: 'RemoteHotel' }
+    )
+    const target: JumpTarget = {
+      type: 'bot_chat',
+      bot: 'RemoteHotel',
+      environment: 'remote-a',
+      environmentId: 'env-a',
+      botId: 'bot-hotel'
+    }
+    const item = itemView('hotel-item', target, { botName: 'RemoteHotel' })
+    expect(remoteBotWorkspaceIdForTarget(item, target, [home])).toBeUndefined()
+  })
+
+  it('prefers environmentId when both rows have one and compares environment names case-sensitively otherwise', () => {
     const homeDifferentId = itemView(
       'home-id',
       {

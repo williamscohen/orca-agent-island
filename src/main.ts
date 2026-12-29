@@ -771,8 +771,9 @@ function remoteBotTargetEnvironmentMatches(
 
 /** Finds the folder `workspaceId` of the remote Bot home row that matches a
  *  BotTracker remote target. Environment ids take precedence when both rows
- *  carry one; otherwise names are compared case-sensitively. Candidates whose
- *  Bot id or Bot name conflicts with the target are excluded before scoring;
+ *  carry one; otherwise environment names are compared case-sensitively.
+ *  Candidates whose Bot id or Bot name conflicts with the target are excluded
+ *  before scoring (equal Bot ids always count as the same Bot);
  *  remaining candidates are scored by exact conversation chat id, then Bot id,
  *  then Bot name. */
 export function remoteBotWorkspaceIdForTarget(
@@ -795,9 +796,13 @@ export function remoteBotWorkspaceIdForTarget(
     const homeBotId = (home.botId ?? '').trim()
     const homeBotName = (candidate.botName ?? home.bot ?? '').trim().toLowerCase()
     // Reject a candidate that clearly belongs to a different Bot before
-    // scoring; a shared chat id must never bridge two Bots.
-    if (botId && homeBotId && botId !== homeBotId) continue
-    if (botName && homeBotName && botName !== homeBotName) continue
+    // scoring; a shared chat id must never bridge two Bots. Equal Bot ids
+    // identify the same Bot even when raw/trimmed display names differ.
+    if (botId && homeBotId) {
+      if (botId !== homeBotId) continue
+    } else if (botName && homeBotName && botName !== homeBotName) {
+      continue
+    }
     let score = 0
     if (chatId && homeChatId && chatId === homeChatId) score = 3
     else if (botId && homeBotId && botId === homeBotId) score = 2

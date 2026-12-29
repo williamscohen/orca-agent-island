@@ -1677,6 +1677,40 @@ describe('settings change listener', () => {
     await runtime.dispose()
   })
 
+  it('starts only the new custom path after switching from a running A and toggling the island', async () => {
+    const pathA = path.join(tempRoot, 'switch-a.exe')
+    const pathB = path.join(tempRoot, 'switch-b.exe')
+    await writeFile(pathA, Buffer.from('custom A'))
+    await writeFile(pathB, Buffer.from('custom B'))
+    const mock = createMockOrca({ settings: { helperBinaryPath: pathA } })
+    addSnapshotHost(mock)
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const runtime = await boot(mock, createFakeCli(), { spawn: spawn.spawn })
+    const first = (await mock.request('island.helper.download')) as IslandActionResult
+    expect(first.ok).toBe(true)
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathA)
+
+    mock.settingsStore.helperBinaryPath = pathB
+    const changePromise = mock.triggerSettingsChange('helperBinaryPath')
+    const off = (await mock.request('island.toggle', { visible: false })) as IslandActionResult
+    expect(off.ok).toBe(true)
+    const onPromise = mock.request('island.toggle', { visible: true }) as Promise<IslandActionResult>
+    await changePromise
+    const on = await onPromise
+    expect(on.ok).toBe(true)
+    await waitFor(() => spawn.records.length === 2 && runtime.getState().helper.running)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(spawn.records).toHaveLength(2)
+    expect(spawn.records[1].command).toBe(pathB)
+    expect(runtime.getState().helper).toMatchObject({
+      source: 'custom',
+      binaryPath: pathB,
+      running: true
+    })
+    await runtime.dispose()
+  })
+
   it('launches only one process when path change and enabling the island interleave', async () => {
     const custom = path.join(tempRoot, 'interleaved-helper.exe')
     await writeFile(custom, Buffer.from('interleaved helper'))

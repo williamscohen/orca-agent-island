@@ -1938,6 +1938,200 @@ describe('HelperManager third-round gate hardening (Issue #56)', () => {
   })
 })
 
+describe('HelperManager fourth-round gate hardening (Issue #56)', () => {
+  it('invalidates a custom ready state when the custom path changes and starts the new path', async () => {
+    const pathA = await createCustomBinary(GOOD_BYTES, 'path-a.exe')
+    const pathB = await createCustomBinary(GOOD_BYTES, 'path-b.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      customBinaryPath: pathA,
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', binaryPath: pathA, source: 'custom' })
+    manager.setCustomPath(pathB)
+    expect(manager.getStatus()).toMatchObject({
+      phase: 'idle',
+      binaryPath: null,
+      source: 'none',
+      cached: false
+    })
+    const started = await manager.start()
+    expect(started.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathB)
+    await manager.dispose()
+  })
+
+  it('invalidates a cached ready state when a custom path is set and starts the custom path', async () => {
+    await preloadCache()
+    const pathB = await createCustomBinary(GOOD_BYTES, 'path-b-cache.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', source: 'cache' })
+    manager.setCustomPath(pathB)
+    expect(manager.getStatus()).toMatchObject({
+      phase: 'idle',
+      binaryPath: null,
+      source: 'none'
+    })
+    const started = await manager.start()
+    expect(started.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathB)
+    await manager.dispose()
+  })
+
+  it('cancels a cache start on path change without spawning the old executable and does not restore old ready', async () => {
+    const dest = await preloadCache()
+    const pathB = await createCustomBinary(GOOD_BYTES, 'path-b-start.exe')
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      spawn: spawn.spawn,
+      checkExecutable: async () => true
+    })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', binaryPath: dest, source: 'cache' })
+    const startPromise = manager.start()
+    manager.setCustomPath(pathB)
+    const cancelled = await startPromise
+    expect(cancelled).toMatchObject({ phase: 'idle', binaryPath: null, source: 'none' })
+    expect(spawn.records).toHaveLength(0)
+    const detected = await manager.detect()
+    expect(detected).toMatchObject({ phase: 'ready', source: 'custom', binaryPath: pathB })
+    const restarted = await manager.start()
+    expect(restarted.phase).toBe('running')
+    expect(spawn.records).toHaveLength(1)
+    expect(spawn.records[0].command).toBe(pathB)
+    await manager.dispose()
+  })
+
+  it('restores the previous ready state when a cache start is cancelled by stop', async () => {
+    const dest = await preloadCache()
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const { manager } = makeManager({ manifest: readyManifest(), spawn: spawn.spawn })
+    expect(await manager.detect()).toMatchObject({ phase: 'ready', binaryPath: dest, source: 'cache' })
+    const startPromise = manager.start()
+    const stopped = await manager.stop('stop')
+    const startStatus = await startPromise
+    expect(stopped.running).toBe(false)
+    expect(startStatus).toMatchObject({ phase: 'ready', binaryPath: dest, source: 'cache' })
+    expect(spawn.records).toHaveLength(0)
+  })
+
+  it('detect abandons its result when customPath changes during an await', async () => {
+    const pathA = await createCustomBinary(GOOD_BYTES, 'detect-a.exe')
+    const pathB = await createCustomBinary(GOOD_BYTES, 'detect-b.exe')
+    let releaseA: (() => void) | null = null
+    const { manager } = makeManager({
+      customBinaryPath: pathA,
+      checkExecutable: async (candidate) => {
+        if (candidate === pathA) {
+          await new Promise<void>((resolve) => {
+            releaseA = resolve
+          })
+        }
+        return true
+      }
+    })
+    const detectPromise = manager.detect()
+    await waitFor(() => releaseA !== null)
+    manager.setCustomPath(pathB)
+    releaseA!()
+    const stale = await detectPromise
+    expect(stale.phase).not.toBe('ready')
+    expect(stale.binaryPath).not.toBe(pathA)
+    const fresh = await manager.detect()
+    expect(fresh).toMatchObject({ phase: 'ready', source: 'custom', binaryPath: pathB })
+  })
+
+  it('only marks error/stop_failed tracked children as blocked for waiting', async () => {
+    const custom = await createCustomBinary()
+    const spawn = createFakeSpawn((child) => {
+      child.autoExitOnStdinEnd = false
+      child.autoExitOnKill = false
+      child.sendReady('win32-x64', '0.2.4')
+    })
+    const { manager } = makeManager({
+      customBinaryPath: custom,
+      spawn: spawn.spawn,
+      stopTimeoutMs: 5
+    })
+    expect((await manager.start()).phase).toBe('running')
+    expect(manager.hasTrackedProcess).toBe(true)
+    expect(manager.hasBlockedTrackedProcess).toBe(false)
+    const child = spawn.records[0].child
+    child.emitStdout(
+      `${JSON.stringify({ type: 'error', code: 'draw_failed', message: '窗口创建失败', fatal: true })}\n`
+    )
+    await waitFor(() => manager.getStatus().phase === 'error')
+    expect(manager.hasTrackedProcess).toBe(true)
+    expect(manager.hasBlockedTrackedProcess).toBe(true)
+    child.exit(null, 'SIGTERM')
+    await waitFor(() => manager.getStatus().pid === null)
+    await manager.dispose()
+  })
+
+  it('aborts a normal download when customPath changes after verification before replace', async () => {
+    const dest = cachePath()
+    const pathB = await createCustomBinary(GOOD_BYTES, 'download-path-b.exe')
+    const fetch = createFakeFetch(() => makeResponse(GOOD_BYTES))
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    let manager: HelperManager
+    let mutated = false
+    const { manager: created } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn,
+      hashBytes: (data) => {
+        if (!mutated) {
+          mutated = true
+          manager.setCustomPath(pathB)
+        }
+        return sha256Hex(data)
+      }
+    })
+    manager = created
+    const status = await manager.downloadAndEnable()
+    expect(status.phase).toBe('error')
+    expect(status.lastError?.code).toBe('custom_path_changed')
+    await expect(stat(dest)).rejects.toThrow()
+    expect(await partFiles(path.dirname(dest))).toEqual([])
+    expect(spawn.records).toHaveLength(0)
+    expect(fetch.urls).toHaveLength(1)
+  })
+
+  it('rejects a dangling cache ancestor link instead of treating the cache as missing', async () => {
+    const target = path.join(tempRoot, 'dangling-target')
+    await mkdir(target, { recursive: true })
+    const mid = path.join(tempRoot, 'orca-agent-island')
+    expect(await linkDir(target, mid)).toBe(true)
+    await rm(target, { recursive: true, force: true })
+    const fetch = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const spawn = createFakeSpawn()
+    const { manager } = makeManager({
+      manifest: readyManifest(),
+      fetch: fetch.fetch,
+      spawn: spawn.spawn
+    })
+    const detected = await manager.detect()
+    expect(detected.oldCacheError).toBe('cache_ancestor_symlink')
+    expect(detected.lastError?.code).toBe('cache_write_failed')
+    const cleaned = await manager.cleanOldVersions()
+    expect(cleaned.error).toBe('cache_ancestor_symlink')
+    const redownload = await manager.redownload()
+    expect(redownload.ok).toBe(false)
+    expect(spawn.records).toEqual([])
+    expect(fetch.urls).toEqual([])
+  })
+})
+
 describe('HelperManager process lifecycle', () => {
   it('start() waits for ready, spawns without a shell and flushes state', async () => {
     const custom = await createCustomBinary()

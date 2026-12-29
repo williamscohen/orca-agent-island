@@ -1750,8 +1750,9 @@ export class AgentIslandRuntime {
     await this.waitForHelperMaintenanceIdle()
     const before = this.helper.getStatus()
     if (before.running || before.phase === 'starting' || this.helper.hasTrackedProcess) {
+      // stop() waits for an in-progress start to settle and for a confirmed exit.
       const stopped = await this.helper.stop('custom-path-changed')
-      if (this.helper.hasTrackedProcess) {
+      if (this.helper.hasBlockedTrackedProcess) {
         // Stop was not confirmed: wait once for the real exit, then retry once.
         await this.helper.waitForTrackedProcessExit(5000)
       }
@@ -1762,19 +1763,31 @@ export class AgentIslandRuntime {
       }
       void stopped
     }
+    // Wait again before detecting in case another maintenance operation started.
+    await this.waitForHelperMaintenanceIdle()
     let status = await this.helper.detect()
-    if (this.helper.hasTrackedProcess) {
+    if (this.helper.hasBlockedTrackedProcess) {
       await this.helper.waitForTrackedProcessExit(5000)
       if (this.helper.hasTrackedProcess) {
         this.pushState('custom-path')
         return
       }
+      await this.waitForHelperMaintenanceIdle()
       status = await this.helper.detect()
     }
     if (status.phase === 'ready' && this.helperEnabled && this.islandVisible) {
-      const started = await this.helper.start()
-      if (started.phase === 'running') {
-        await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+      // Wait again before starting; re-validate the ready state against the
+      // current custom path after any wait.
+      await this.waitForHelperMaintenanceIdle()
+      status = this.helper.getStatus()
+      if (status.phase !== 'ready' || !this.helper.isReadyStateValid()) {
+        status = await this.helper.detect()
+      }
+      if (status.phase === 'ready' && this.helper.isReadyStateValid()) {
+        const started = await this.helper.start()
+        if (started.phase === 'running') {
+          await this.persistFlag(HELPER_ENABLED_STORAGE_KEY, true)
+        }
       }
     }
     this.pushState('custom-path')
@@ -1953,20 +1966,20 @@ export class AgentIslandRuntime {
     ) {
       return status
     }
-    if (this.helper.hasTrackedProcess) {
+    if (this.helper.hasBlockedTrackedProcess) {
       await this.helper.waitForTrackedProcessExit(5000)
       status = this.helper.getStatus()
       if (this.helper.hasTrackedProcess) return status
     }
-    if (status.phase !== 'ready') {
+    if (status.phase !== 'ready' || !this.helper.isReadyStateValid()) {
       status = await this.helper.detect()
     }
-    if (this.helper.hasTrackedProcess) {
+    if (this.helper.hasBlockedTrackedProcess) {
       await this.helper.waitForTrackedProcessExit(5000)
       if (this.helper.hasTrackedProcess) return this.helper.getStatus()
       status = await this.helper.detect()
     }
-    if (status.phase === 'ready') {
+    if (status.phase === 'ready' && this.helper.isReadyStateValid()) {
       status = await this.helper.start()
       if (status.phase === 'running') {
         this.helperEnabled = true

@@ -446,6 +446,8 @@ export class HelperManager {
   private restarting = false
   /** Incremented to cancel an in-flight start (stop or custom-path change). */
   private startToken = 0
+  private starting = false
+  private startDoneWaiters: (() => void)[] = []
 
   private active: ActiveProcess | null = null
   private config: ConfigMessage | null = null
@@ -547,6 +549,40 @@ export class HelperManager {
     return this.active !== null
   }
 
+  /** True only when a tracked child is in an error/stop-failed state that
+   *  should be waited on before retrying a path change or auto-start. Normal
+   *  running/starting children are not waited on. */
+  get hasBlockedTrackedProcess(): boolean {
+    return (
+      this.active !== null &&
+      (this.phase === 'error' || this.lastError?.code === 'stop_failed')
+    )
+  }
+
+  /** True when the current ready state matches the current custom path. */
+  isReadyStateValid(): boolean {
+    if (this.phase !== 'ready' || !this.binaryPath) return false
+    if (this.source === 'custom') {
+      return (
+        this.customPath !== '' &&
+        normalizePathForComparison(this.binaryPath, this.nodePlatform) ===
+          normalizePathForComparison(this.customPath, this.nodePlatform)
+      )
+    }
+    if (this.source === 'cache') return this.customPath === ''
+    return false
+  }
+
+  private waitForStartToSettle(): Promise<void> {
+    if (!this.starting) return Promise.resolve()
+    return new Promise((resolve) => this.startDoneWaiters.push(resolve))
+  }
+
+  private settleStartDone(): void {
+    const waiters = this.startDoneWaiters.splice(0)
+    for (const waiter of waiters) waiter()
+  }
+
   /** Waits for the tracked child's real exit event (used after stop failure). */
   async waitForTrackedProcessExit(timeoutMs = 5000): Promise<boolean> {
     const proc = this.active
@@ -637,7 +673,9 @@ export class HelperManager {
     options: { startToken?: number } = {}
   ): Promise<HelperStatusView> {
     const startToken = options.startToken
+    const detectCustomPath = this.customPath
     const blocked = (): boolean => {
+      if (this.customPath !== detectCustomPath) return true
       if (startToken !== undefined) {
         return this.startToken !== startToken || this.active !== null || this.running
       }
@@ -786,13 +824,19 @@ export class HelperManager {
     return this.getStatus()
   }
 
-  /** Updates the custom binary path (empty clears it) without starting. */
+  /** Updates the custom binary path (empty clears it) without starting.
+   *  Any change immediately invalidates the old ready state and cancels an
+   *  in-progress start so the path-change flow can take over. */
   setCustomPath(path: string): void {
     const next = (path ?? '').trim()
-    if (next !== this.customPath) {
-      this.customPath = next
-      // Cancel any in-progress start so the path-change flow can take over.
-      this.startToken += 1
+    if (next === this.customPath) return
+    this.customPath = next
+    this.startToken += 1
+    this.binaryPath = null
+    this.source = 'none'
+    this.cached = false
+    if (this.phase === 'ready' || this.phase === 'stopped') {
+      this.phase = 'idle'
     }
   }
 
@@ -913,7 +957,38 @@ export class HelperManager {
       } catch (error) {
         const code = errorCodeOf(error)
         if (code === 'ENOENT' || code === 'ENOTDIR') {
-          return { ok: true, root, rootCanonical: '', missingAt: level }
+          // A dangling symlink/junction makes realpath fail with ENOENT; lstat
+          // first so it is rejected as a link instead of treated as missing.
+          try {
+            const linkInfo = await lstat(level)
+            if (linkInfo.isSymbolicLink()) {
+              return {
+                ok: false,
+                code: isRoot ? 'cache_root_symlink' : 'cache_ancestor_symlink'
+              }
+            }
+            if (!linkInfo.isDirectory()) {
+              return {
+                ok: false,
+                code: isRoot ? 'cache_root_not_directory' : 'cache_ancestor_not_directory'
+              }
+            }
+          } catch (lstatError) {
+            const lstatCode = errorCodeOf(lstatError)
+            if (lstatCode === 'ENOENT' || lstatCode === 'ENOTDIR') {
+              return { ok: true, root, rootCanonical: '', missingAt: level }
+            }
+            return {
+              ok: false,
+              code: isRoot ? 'cache_root_inspect_failed' : 'cache_ancestor_inspect_failed',
+              detail: this.osErrorDetail(lstatError)
+            }
+          }
+          return {
+            ok: false,
+            code: isRoot ? 'cache_root_inspect_failed' : 'cache_ancestor_inspect_failed',
+            detail: this.osErrorDetail(error)
+          }
         }
         return {
           ok: false,
@@ -1930,8 +2005,11 @@ export class HelperManager {
         this.emitChange('download-error')
         return this.getStatus()
       }
-      if (owner === 'redownload') {
-        const aborted = await this.abortRedownloadIfNeeded()
+      {
+        const aborted =
+          owner === 'redownload'
+            ? await this.abortRedownloadIfNeeded()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
       try {
@@ -1998,8 +2076,11 @@ export class HelperManager {
         this.emitChange('download-error')
         return this.getStatus()
       }
-      if (owner === 'redownload') {
-        const aborted = await this.abortRedownloadIfNeeded()
+      {
+        const aborted =
+          owner === 'redownload'
+            ? await this.abortRedownloadIfNeeded()
+            : await this.abortDownloadIfNeeded(expectedCustomPath)
         if (aborted) return aborted
       }
       try {
@@ -2022,15 +2103,8 @@ export class HelperManager {
         this.emitChange('download-error')
         return this.getStatus()
       }
-      {
-        const aborted =
-          owner === 'redownload'
-            ? await this.abortRedownloadIfNeeded()
-            : await this.abortDownloadIfNeeded(expectedCustomPath)
-        if (aborted) return aborted
-      }
-
-      // 4. Make it executable on macOS.
+      // 4. Make it executable on macOS. A custom-path change discovered after
+      // the atomic replace finishes chmod before aborting.
       if (!isNodeWindows(this.nodePlatform)) {
         try {
           await chmod(cachePath, 0o755)
@@ -2345,9 +2419,20 @@ export class HelperManager {
   }
 
   private async startInternal(): Promise<HelperStatusView> {
-    if (this.running || this.phase === 'starting' || this.active) return this.getStatus()
+    if (this.running || this.starting || this.phase === 'starting' || this.active) {
+      return this.getStatus()
+    }
     const token = ++this.startToken
-    const wasReady = this.phase === 'ready' && Boolean(this.binaryPath)
+    const startCustomPath = this.customPath
+    const previous = {
+      phase: this.phase,
+      binaryPath: this.binaryPath,
+      source: this.source,
+      cached: this.cached,
+      lastError: this.lastError
+    }
+    const wasReady = this.isReadyStateValid()
+    this.starting = true
     // Claim "starting" synchronously before any await (including the detect
     // branch) so two starts/detects cannot interleave.
     this.phase = 'starting'
@@ -2358,185 +2443,223 @@ export class HelperManager {
     const cancelled = (): boolean => {
       if (this.startToken === token) return false
       if (this.phase === 'starting') {
-        this.phase = this.binaryPath ? 'ready' : 'idle'
+        const customChanged = this.customPath !== startCustomPath
+        if (customChanged) {
+          // Do not restore the old ready state after a custom-path change.
+          this.binaryPath = null
+          this.source = 'none'
+          this.cached = false
+          this.lastError = null
+          this.phase = 'idle'
+        } else {
+          this.phase = previous.phase
+          this.binaryPath = previous.binaryPath
+          this.source = previous.source
+          this.cached = previous.cached
+          this.lastError = previous.lastError
+        }
         this.emitChange('start-cancelled')
       }
       return true
     }
 
-    if (!wasReady) {
-      await this.detectInternal({ startToken: token })
-      if (cancelled()) return this.getStatus()
-      if ((this.phase as HelperPhase) !== 'ready' || !this.binaryPath || this.active || this.running) {
-        return this.getStatus()
-      }
-      // Re-claim "starting" after detection updated phase to ready.
-      this.phase = 'starting'
-      this.emitChange('starting')
-    }
-    const binaryPath = this.binaryPath!
-
-    if (this.source === 'cache') {
-      // Safety boundary: never read or delete through a symlink/junction.
-      const safety = await this.inspectCacheVersionDir(binaryPath)
-      if (cancelled()) return this.getStatus()
-      if (!safety.ok) {
-        this.binaryPath = null
-        this.source = 'none'
-        this.cached = false
-        this.setError(this.cacheUnsafeError(safety))
-        this.emitChange('launch-error')
-        return this.getStatus()
-      }
-      const fileSafety = await this.inspectCacheFile(binaryPath)
-      if (cancelled()) return this.getStatus()
-      if (!fileSafety.ok) {
-        this.binaryPath = null
-        this.source = 'none'
-        this.cached = false
-        this.setError(this.cacheUnsafeError(fileSafety))
-        this.emitChange('launch-error')
-        return this.getStatus()
-      }
-      if (this.redownloading && this.customPath.trim() !== '') {
-        this.readyAt = null
-        await this.probeCachedBinaryStateReadOnly()
-        this.setErrorInfo(this.customPathChangedError(), 'error')
-        this.emitChange('redownload-error')
-        return this.getStatus()
-      }
-      // Re-check the digest immediately before spawn so replacing the cache
-      // file between detect() and start() cannot execute unverified bytes.
-      const digest = this.manifestDigest
-      let actual = ''
-      try {
-        actual = this.hashBytes(await readFile(binaryPath))
-      } catch (error) {
-        actual = ''
-        this.log(`启动前读取缓存 Helper 失败：${describeError(error)}`)
-      }
-      if (cancelled()) return this.getStatus()
-      if (this.redownloading && this.customPath.trim() !== '') {
-        this.readyAt = null
-        await this.probeCachedBinaryStateReadOnly()
-        this.setErrorInfo(this.customPathChangedError(), 'error')
-        this.emitChange('redownload-error')
-        return this.getStatus()
-      }
-      if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
-        const unlinkSafety = await this.inspectCacheVersionDir(binaryPath)
-        if (cancelled()) return this.getStatus()
-        if (unlinkSafety.ok) await unlink(binaryPath).catch(() => {})
-        if (cancelled()) return this.getStatus()
-        this.binaryPath = null
-        this.source = 'none'
-        this.cached = false
-        this.setError(
-          this.templateError(
-            'checksum_mismatch',
-            {
-              titleKey: 'helper.error.cacheChecksum.title',
-              messageKey: 'helper.error.preSpawnChecksum.message'
-            },
-            { detail: `expected ${digest ?? '(none)'}, got ${actual || '(read failed)'}` }
-          )
-        )
-        this.emitChange('checksum-mismatch')
-        return this.getStatus()
-      }
-    }
-
-    // Final synchronous guard immediately before spawning: no other start,
-    // tracked child or cancellation may be active.
-    if (cancelled() || this.active || this.running || (this.phase as HelperPhase) !== 'starting') {
-      return this.getStatus()
-    }
-
-    let child: SpawnedProcess
     try {
-      child = this.spawnImpl(binaryPath, [], {
-        shell: false,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        env: this.env as NodeJS.ProcessEnv
-      })
-    } catch (error) {
-      const failure = classifyLaunchFailure({
-        platform: this.platform ?? this.nodePlatform,
-        spawnError: { code: errorCodeOf(error), message: describeError(error) },
-        binaryPath,
-        reason: this.source === 'custom' ? 'custom_path' : undefined,
-        detail: this.source === 'custom' ? 'custom_path' : undefined
-      })
-      this.setError(failure)
-      this.emitChange('launch-error')
-      return this.getStatus()
-    }
-
-    const proc: ActiveProcess = {
-      child,
-      decoder: createHelperMessageDecoder({
-        onMessage: (message) => this.handleHelperMessage(proc, message),
-        onDrop: (drop) => this.log(`丢弃 Helper 输出：${drop.reason}${drop.detail ? ` (${drop.detail})` : ''}`)
-      }),
-      ready: false,
-      stopping: false,
-      exitedByEvent: false,
-      stopError: null,
-      exited: false,
-      fatal: false,
-      stderrTail: '',
-      readyTimer: null,
-      terminateTimer: null,
-      exitWaiters: [],
-      pendingError: null,
-      onProcessExit: () => {
-        try {
-          child.kill()
-        } catch {
-          // Process already gone.
+      if (!wasReady) {
+        await this.detectInternal({ startToken: token })
+        if (cancelled()) return this.getStatus()
+        if (
+          (this.phase as HelperPhase) !== 'ready' ||
+          !this.binaryPath ||
+          this.active ||
+          this.running
+        ) {
+          return this.getStatus()
         }
-      },
-      settleReady: null
-    }
-    this.active = proc
-    // A new helper process gets a fresh avatar replay lifecycle.
-    this.sentAvatars.clear()
-    this.pid = typeof child.pid === 'number' ? child.pid : null
-
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      proc.decoder.push(typeof chunk === 'string' ? chunk : new Uint8Array(chunk))
-    })
-    child.stdout?.on('error', () => {})
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-      proc.stderrTail = clipTail(proc.stderrTail + text)
-    })
-    child.stderr?.on('error', () => {})
-    try {
-      child.stdin?.on('error', () => {})
-    } catch {
-      // Some fake streams have no error listener API.
-    }
-    child.on('error', (error: Error) => this.onChildError(proc, error))
-    child.on('exit', (code: number | null, signal: NodeJS.Signals | null) =>
-      this.onChildExit(proc, code, signal)
-    )
-    try {
-      process.once('exit', proc.onProcessExit)
-    } catch {
-      // No process object (unlikely in tests).
-    }
-
-    proc.readyTimer = setTimeout(() => this.onReadyTimeout(proc), this.readyTimeoutMs)
-    await new Promise<void>((resolve) => {
-      if (proc.exited || proc.ready) {
-        resolve()
-      } else {
-        proc.settleReady = resolve
+        if (!this.isReadyStateValid()) {
+          // Detection resolved a path that no longer matches the current one.
+          await this.detectInternal({ startToken: token })
+          if (cancelled()) return this.getStatus()
+          if (
+            (this.phase as HelperPhase) !== 'ready' ||
+            !this.binaryPath ||
+            !this.isReadyStateValid() ||
+            this.active ||
+            this.running
+          ) {
+            return this.getStatus()
+          }
+        }
+        // Re-claim "starting" after detection updated phase to ready.
+        this.phase = 'starting'
+        this.emitChange('starting')
       }
-    })
-    return this.getStatus()
+      const binaryPath = this.binaryPath!
+
+      if (this.source === 'cache') {
+        // Safety boundary: never read or delete through a symlink/junction.
+        const safety = await this.inspectCacheVersionDir(binaryPath)
+        if (cancelled()) return this.getStatus()
+        if (!safety.ok) {
+          this.binaryPath = null
+          this.source = 'none'
+          this.cached = false
+          this.setError(this.cacheUnsafeError(safety))
+          this.emitChange('launch-error')
+          return this.getStatus()
+        }
+        const fileSafety = await this.inspectCacheFile(binaryPath)
+        if (cancelled()) return this.getStatus()
+        if (!fileSafety.ok) {
+          this.binaryPath = null
+          this.source = 'none'
+          this.cached = false
+          this.setError(this.cacheUnsafeError(fileSafety))
+          this.emitChange('launch-error')
+          return this.getStatus()
+        }
+        if (this.redownloading && this.customPath.trim() !== '') {
+          this.readyAt = null
+          await this.probeCachedBinaryStateReadOnly()
+          this.setErrorInfo(this.customPathChangedError(), 'error')
+          this.emitChange('redownload-error')
+          return this.getStatus()
+        }
+        // Re-check the digest immediately before spawn so replacing the cache
+        // file between detect() and start() cannot execute unverified bytes.
+        const digest = this.manifestDigest
+        let actual = ''
+        try {
+          actual = this.hashBytes(await readFile(binaryPath))
+        } catch (error) {
+          actual = ''
+          this.log(`启动前读取缓存 Helper 失败：${describeError(error)}`)
+        }
+        if (cancelled()) return this.getStatus()
+        if (this.redownloading && this.customPath.trim() !== '') {
+          this.readyAt = null
+          await this.probeCachedBinaryStateReadOnly()
+          this.setErrorInfo(this.customPathChangedError(), 'error')
+          this.emitChange('redownload-error')
+          return this.getStatus()
+        }
+        if (!digest || actual.toLowerCase() !== digest.toLowerCase()) {
+          const unlinkSafety = await this.inspectCacheVersionDir(binaryPath)
+          if (cancelled()) return this.getStatus()
+          if (unlinkSafety.ok) await unlink(binaryPath).catch(() => {})
+          if (cancelled()) return this.getStatus()
+          this.binaryPath = null
+          this.source = 'none'
+          this.cached = false
+          this.setError(
+            this.templateError(
+              'checksum_mismatch',
+              {
+                titleKey: 'helper.error.cacheChecksum.title',
+                messageKey: 'helper.error.preSpawnChecksum.message'
+              },
+              { detail: `expected ${digest ?? '(none)'}, got ${actual || '(read failed)'}` }
+            )
+          )
+          this.emitChange('checksum-mismatch')
+          return this.getStatus()
+        }
+      }
+
+      // Final synchronous guard immediately before spawning: no other start,
+      // tracked child or cancellation may be active.
+      if (cancelled() || this.active || this.running || (this.phase as HelperPhase) !== 'starting') {
+        return this.getStatus()
+      }
+
+      let child: SpawnedProcess
+      try {
+        child = this.spawnImpl(binaryPath, [], {
+          shell: false,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+          env: this.env as NodeJS.ProcessEnv
+        })
+      } catch (error) {
+        const failure = classifyLaunchFailure({
+          platform: this.platform ?? this.nodePlatform,
+          spawnError: { code: errorCodeOf(error), message: describeError(error) },
+          binaryPath,
+          reason: this.source === 'custom' ? 'custom_path' : undefined,
+          detail: this.source === 'custom' ? 'custom_path' : undefined
+        })
+        this.setError(failure)
+        this.emitChange('launch-error')
+        return this.getStatus()
+      }
+
+      const proc: ActiveProcess = {
+        child,
+        decoder: createHelperMessageDecoder({
+          onMessage: (message) => this.handleHelperMessage(proc, message),
+          onDrop: (drop) => this.log(`丢弃 Helper 输出：${drop.reason}${drop.detail ? ` (${drop.detail})` : ''}`)
+        }),
+        ready: false,
+        stopping: false,
+        exitedByEvent: false,
+        stopError: null,
+        exited: false,
+        fatal: false,
+        stderrTail: '',
+        readyTimer: null,
+        terminateTimer: null,
+        exitWaiters: [],
+        pendingError: null,
+        onProcessExit: () => {
+          try {
+            child.kill()
+          } catch {
+            // Process already gone.
+          }
+        },
+        settleReady: null
+      }
+      this.active = proc
+      // A new helper process gets a fresh avatar replay lifecycle.
+      this.sentAvatars.clear()
+      this.pid = typeof child.pid === 'number' ? child.pid : null
+
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        proc.decoder.push(typeof chunk === 'string' ? chunk : new Uint8Array(chunk))
+      })
+      child.stdout?.on('error', () => {})
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        proc.stderrTail = clipTail(proc.stderrTail + text)
+      })
+      child.stderr?.on('error', () => {})
+      try {
+        child.stdin?.on('error', () => {})
+      } catch {
+        // Some fake streams have no error listener API.
+      }
+      child.on('error', (error: Error) => this.onChildError(proc, error))
+      child.on('exit', (code: number | null, signal: NodeJS.Signals | null) =>
+        this.onChildExit(proc, code, signal)
+      )
+      try {
+        process.once('exit', proc.onProcessExit)
+      } catch {
+        // No process object (unlikely in tests).
+      }
+
+      proc.readyTimer = setTimeout(() => this.onReadyTimeout(proc), this.readyTimeoutMs)
+      await new Promise<void>((resolve) => {
+        if (proc.exited || proc.ready) {
+          resolve()
+        } else {
+          proc.settleReady = resolve
+        }
+      })
+      return this.getStatus()
+    } finally {
+      this.starting = false
+      this.settleStartDone()
+    }
   }
 
   private settleReady(proc: ActiveProcess): void {
@@ -2556,13 +2679,19 @@ export class HelperManager {
   private async stopWithConfirmation(
     reason = 'stop'
   ): Promise<{ status: HelperStatusView; exited: boolean }> {
+    const wasStarting = this.starting || this.phase === 'starting'
     this.startToken += 1
+    // If a start is in progress before spawning, wait for it to abort/end.
+    if (wasStarting && !this.active) {
+      await this.waitForStartToSettle()
+    }
     const proc = this.active
     this.stopRequested = true
     if (!proc) {
       this.running = false
       this.pid = null
       this.stopRequested = false
+      if (wasStarting) await this.waitForStartToSettle()
       return { status: this.getStatus(), exited: true }
     }
     proc.stopping = true
@@ -2594,6 +2723,8 @@ export class HelperManager {
       }
       if (!proc.stopError) await this.waitForExit(proc, 300)
     }
+    // Wait for the in-progress start to settle before returning.
+    if (wasStarting) await this.waitForStartToSettle()
     const confirmed = proc.exitedByEvent && !proc.stopError
     this.stopRequested = false
     if (confirmed) {

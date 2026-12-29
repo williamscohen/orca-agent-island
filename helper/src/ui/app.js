@@ -242,8 +242,8 @@
     padLeft: 16,
     cardGap: 6,
     edgeMargin: 8,
-    cardWidth: 286,
-    cardHeight: 286,
+    cardWidth: 370,
+    cardHeight: 482,
     cardScale: 0.85
   };
 
@@ -2416,10 +2416,16 @@
 
   function endDrag(event, keepClickSuppression) {
     if (!dragging) {
-      /* A native settle may have ended the drag before WebView pointerup;
-         refresh the pending click-suppression window at release time. */
-      if (keepClickSuppression === true && suppressNextClick) {
-        suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
+      if (keepClickSuppression === true) {
+        /* A native settle may have ended the drag before WebView pointerup;
+           refresh the pending click-suppression window at release time. */
+        if (suppressNextClick) {
+          suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
+        }
+      } else {
+        /* Late pointercancel after a settle cleanup never precedes a click. */
+        suppressNextClick = false;
+        suppressNextClickUntil = 0;
       }
       return;
     }

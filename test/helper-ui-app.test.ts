@@ -1315,7 +1315,7 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
       '--card-gap': '6px',
       '--edge-margin': '8px',
       '--card-width': '286px',
-      '--card-height': '286px',
+      '--card-height': '482px',
       '--card-scale': '0.85'
     })
 
@@ -1325,7 +1325,8 @@ describe('helper app.js free drag click suppression, layout metrics and card sid
     defaults.applyState(makePayload(defaults))
     expect(defaults.shell.style['--capsule-thickness']).toBe('48px')
     expect(defaults.shell.style['--slot-size']).toBe('36px')
-    expect(defaults.shell.style['--card-width']).toBe('286px')
+    expect(defaults.shell.style['--card-width']).toBe('370px')
+    expect(defaults.shell.style['--card-height']).toBe('482px')
     expect(defaults.shell.style['--shadow-pad']).toBe('16px')
     expect(defaults.shell.style['--pad-top']).toBe('16px')
     expect(defaults.shell.style['--pad-right']).toBe('16px')
@@ -3660,5 +3661,36 @@ describe('helper app.js PR #50 round-2 review fixes (R2-H1, R2-M1, R2-M4, focus 
     expect(app.card.inert).toBe(true)
     expect(app.card.getAttribute('aria-hidden')).toBe('true')
     expect(app.document.activeElement).toBe(app.capsule)
+  })
+})
+
+
+describe('PR #50 round-3 cleanup (late pointercancel clears settle suppression)', () => {
+  it('a late pointercancel after native settle clears the click suppression', () => {
+    const app = bootApp()
+    app.applyState(
+      makePayload(app, {
+        dockEdge: 'right',
+        position: { x: 10, y: 20 },
+        expanded: false,
+        visible: true
+      })
+    )
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    app.applyState(
+      makePayload(app, {
+        dockEdge: 'left',
+        position: { x: 200, y: 240 },
+        expanded: false,
+        visible: true
+      })
+    )
+    // Resolution: pointercancel arrives after the settle cleaned drag state.
+    app.windowEvent('pointercancel', { pointerId: 1 })
+    app.sent.length = 0
+    const click = { value: false }
+    app.capsule.dispatch('click', slotEvent(click))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
   })
 })

@@ -2140,7 +2140,8 @@ export class AgentIslandRuntime {
       })
       if (summaries.has(key)) continue
       const visual = visualFor(key, meta.avatar, meta.avatarColor)
-      const metaServerName = (meta.server.name || meta.selector || '').trim() || meta.selector || ''
+      // Match RemoteTracker hostLabel normalization (collapse whitespace, cap 120).
+      const metaServerName = clipText(meta.server.name || meta.selector || '', 120) || meta.selector || ''
       const metaPlaceholder = remoteBotPlaceholder({
         id: `remote:bot:${meta.selector}:${meta.name}`,
         kind: 'bot',
@@ -2181,8 +2182,24 @@ export class AgentIslandRuntime {
         meta ? meta.avatar : undefined,
         meta ? meta.avatarColor : undefined
       )
-      if (!summaries.has(descriptor.key)) {
+      const existing = summaries.get(descriptor.key)
+      if (!existing) {
         summaries.set(descriptor.key, remoteBotSummary(descriptor, visual))
+      } else {
+        // A real row always wins for the placeholder identity (meta prefill
+        // may differ in name/server whitespace); keep meta-derived visual /
+        // override flags from the existing summary.
+        const updated = { ...existing }
+        if (descriptor.placeholderServerKey) {
+          updated.placeholderText = descriptor.placeholderText
+          updated.placeholderColor = descriptor.placeholderColor
+          updated.placeholderServerKey = descriptor.placeholderServerKey
+        } else {
+          delete updated.placeholderText
+          delete updated.placeholderColor
+          delete updated.placeholderServerKey
+        }
+        summaries.set(descriptor.key, updated)
       }
       return applyRemoteBotVisual(item, visual)
     }

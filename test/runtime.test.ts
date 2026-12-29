@@ -5782,6 +5782,74 @@ describe('Issue #45/#46 helper Bot-only snapshots and forward-compatible auto av
       hasOverride: false
     })
   })
+  it('R3-M1: a real row placeholder identity overrides the meta-prefilled summary and normalizes server whitespace', async () => {
+    const mock = createMockOrca()
+    addSnapshotHost(mock, { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [
+        {
+          id: 'bot-meta-diff',
+          name: 'RemoteMeta',
+          agent: 'claude',
+          paused: false,
+          remote: true,
+          server: { name: 'server   spaced', on: 'server-a' }
+        },
+        {
+          id: 'bot-meta-space',
+          name: 'RemoteMeta2',
+          agent: 'claude',
+          paused: false,
+          remote: true,
+          server: { name: 'server\t\tspaced', on: 'server-b' }
+        }
+      ],
+      items: () => [],
+      chats: () => []
+    })
+    const runtime = await boot(mock, cli, { skipSnapshot: true })
+    await waitFor(() => (runtime.getState().remoteBots?.length ?? 0) === 2)
+    const rowBase: IslandItemView = {
+      id: 'remote:bot:server-a:AlphaRow',
+      kind: 'bot',
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Home 任务',
+      hostLabel: 'server spaced',
+      botName: 'AlphaRow',
+      botId: 'bot-meta-diff',
+      startedAt: clock.t,
+      updatedAt: clock.t,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: 'AlphaRow', chatId: 'home', environment: 'server-a' }
+    }
+    const row2: IslandItemView = {
+      ...rowBase,
+      id: 'remote:bot:server-b:AlphaRow',
+      botId: 'bot-meta-space',
+      target: { type: 'bot_chat', bot: 'AlphaRow', chatId: 'home', environment: 'server-b' }
+    }
+    const tracker = (runtime as unknown as {
+      remoteTracker: { getEntries: () => IslandItemView[] }
+    }).remoteTracker
+    tracker.getEntries = () => [rowBase, row2]
+    const descriptor = describeRemoteBotItem(rowBase)
+    expect(descriptor.placeholderText).toBe('A')
+    expect(descriptor.placeholderServerKey).toBe('server spaced')
+    const state = runtime.getState()
+    const summary = state.remoteBots?.find((bot) => bot.key === 'bot:bot-meta-diff')!
+    expect(summary.placeholderText).toBe(descriptor.placeholderText)
+    expect(summary.placeholderColor).toBe(descriptor.placeholderColor)
+    expect(summary.placeholderServerKey).toBe(descriptor.placeholderServerKey)
+    // Meta prefill would have used the meta name initial "R"; row wins with "A".
+    expect(summary.placeholderText).not.toBe('R')
+    const summary2 = state.remoteBots?.find((bot) => bot.key === 'bot:bot-meta-space')!
+    expect(summary2.placeholderText).toBe('A')
+    expect(summary2.placeholderServerKey).toBe('server spaced')
+    expect(summary2.placeholderColor).toBe(summary.placeholderColor)
+  })
+
 })
 
 // ---------------------------------------------------------------------------

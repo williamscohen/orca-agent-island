@@ -305,13 +305,14 @@ fn left_button_down() -> bool {
     (state as u16 & 0x8000) != 0
 }
 
-/// Poll cadence: sample at 20 ms only while the island is shown and expanded,
-/// backing off to 250 ms when hidden, collapsed or dragging.
+/// Poll cadence: sample at 20 ms whenever the island window is shown and back
+/// off to 250 ms only while hidden (same gating semantics as macOS
+/// `hover_polling_active`, which follows visibility rather than expansion).
 const HOVER_POLL_ACTIVE_MS: u64 = 20;
 const HOVER_POLL_IDLE_MS: u64 = 250;
 
-fn hover_poll_active_for(shown: bool, expanded: bool) -> bool {
-    shown && expanded
+fn hover_poll_active_for(shown: bool) -> bool {
+    shown
 }
 
 fn hover_poll_interval_ms(active: bool) -> u64 {
@@ -553,10 +554,8 @@ impl WinApp {
             }
             self.last_rect = None;
         }
-        self.hover_polling_active.store(
-            hover_poll_active_for(self.shown, self.engine.state.expanded),
-            Ordering::Relaxed,
-        );
+        self.hover_polling_active
+            .store(hover_poll_active_for(self.shown), Ordering::Relaxed);
     }
 
     fn rebuild_webview(&mut self, now: f64) {
@@ -707,8 +706,9 @@ impl WinApp {
     }
 
     /// Windows click-outside collapse: samples the global cursor and left
-    /// button on the 20 ms hover timer; a fresh primary press outside the
-    /// expanded window rect collapses the card (same state machine as macOS).
+    /// button on the hover timer (20 ms while the window is shown, 250 ms while
+    /// hidden); a fresh primary press outside the expanded window rect
+    /// collapses the card (same state machine as macOS).
     fn handle_hover_poll(&mut self, now: f64) {
         if !self.shown
             || self.drag.is_some()
@@ -866,8 +866,9 @@ pub fn run() -> ! {
     }
     let hover_polling_active = Arc::new(AtomicBool::new(false));
     {
-        // Global cursor/button sampler gated like macOS: 20 ms only while the
-        // island is shown and expanded, 250 ms while hidden/collapsed/dragging.
+        // Global cursor/button sampler gated like macOS: 20 ms while the
+        // island window is shown (including collapsed, so expanding responds
+        // immediately), 250 ms while hidden.
         let hover_proxy = proxy.clone();
         let active_flag = Arc::clone(&hover_polling_active);
         thread::spawn(move || loop {
@@ -1097,11 +1098,9 @@ mod tests {
         );
     }
     #[test]
-    fn hover_poll_cadence_is_gated_by_shown_and_expanded() {
-        assert!(hover_poll_active_for(true, true));
-        assert!(!hover_poll_active_for(true, false));
-        assert!(!hover_poll_active_for(false, true));
-        assert!(!hover_poll_active_for(false, false));
+    fn hover_poll_cadence_is_gated_by_window_visibility() {
+        assert!(hover_poll_active_for(true));
+        assert!(!hover_poll_active_for(false));
         assert_eq!(hover_poll_interval_ms(true), 20);
         assert_eq!(hover_poll_interval_ms(false), 250);
     }

@@ -1193,7 +1193,9 @@ function renderRemoteBotPreview(
   }
   const serverKey = bot.placeholderServerKey || stripRemotePrefix(bot.serverName || bot.selector || '')
   if (serverKey) {
-    const color = bot.placeholderColor || serverAvatarColor(serverKey)
+    const color = isAvatarBg(bot.placeholderColor)
+      ? bot.placeholderColor
+      : serverAvatarColor(serverKey)
     const initial = bot.placeholderText || botInitialOf(bot.name || 'Bot')
     return `<span class="remote-bot-avatar-preview remote-bot-avatar-placeholder" aria-hidden="true" style="background-color:${color}">${escapeHtml(initial)}</span>`
   }

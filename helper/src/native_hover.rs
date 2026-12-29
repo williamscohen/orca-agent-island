@@ -2,9 +2,9 @@
 //!
 //! Issue #47 removed hover-to-expand: moving the cursor over the collapsed
 //! capsule must never open the card on either platform. Both backends sample
-//! the global cursor/primary button periodically (20 ms while the island is
-//! visible/expanded, backing off to 250 ms when hidden, collapsed or
-//! dragging) and use this tracker to collapse an expanded card when the user
+//! the global cursor/primary button periodically (20 ms while the island
+//! window is visible/shown, backing off to 250 ms when hidden) and use this
+//! tracker to collapse an expanded card when the user
 //! performs a fresh primary click outside the panel (a click that never
 //! reaches the inert WebView).
 //!

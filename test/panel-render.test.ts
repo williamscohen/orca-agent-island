@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { describeRemoteBotItem } from '../src/main'
+import { serverAvatarColor } from '../src/server-avatar'
 import {
   PANEL_FOOTER_HTML,
   PANEL_SLOT_IDS,
@@ -3089,5 +3090,37 @@ describe('PR #50 round-2 review fixes (R2-M3 preview identity, R2-M4 merged row 
     ).toBe(true)
     expect(byClass(unknownRow, 'item-avatar-bot-fallback').length).toBe(1)
     expect(byClass(unknownRow, 'item-avatar-brand').length).toBe(0)
+  })
+})
+
+
+describe('PR #50 round-3 cleanup (S1 placeholderColor validation)', () => {
+  it('replaces a malicious placeholderColor with the safe serverAvatarColor output', () => {
+    const summary = {
+      key: 'remote:server-a:Evil',
+      name: 'Evil',
+      serverName: 'server-a',
+      selector: 'server-a',
+      placeholderText: 'E',
+      placeholderColor: '#fff" onmouseover="window.__xss=1',
+      placeholderServerKey: 'server-a',
+      hasOverride: false
+    }
+    const state = stateWithItems([], { remoteBots: [summary] })
+    const html = renderRemoteBotAvatars(state)
+    const doc = parseHtml(html)
+    const preview = byClass(doc, 'remote-bot-avatar-placeholder')[0]
+    expect(preview).toBeDefined()
+    expect(preview.attrs.style).toBe(`background-color:${serverAvatarColor('server-a')}`)
+    expect(html).not.toContain('onmouseover')
+    expect(html).not.toContain('placeholderColor')
+    // No injected attribute beyond the single style attribute.
+    expect(Object.keys(preview.attrs).sort()).toEqual(['aria-hidden', 'class', 'style'])
+    // A valid hex value is still honored.
+    const safe = { ...summary, placeholderColor: '#123abc' }
+    const safeDoc = parseHtml(renderRemoteBotAvatars(stateWithItems([], { remoteBots: [safe] })))
+    expect(byClass(safeDoc, 'remote-bot-avatar-placeholder')[0].attrs.style).toBe(
+      'background-color:#123abc'
+    )
   })
 })

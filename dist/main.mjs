@@ -11747,7 +11747,7 @@ var AgentIslandRuntime = class {
       });
       if (summaries.has(key)) continue;
       const visual = visualFor(key, meta.avatar, meta.avatarColor);
-      const metaServerName = (meta.server.name || meta.selector || "").trim() || meta.selector || "";
+      const metaServerName = clipText(meta.server.name || meta.selector || "", 120) || meta.selector || "";
       const metaPlaceholder = remoteBotPlaceholder({
         id: `remote:bot:${meta.selector}:${meta.name}`,
         kind: "bot",
@@ -11785,8 +11785,21 @@ var AgentIslandRuntime = class {
         meta ? meta.avatar : void 0,
         meta ? meta.avatarColor : void 0
       );
-      if (!summaries.has(descriptor.key)) {
+      const existing = summaries.get(descriptor.key);
+      if (!existing) {
         summaries.set(descriptor.key, remoteBotSummary(descriptor, visual));
+      } else {
+        const updated = { ...existing };
+        if (descriptor.placeholderServerKey) {
+          updated.placeholderText = descriptor.placeholderText;
+          updated.placeholderColor = descriptor.placeholderColor;
+          updated.placeholderServerKey = descriptor.placeholderServerKey;
+        } else {
+          delete updated.placeholderText;
+          delete updated.placeholderColor;
+          delete updated.placeholderServerKey;
+        }
+        summaries.set(descriptor.key, updated);
       }
       return applyRemoteBotVisual(item, visual);
     };

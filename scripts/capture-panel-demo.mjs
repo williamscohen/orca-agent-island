@@ -1197,7 +1197,7 @@ function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLight
         <span class="feature"><i></i>Bot-only island · click to expand grouped card</span>
         <span class="feature"><i></i>10 SVG + 35 PNG original brand icons</span>
         <span class="feature"><i></i>4 dock edges · 16 px uncut shadow</span>
-        <span class="feature"><i></i>Helper running · SHA-256 verified</span>
+        <span class="feature"><i></i>Helper running · v0.2.4</span>
       </div>
     </div>
     <div class="left">

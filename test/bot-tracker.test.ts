@@ -290,6 +290,40 @@ describe('BotTracker polling', () => {
     expect(notified).toHaveLength(0)
   })
 
+  it('treats a transition into waiting as a wait-only change without Needs you notifications', async () => {
+    const cli = makeCli()
+    cli.bots = [bot('reviewer')]
+    cli.chats = { reviewer: [] }
+    cli.items = {
+      reviewer: [item('reviewer', 1, { status: 'in_progress', title: '进行中任务', chat: null })]
+    }
+    const { tracker, changes, notified } = makeTracker(cli)
+    await tracker.pollNow()
+    expect(tracker.getCounts()).toMatchObject({ working: 1, waiting: 0, blocked: 0, needsYou: 0 })
+    expect(notified).toHaveLength(0)
+    changes.length = 0
+
+    cli.items = {
+      reviewer: [item('reviewer', 1, { status: 'waiting', title: '等待依赖', chat: null })]
+    }
+    await tracker.pollNow()
+    expect(changes).toContain('poll')
+    expect(tracker.getCounts()).toMatchObject({ working: 0, waiting: 1, blocked: 0, needsYou: 0 })
+    expect(tracker.getStatus().needsYou).toBe(0)
+    expect(tracker.getEntries()[0]).toMatchObject({ state: 'waiting', title: '等待依赖' })
+    // Entering waiting never fires the Needs you notification hook.
+    expect(notified).toHaveLength(0)
+
+    // waiting -> blocked is a real Needs you transition and notifies once.
+    cli.items = {
+      reviewer: [item('reviewer', 1, { status: 'needs_you', title: '确认发布', chat: null })]
+    }
+    await tracker.pollNow()
+    expect(tracker.getCounts()).toMatchObject({ waiting: 0, blocked: 1, needsYou: 1 })
+    expect(notified).toHaveLength(1)
+    expect(notified[0][0]).toMatchObject({ state: 'blocked', title: '确认发布' })
+  })
+
   it('passes the injected clock and window through polling for silent NO_REPLY chats', async () => {
     const cli = makeCli()
     cli.bots = [bot('reviewer')]

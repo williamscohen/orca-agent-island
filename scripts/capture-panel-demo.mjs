@@ -1065,10 +1065,12 @@ function sceneLightHtml(helperSrc) {
 function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLightSrc, cartoonAvatar, brandAssets }) {
   const brandOrder = ['claude', 'codex', 'opencode', 'copilot', 'aider', 'pi', 'antigravity', 'dsh', 'hermes', 'gemini', 'cursor'];
   const brandStrip = brandOrder.map((key) => brandBadgeHtml(key, brandAssets)).join('');
-  const darkW = 502;
-  const darkH = 418;
-  const lightW = 418;
-  const lightH = 502;
+  // Match the real expanded scene sizes: dark right-dock 498x514,
+  // light bottom-dock 480x582 (see sceneDarkHtml / sceneLightHtml).
+  const darkW = 498;
+  const darkH = 514;
+  const lightW = 480;
+  const lightH = 582;
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1146,9 +1148,9 @@ function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLight
     position: absolute; z-index: 3;
   }
   .desk-frame iframe { border: 0; background: transparent; display: block; }
-  .desk.dark .desk-frame { right: 10px; top: 26px; width: ${darkW}px; height: ${darkH}px; transform: scale(0.72); transform-origin: top right; }
+  .desk.dark .desk-frame { right: 10px; top: 22px; width: ${darkW}px; height: ${darkH}px; transform: scale(0.63); transform-origin: top right; }
   .desk.dark .desk-frame iframe { width: ${darkW}px; height: ${darkH}px; }
-  .desk.light .desk-frame { left: 50%; bottom: 8px; width: ${lightW}px; height: ${lightH}px; transform: translateX(-50%) scale(0.62); transform-origin: bottom center; }
+  .desk.light .desk-frame { left: 50%; bottom: 8px; width: ${lightW}px; height: ${lightH}px; transform: translateX(-50%) scale(0.55); transform-origin: bottom center; }
   .desk.light .desk-frame iframe { width: ${lightW}px; height: ${lightH}px; }
   .right { position: absolute; left: 728px; top: 168px; width: 816px; }
   .console-card {
@@ -1196,25 +1198,25 @@ function coverHtml({ iconDataUri, consoleDarkDataUri, helperDarkSrc, helperLight
     <div class="header">
       <img class="logo" src="${iconDataUri}" alt="">
       <div class="title-block">
-        <div class="title-line"><h1>Agent Island</h1><span class="version">v0.1.1</span></div>
-        <div class="subtitle">Floating Agent &amp; Bot island for Orca · Windows + macOS</div>
+        <div class="title-line"><h1>Agent Island</h1><span class="version">v0.2.4</span></div>
+        <div class="subtitle">Bot-only floating island for Orca · click to expand grouped card · Windows + macOS</div>
       </div>
       <div class="feature-grid">
+        <span class="feature"><i></i>Bot-only island · click to expand grouped card</span>
         <span class="feature"><i></i>10 SVG + 35 PNG original brand icons</span>
-        <span class="feature"><i></i>4 dock edges · bottom included</span>
-        <span class="feature"><i></i>16 px shadow safe margin</span>
+        <span class="feature"><i></i>4 dock edges · 16 px uncut shadow</span>
         <span class="feature"><i></i>Helper running · SHA-256 verified</span>
       </div>
     </div>
     <div class="left">
       <div class="desk dark">
-        <div class="label">深色主题 · 右侧竖向胶囊 + 悬停详情卡</div>
+        <div class="label">深色主题 · 右侧竖向胶囊 + 点击展开的 Bot 分组卡片</div>
         <div class="ghost" style="left:22px; top:62px; width:190px; height:128px;"><div class="t a"></div><div class="t c"></div><div class="t b"></div></div>
         <div class="ghost" style="left:34px; top:210px; width:168px; height:92px;"><div class="t c"></div><div class="t a"></div></div>
         <div class="desk-frame"><iframe src="${helperDarkSrc}" title="Dark right dock island"></iframe></div>
       </div>
       <div class="desk light">
-        <div class="label">浅色主题 · 底部横向胶囊 + 16px 无裁切阴影</div>
+        <div class="label">浅色主题 · 底部横向胶囊 + 点击展开的 Bot 分组卡片</div>
         <div class="ghost" style="left:22px; top:64px; width:190px; height:120px;"><div class="t a"></div><div class="t c"></div><div class="t b"></div></div>
         <div class="ghost" style="right:24px; top:62px; width:162px; height:104px;"><div class="t c"></div><div class="t a"></div></div>
         <div class="desk-frame"><iframe src="${helperLightSrc}" title="Light bottom dock island"></iframe></div>

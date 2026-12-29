@@ -217,6 +217,10 @@ pub enum JumpTarget {
         bot: String,
         #[serde(rename = "chatId", skip_serializing_if = "Option::is_none")]
         chat_id: Option<String>,
+        /// Remote server selector; forwarded to the WebView snapshot payload so
+        /// the UI placeholder picks the same server key as the console panel.
+        #[serde(rename = "environment", skip_serializing_if = "Option::is_none")]
+        environment: Option<String>,
     },
 }
 
@@ -698,7 +702,11 @@ fn parse_target(v: &Value) -> Option<JumpTarget> {
             if chat_id.is_none() && environment.is_none() {
                 return None;
             }
-            Some(JumpTarget::BotChat { bot, chat_id })
+            Some(JumpTarget::BotChat {
+                bot,
+                chat_id,
+                environment,
+            })
         }
         _ => None,
     }
@@ -1593,7 +1601,8 @@ mod tests {
                     snapshot.items[0].target,
                     Some(JumpTarget::BotChat {
                         bot: "RemoteAlpha".into(),
-                        chat_id: None
+                        chat_id: None,
+                        environment: Some("remote-a".into())
                     })
                 );
             }
@@ -1610,7 +1619,8 @@ mod tests {
                     snapshot.items[0].target,
                     Some(JumpTarget::BotChat {
                         bot: "RemoteAlpha".into(),
-                        chat_id: Some("chat-1".into())
+                        chat_id: Some("chat-1".into()),
+                        environment: Some("remote-a".into())
                     })
                 );
             }
@@ -1702,8 +1712,16 @@ mod tests {
         assert_eq!(snapshot.items[0].host_label.as_deref(), Some("server-a"));
         let encoded = serde_json::to_value(&snapshot.items[0]).unwrap();
         assert_eq!(encoded["hostLabel"], "server-a");
-        // Malformed/overlong hostLabel is rejected as an invalid optional text field.
+        // Malformed and overlong hostLabel are rejected as invalid optional text fields.
         let bad = line.replace(r#""hostLabel":"server-a""#, r#""hostLabel":42"#);
         assert!(decode_worker_line(bad.as_bytes()).is_err());
+        let overlong = line.replace(
+            r#""hostLabel":"server-a""#,
+            &format!(r#""hostLabel":"{}""#, "x".repeat(MAX_NAME_CHARS + 1)),
+        );
+        assert_eq!(
+            decode_worker_line(overlong.as_bytes()),
+            Err(DecodeError::InvalidField("invalid_item"))
+        );
     }
 }

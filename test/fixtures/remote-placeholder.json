@@ -1,0 +1,107 @@
+{
+  "description": "Shared golden fixture for the remote Bot placeholder identity. Consumed by test/server-avatar.test.ts, test/helper-ui-app.test.ts and helper/src/ui.rs so the console panel, the Helper WebView and the Rust payload stay byte-identical.",
+  "cases": [
+    {
+      "name": "CJK Bot name with hostLabel",
+      "item": {
+        "id": "bot:item:server-a:远程助手:1",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "远程助手",
+        "hostLabel": "server-a",
+        "title": "任务"
+      },
+      "expected": { "serverKey": "server-a", "text": "远", "color": "#2db959" }
+    },
+    {
+      "name": "emoji surrogate pair initial",
+      "item": {
+        "id": "bot:item:server-b:🚀 Bot:1",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "🚀 Bot",
+        "hostLabel": "server-b",
+        "title": "任务"
+      },
+      "expected": { "serverKey": "server-b", "text": "🚀", "color": "#272abe" }
+    },
+    {
+      "name": "empty botName falls back to title",
+      "item": {
+        "id": "bot:item:server-c:1",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "",
+        "hostLabel": "server-c",
+        "title": "标题任务"
+      },
+      "expected": { "serverKey": "server-c", "text": "标", "color": "#8aa027" }
+    },
+    {
+      "name": "whitespace botName falls back to agent",
+      "item": {
+        "id": "bot:item:server-c:2",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "   ",
+        "agent": "master-agent",
+        "hostLabel": "server-c",
+        "title": "标题任务"
+      },
+      "expected": { "serverKey": "server-c", "text": "M", "color": "#8aa027" }
+    },
+    {
+      "name": "standalone 远程 prefix is stripped",
+      "item": {
+        "id": "bot:item:server-d:远程办公:1",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "远程办公",
+        "hostLabel": "远程 server-d",
+        "title": "任务"
+      },
+      "expected": { "serverKey": "server-d", "text": "远", "color": "#298d9e" }
+    },
+    {
+      "name": "远程办公 host label is not treated as 远程 prefix",
+      "item": {
+        "id": "bot:item:远程办公:OfficeBot:1",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "OfficeBot",
+        "hostLabel": "远程办公",
+        "title": "任务"
+      },
+      "expected": { "serverKey": "远程办公", "text": "O", "color": "#c2296e" }
+    },
+    {
+      "name": "only target.environment identifies the server",
+      "item": {
+        "id": "remote:bot:remote-e:Beta",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "Beta",
+        "title": "任务",
+        "target": {
+          "type": "bot_chat",
+          "bot": "Beta",
+          "environment": "remote-e"
+        }
+      },
+      "expected": { "serverKey": "remote-e", "text": "B", "color": "#ab3049" }
+    },
+    {
+      "name": "empty title falls back to workspaceName",
+      "item": {
+        "id": "bot:item:server-f:1",
+        "kind": "bot",
+        "source": "bot_item",
+        "botName": "",
+        "hostLabel": "server-f",
+        "title": "",
+        "workspaceName": "工作区"
+      },
+      "expected": { "serverKey": "server-f", "text": "工", "color": "#b530aa" }
+    }
+  ]
+}

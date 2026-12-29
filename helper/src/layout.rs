@@ -4,7 +4,7 @@
 //! pixels on Windows, points on macOS) plus a scale factor, and we convert a
 //! layout expressed in logical/CSS pixels into that space. All sizes and
 //! positions are clamped inside the current monitor work area so the capsule
-//! and hover card never bleed past an edge or onto a neighbouring display.
+//! and card never bleed past an edge or onto a neighbouring display.
 
 use crate::protocol::{CustomPosition, DockEdge, MAX_ITEMS_IN_CAPSULE};
 
@@ -323,7 +323,7 @@ pub struct LogicalSize {
     pub height: f64,
 }
 
-/// Which side of the capsule the hover card opens toward.
+/// Which side of the capsule the expanded card opens toward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CardSide {
     Left,

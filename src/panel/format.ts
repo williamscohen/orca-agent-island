@@ -90,7 +90,7 @@ export function stateTone(state: AgentState): Tone {
     case 'blocked':
       return 'warning'
     case 'waiting':
-      return 'warning'
+      return 'neutral'
     case 'done':
       return 'success'
     case 'failed':

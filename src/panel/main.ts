@@ -37,6 +37,7 @@ import {
   PANEL_SLOT_IDS,
   keyedItemRowSnapshots,
   isHelperErrorForPanel,
+  helperDownloadDisabled,
   isHelperNotInstalled,
   panelItemGroups,
   panelSectionHeaderInfo,
@@ -281,7 +282,9 @@ function applyCollapsibleDom(state: IslandStateView): void {
       const installAction = sectionEl.querySelector<HTMLElement>('[data-helper-install-action]')
       if (installAction) {
         const notInstalled = isHelperNotInstalled(state.helper)
+        const installDisabled = helperDownloadDisabled(state.helper, pending)
         installAction.hidden = !notInstalled
+        ;(installAction as HTMLButtonElement).disabled = installDisabled
         setTextIfChanged(installAction, t(language, 'section.helperInstall'))
       }
     }

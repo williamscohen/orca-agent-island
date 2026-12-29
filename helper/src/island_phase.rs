@@ -1,9 +1,9 @@
 //! Pure, clock-injected phase machine for the fixed-canvas macOS island.
 //!
 //! The native panel and WKWebView keep the expanded canvas size for the entire
-//! visible lifetime, so hover expand/collapse only flips CSS phases on fixed
-//! slots (zero `SetFrame` on hover). Only show/hide and card fades carry a
-//! single wakeup deadline; there is no generation or rAF handshake.
+//! visible lifetime, so click expand/collapse only flips CSS phases on fixed
+//! slots (zero `SetFrame` on expand/collapse). Only show/hide and card fades
+//! carry a single wakeup deadline; there is no generation or rAF handshake.
 use crate::layout::{
     place_fixed_canvas, placement_card_rect, settle_free_drag, toast_anchor, CardSide, EdgePads,
     PixelRect, Placement, WorkArea,
@@ -893,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn hover_expand_and_collapse_never_resize_fixed_canvas() {
+    fn expand_and_collapse_never_resize_fixed_canvas() {
         let t0 = Instant::now();
         let (mut m, mut ctx) = shown_collapsed(t0);
         assert_eq!(m.dom_phase(), "collapsed-stable");
@@ -1414,8 +1414,8 @@ mod tests {
     /// - during the defer window the applied old frame + old slots hit-test
     ///   true, so `ignoresMouseEvents` stays false (no click-through);
     /// - after the atomic commit the new frame + new slots still hit-test true;
-    /// - `note_drag_finished` suppresses hover expansion until the cursor
-    ///   actually leaves and re-enters (60ms debounce expands).
+    /// - `note_drag_finished` resets the click-outside tracker; moving onto
+    ///   the capsule never expands the card (Issue #47).
     fn assert_release_contract(
         res: &ReleaseScenario,
         primary_height: f64,
@@ -1575,7 +1575,7 @@ mod tests {
         let mut hover = NativeHoverTracker::new();
         hover.note_drag_finished(inside_before);
         assert_eq!(hover.poll(2_000.0, false, false, true, false), None);
-        // Moving onto the committed capsule expands after the 60ms debounce.
+        // Moving onto the committed capsule never auto-expands (Issue #47).
         let new_cap = capsule_screen_rect(&res.new_layout.rect, &res.new_layout);
         let inside_top_left = (
             new_cap.x + new_cap.width / 2.0,

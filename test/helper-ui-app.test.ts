@@ -150,6 +150,9 @@ class FakeElement {
       }
     }
     visit(this)
+    // Mirror a real DOM NodeList: array-like but WITHOUT Array.prototype
+    // methods such as `indexOf`. Code that needs an Array must convert first.
+    Object.defineProperty(found, 'indexOf', { value: undefined, enumerable: false })
     return found
   }
 
@@ -181,6 +184,7 @@ interface BootedApp {
   capsule: FakeElement
   card: FakeElement
   toast: FakeElement
+  toggleButton: FakeElement
   focusLog: FakeFocusCall[]
   setFocusHook(fn: ((element: FakeElement, options?: FocusOptions) => void) | null): void
   setFocusOptionsSupported(supported: boolean): void
@@ -219,17 +223,23 @@ function bootApp(options: { matchMedia?: boolean; reducedMotion?: boolean } = {}
   const toast = new FakeElement('div', docHost)
   toast.className = 'toast'
   toast.hidden = true
+  const toggleButton = new FakeElement('button', docHost)
+  toggleButton.className = 'island-toggle'
+  toggleButton.setAttribute('aria-expanded', 'false')
+  toggleButton.setAttribute('aria-controls', 'card')
   // Mirror the real index.html structure so shell-scoped queries find the
-  // capsule/card avatars.
-  shell.appendChild(capsule)
+  // capsule/card avatars and the accessible toggle button.
   shell.appendChild(card)
+  shell.appendChild(toggleButton)
+  shell.appendChild(capsule)
   shell.appendChild(toast)
   const documentElement = new FakeElement('html', docHost)
   const byId = new Map<string, FakeElement>([
     ['shell', shell],
     ['card', card],
     ['capsule', capsule],
-    ['toast', toast]
+    ['toast', toast],
+    ['island-toggle', toggleButton]
   ])
   const document = {
     documentElement,
@@ -356,6 +366,7 @@ function bootApp(options: { matchMedia?: boolean; reducedMotion?: boolean } = {}
     capsule,
     card,
     toast,
+    toggleButton,
     focusLog: docHost.focusLog,
     setFocusHook: (fn): void => {
       docHost.focusHook = fn
@@ -746,7 +757,10 @@ describe('helper app.js drag lifecycle (production script)', () => {
       ])
       app.sent.length = 0
       app.windowEvent(action, { pointerId: 1 })
-      expect(app.sent, `${action} second release`).toEqual([])
+      // A second blur on the still-expanded card collapses it (Issue #47 H3).
+      expect(app.sent, `${action} second release`).toEqual(
+        action === 'blur' ? [{ type: 'hover', hovered: false }] : []
+      )
     }
 
     const app = bootApp()
@@ -3150,8 +3164,10 @@ describe('native phase interaction contracts (inert, overflow, reduced motion)',
     app.applyState(makePayload(app, { expanded: false }))
     expect(app.card.inert).toBe(true)
     expect(app.card.getAttribute('aria-hidden')).toBe('true')
-    expect(app.document.activeElement).toBeNull()
     expect(row.focused).toBe(false)
+    // Focus returns to the island capsule (not document.body) on collapse.
+    expect(app.document.activeElement).toBe(app.capsule)
+    expect(app.capsule.focused).toBe(true)
     expect(app.card.hidden).toBe(true)
 
     app.applyState(makePayload(app, { expanded: true }))
@@ -3194,5 +3210,238 @@ describe('native phase interaction contracts (inert, overflow, reduced motion)',
     expect(app.sent[app.sent.length - 1]).toEqual({ type: 'reduced_motion', reduced: true })
     app.setReducedMotion(false)
     expect(app.sent[app.sent.length - 1]).toEqual({ type: 'reduced_motion', reduced: false })
+  })
+})
+
+describe('helper app.js PR #50 review fixes (H3/H5/M1/M2/M4/M7/M8)', () => {
+  const placeholderFixture = JSON.parse(
+    readFileSync(path.resolve(process.cwd(), 'test/fixtures/remote-placeholder.json'), 'utf8')
+  ) as {
+    cases: Array<{
+      name: string
+      item: Record<string, unknown>
+      expected: { serverKey: string; text: string; color: string }
+    }>
+  }
+
+  it('M7: renders the shared golden fixture colour and initial identically to the TS placeholder', () => {
+    for (const testCase of placeholderFixture.cases) {
+      const app = bootApp()
+      const raw = testCase.item
+      const item = makeItem(String(raw.id), raw)
+      app.applyState(itemsPayload(app, [item], { expanded: true, visible: true }))
+      const row = app.card.querySelector('.row')!
+      const avatar = row.querySelector('.row-avatar')!
+      expect(avatar.className, testCase.name).toContain('avatar-remote-initial')
+      expect(avatar.querySelector('.avatar-glyph')?.textContent, testCase.name).toBe(
+        testCase.expected.text
+      )
+      expect(avatar.style.backgroundColor, testCase.name).toBe(testCase.expected.color)
+      const slotAvatar = app.capsule.querySelector('.slot')!.querySelector('.avatar')!
+      expect(slotAvatar.className, testCase.name).toContain('avatar-remote-initial')
+      expect(slotAvatar.querySelector('.avatar-glyph')?.textContent, testCase.name).toBe(
+        testCase.expected.text
+      )
+      expect(slotAvatar.style.backgroundColor, testCase.name).toBe(testCase.expected.color)
+    }
+  })
+
+  it('M6: 远程办公 and 办公 get distinct server keys and colours in the Helper', () => {
+    const app = bootApp()
+    app.applyState(
+      itemsPayload(
+        app,
+        [
+          makeItem('office-a', { kind: 'bot', source: 'bot_item', botName: 'A', hostLabel: '远程办公' }),
+          makeItem('office-b', { kind: 'bot', source: 'bot_item', botName: 'B', hostLabel: '办公' })
+        ],
+        { expanded: true, visible: true }
+      )
+    )
+    const slots = app.capsule.querySelectorAll('.slot')
+    const colorA = slots[0].querySelector('.avatar')!.style.backgroundColor
+    const colorB = slots[1].querySelector('.avatar')!.style.backgroundColor
+    expect(colorA).toMatch(/^#[0-9a-f]{6}$/)
+    expect(colorB).toMatch(/^#[0-9a-f]{6}$/)
+    expect(colorA).not.toBe(colorB)
+  })
+
+  it('H5: reconciles while focus is on a descendant of a row without throwing', () => {
+    const app = bootApp()
+    const first = makeItem('a', { title: '任务 a' })
+    app.applyState(itemsPayload(app, [first], { expanded: true, visible: true }))
+    const row = app.card.querySelector('.row')!
+    const child = row.querySelector('.row-title')!
+    child.focus()
+    expect(app.document.activeElement).toBe(child)
+    expect(() =>
+      app.applyState(itemsPayload(app, [{ ...first, title: '新任务 a' }], { expanded: true, visible: true }))
+    ).not.toThrow()
+    const replacement = app.card.querySelector('.row')!
+    expect(replacement).not.toBe(row)
+    expect(app.document.activeElement).toBe(replacement)
+  })
+
+  it('M1: capsule keydown ignores events bubbling from focused slot/overflow buttons', () => {
+    const app = bootApp()
+    app.applyState(itemsPayload(app, [makeItem('a')], { expanded: false, visible: true }))
+    app.sent.length = 0
+    const slot = app.capsule.querySelector('.slot')!
+    const prevented = { value: false }
+    const stopped = { value: false }
+    app.capsule.dispatch('keydown', {
+      key: 'Enter',
+      target: slot,
+      preventDefault: () => {
+        prevented.value = true
+      },
+      stopPropagation: () => {
+        stopped.value = true
+      }
+    })
+    expect(prevented.value).toBe(false)
+    expect(stopped.value).toBe(false)
+    expect(app.sent).toEqual([])
+    // Native keyboard activation of the slot still jumps.
+    slot.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'jump', id: 'a' }])
+    // Keydown on the capsule itself still toggles.
+    app.sent.length = 0
+    app.capsule.dispatch('keydown', {
+      key: 'Enter',
+      target: app.capsule,
+      preventDefault(): void {},
+      stopPropagation(): void {}
+    })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+  })
+
+  it('M2: exposes aria-expanded/aria-controls on the dedicated toggle, not role=toolbar', () => {
+    const html = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/index.html'), 'utf8')
+    expect(html).toContain('id="island-toggle"')
+    expect(html).toContain('aria-controls="card"')
+    expect(html).toMatch(/id="island-toggle"[^>]*aria-expanded="false"/)
+    const capsuleTag = /<div id="capsule"[^>]*>/.exec(html)?.[0] ?? ''
+    expect(capsuleTag).toContain('role="toolbar"')
+    expect(capsuleTag).toContain('aria-controls="card"')
+    expect(capsuleTag).not.toContain('aria-expanded')
+
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    expect(app.toggleButton.getAttribute('aria-expanded')).toBe('false')
+    expect(app.toggleButton.getAttribute('aria-controls')).toBe('card')
+    expect(app.capsule.getAttribute('aria-expanded')).toBeNull()
+    app.sent.length = 0
+    app.toggleButton.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    expect(app.toggleButton.getAttribute('aria-expanded')).toBe('true')
+    expect(app.capsule.getAttribute('aria-expanded')).toBeNull()
+  })
+
+  it('M4: pointercancel/blur clear drag click suppression so the next activation works', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    expect(app.sent.at(-1)).toEqual({ type: 'drag_start' })
+    app.windowEvent('pointercancel', { pointerId: 1 })
+    app.sent.length = 0
+    // Keyboard activation after pointercancel must not be swallowed.
+    app.capsule.dispatch('keydown', {
+      key: 'Enter',
+      target: app.capsule,
+      preventDefault(): void {},
+      stopPropagation(): void {}
+    })
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+
+    // pointerup still suppresses the click that immediately follows it.
+    app.sent.length = 0
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    app.windowEvent('pointerup', { pointerId: 1 })
+    app.sent.length = 0
+    const suppressedClick = { value: false }
+    app.capsule.dispatch('click', slotEvent(suppressedClick))
+    expect(suppressedClick.value).toBe(true)
+    expect(app.sent).toEqual([])
+
+    // Suppression also expires after a short window instead of leaking forever.
+    app.pointerDown()
+    app.pointerMove(20, 10)
+    app.windowEvent('pointerup', { pointerId: 1 })
+    app.clock.now += 5_000
+    app.sent.length = 0
+    app.capsule.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'hover', hovered: true, manual: true }])
+  })
+
+  it('H3: window blur collapses an expanded card when no drag is active', () => {
+    const app = bootApp()
+    app.applyState(makePayload(app, { expanded: true, visible: true }))
+    app.sent.length = 0
+    app.windowEvent('blur', {})
+    expect(app.sent).toEqual([{ type: 'hover', hovered: false }])
+
+    // Collapsed or invisible islands do not emit a hover collapse on blur.
+    app.applyState(makePayload(app, { expanded: false, visible: true }))
+    app.sent.length = 0
+    app.windowEvent('blur', {})
+    expect(app.sent).toEqual([])
+    app.applyState(makePayload(app, { expanded: true, visible: false }))
+    app.sent.length = 0
+    app.windowEvent('blur', {})
+    expect(app.sent).toEqual([])
+  })
+
+  it('M8: failed rows are reported separately from done in the card summary', () => {
+    const app = bootApp()
+    app.applyState(
+      itemsPayload(
+        app,
+        [
+          makeItem('failed-only', { state: 'failed', botName: 'FailBot', title: '失败任务' }),
+          makeItem('done-read', { state: 'done', unread: false, botName: 'DoneBot', title: '完成任务' })
+        ],
+        { expanded: true, visible: true }
+      )
+    )
+    const summary = app.card.querySelector('.card-summary')?.textContent ?? ''
+    expect(summary).toContain('已完成 1')
+    expect(summary).toContain('失败 1')
+
+    app.applyState(
+      itemsPayload(
+        app,
+        [makeItem('failed-only-2', { state: 'failed', botName: 'FailBot', title: '失败任务' })],
+        { expanded: true, visible: true, language: 'en' }
+      )
+    )
+    const enSummary = app.card.querySelector('.card-summary')?.textContent ?? ''
+    expect(enSummary).toContain('Failed 1')
+    expect(enSummary).not.toContain('Done 1')
+  })
+
+  it('Low: renders no branch detail row and uses priority 2 for unread finished emphasis', () => {
+    const app = bootApp()
+    app.applyState(
+      itemsPayload(
+        app,
+        [makeItem('unread-done', { state: 'done', unread: true, branch: 'feature/x' })],
+        { expanded: true, visible: true }
+      )
+    )
+    const row = app.card.querySelector('.row')!
+    expect(row.getAttribute('data-priority')).toBe('2')
+    const labels = row
+      .querySelectorAll('.row-detail-label')
+      .map((node) => node.textContent)
+    expect(labels).not.toContain('分支')
+    expect(labels).not.toContain('Branch')
+    const css = readFileSync(path.resolve(process.cwd(), 'helper/src/ui/styles.css'), 'utf8')
+    expect(css).toContain('.row[data-priority="2"]')
+    expect(css).not.toContain('.row[data-priority="1"]')
   })
 })

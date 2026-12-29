@@ -50,6 +50,7 @@ import {
   type OrcaCli
 } from './cli'
 import { BRAND_LIGHT_BACKDROP_BG } from './agent-brand'
+import { isSemanticBotItem } from './item-rows'
 import { helperSummary, normalizeLanguage, t, type MessageKey } from './i18n'
 import { agentBrandIconFor, brandAvatarDataUri } from './agent-brand-icons.generated'
 import {
@@ -279,8 +280,12 @@ export interface RemoteBotItemDescriptor {
   meta?: DiscoveredRemoteBot
 }
 
-function stripRemotePrefix(label: string): string {
-  return label.replace(/^远程\s*/, '').trim()
+/** Strips only a standalone `远程` / `Remote` prefix token followed by
+ *  whitespace; names such as `远程办公` are kept intact. */
+export function stripRemotePrefix(label: string): string {
+  const trimmed = String(label ?? '').trim()
+  const match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed)
+  return match ? match[1].trim() : trimmed
 }
 
 function parseStructuredRemoteBotId(id: string): { selector: string; botName?: string } | null {
@@ -1034,13 +1039,7 @@ function samePosition(a: IslandPosition | null, b: IslandPosition | null): boole
 }
 
 export function toSnapshotItem(item: IslandItemView): IslandItemView {
-  const kind: IslandItemView['kind'] =
-    item.kind === 'bot' ||
-    item.source === 'bot_item' ||
-    item.source === 'bot_chat' ||
-    (item.target?.type === 'bot_chat' && Boolean(item.botName))
-      ? 'bot'
-      : item.kind
+  const kind: IslandItemView['kind'] = isSemanticBotItem(item) ? 'bot' : item.kind
   const out: IslandItemView = {
     id: clipText(item.id, 512) || 'item',
     kind,
@@ -2208,7 +2207,7 @@ export class AgentIslandRuntime {
       // Issue #45: the floating island and Helper only render Orca Bot rows.
       // Terminal Agent rows stay in `state.items` for the console panel.
       const helperItems = state.items
-        .filter((item) => item.kind === 'bot')
+        .filter(isSemanticBotItem)
         .filter((item) => {
           const active =
             item.state === 'working' || item.state === 'blocked' || item.state === 'waiting'

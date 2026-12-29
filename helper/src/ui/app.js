@@ -284,11 +284,11 @@
       groupWaiting: '等待中',
 
       summaryDone: '已完成 {count}',
+      summaryFailed: '失败 {count}',
       groupNeeds: '待你确认',
       groupWorking: '进行中',
       groupFinished: '已完成 / 失败',
       inlineProject: '项目',
-      inlineBranch: '分支',
       inlineRecent: '最近消息',
       inlineRemote: '服务器',
       inlineTokens: 'Token',
@@ -319,11 +319,11 @@
       groupWaiting: 'Waiting',
 
       summaryDone: 'Done {count}',
+      summaryFailed: 'Failed {count}',
       groupNeeds: 'Needs you',
       groupWorking: 'In progress',
       groupFinished: 'Done / failed',
       inlineProject: 'Project',
-      inlineBranch: 'Branch',
       inlineRecent: 'Latest message',
       inlineRemote: 'Server',
       inlineTokens: 'Tokens',
@@ -354,11 +354,11 @@
       groupWaiting: '대기 중',
 
       summaryDone: '완료 {count}',
+      summaryFailed: '실패 {count}',
       groupNeeds: '확인 필요',
       groupWorking: '진행 중',
       groupFinished: '완료 / 실패',
       inlineProject: '프로젝트',
-      inlineBranch: '브랜치',
       inlineRecent: '최근 메시지',
       inlineRemote: '서버',
       inlineTokens: '토큰',
@@ -389,11 +389,11 @@
       groupWaiting: '待機中',
 
       summaryDone: '完了 {count}',
+      summaryFailed: '失敗 {count}',
       groupNeeds: '要確認',
       groupWorking: '進行中',
       groupFinished: '完了 / 失敗',
       inlineProject: 'プロジェクト',
-      inlineBranch: 'ブランチ',
       inlineRecent: '最新メッセージ',
       inlineRemote: 'サーバー',
       inlineTokens: 'トークン',
@@ -414,6 +414,7 @@
 
   var shell = document.getElementById('shell');
   var capsule = document.getElementById('capsule');
+  var toggleButton = document.getElementById('island-toggle');
   var card = document.getElementById('card');
   var toastEl = document.getElementById('toast');
 
@@ -445,6 +446,8 @@
   var dragStartEdge = null;
   var dragStartPosition = null;
   var suppressNextClick = false;
+  var suppressNextClickUntil = 0;
+  var SUPPRESS_CLICK_WINDOW_MS = 600;
   var capsuleScrollOffset = 0;
   var avatarCache = Object.create(null);
   var failedAvatars = Object.create(null);
@@ -489,6 +492,9 @@
     }
     if (capsule) {
       capsule.setAttribute('aria-label', t('capsuleAriaLabel'));
+    }
+    if (toggleButton) {
+      toggleButton.setAttribute('aria-label', t('capsuleAriaLabel'));
     }
   }
 
@@ -585,8 +591,12 @@
     return COLORS[hash % COLORS.length];
   }
 
+  /* Strips only a standalone `远程` / `Remote` prefix token followed by
+     whitespace; mirrors src/server-avatar.ts (so `远程办公` stays distinct). */
   function stripRemotePrefix(label) {
-    return label.replace(/^远程\s*/, '').trim();
+    var trimmed = String(label === null || label === undefined ? '' : label).trim();
+    var match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed);
+    return match ? match[1].trim() : trimmed;
   }
 
   /* Stable remote server identity for a Bot row (Issue #46); mirrors
@@ -595,7 +605,8 @@
     if (!item || item.kind !== 'bot') {
       return '';
     }
-    var host = typeof item.hostLabel === 'string' ? stripRemotePrefix(item.hostLabel) : '';
+    var rawHostLabel = typeof item.hostLabel === 'string' ? item.hostLabel.trim() : '';
+    var host = stripRemotePrefix(rawHostLabel);
     if (host) {
       return host;
     }
@@ -614,16 +625,88 @@
       }
       return id;
     }
+    if (rawHostLabel) {
+      return rawHostLabel;
+    }
     return '';
   }
 
-  function colorForServer(serverKey) {
+  function hashKey(value) {
     var hash = 0;
-    var value = typeof serverKey === 'string' ? serverKey : '';
-    for (var i = 0; i < value.length; i += 1) {
-      hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
+    var text = typeof value === 'string' ? value : '';
+    for (var i = 0; i < text.length; i += 1) {
+      hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
     }
-    return COLORS[hash % COLORS.length];
+    return hash;
+  }
+
+  function mixHash(hash) {
+    var value = hash >>> 0;
+    value ^= value >>> 16;
+    value = Math.imul(value, 0x7feb352d) >>> 0;
+    value ^= value >>> 15;
+    value = Math.imul(value, 0x846ca68b) >>> 0;
+    value ^= value >>> 16;
+    return value >>> 0;
+  }
+
+  function hslToHex(hue, saturation, lightness) {
+    var s = saturation / 100;
+    var l = lightness / 100;
+    var c = (1 - Math.abs(2 * l - 1)) * s;
+    var hPrime = hue / 60;
+    var x = c * (1 - Math.abs((hPrime % 2) - 1));
+    var m = l - c / 2;
+    var r = 0;
+    var g = 0;
+    var b = 0;
+    if (hPrime < 1) {
+      r = c;
+      g = x;
+    } else if (hPrime < 2) {
+      r = x;
+      g = c;
+    } else if (hPrime < 3) {
+      g = c;
+      b = x;
+    } else if (hPrime < 4) {
+      g = x;
+      b = c;
+    } else if (hPrime < 5) {
+      r = x;
+      b = c;
+    } else {
+      r = c;
+      b = x;
+    }
+    var channel = function (value) {
+      var byte = Math.round(Math.max(0, Math.min(1, value + m)) * 255);
+      var hex = byte.toString(16);
+      return hex.length < 2 ? '0' + hex : hex;
+    };
+    return '#' + channel(r) + channel(g) + channel(b);
+  }
+
+  /* Mirrors serverAvatarColor in src/server-avatar.ts (golden values pinned
+     by test/fixtures/remote-placeholder.json). */
+  function colorForServer(serverKey) {
+    var mixed = mixHash(hashKey(serverKey));
+    var hue = mixed % 360;
+    var saturation = 55 + ((mixed >>> 9) % 12);
+    var lightness = 38 + ((mixed >>> 17) % 9);
+    return hslToHex(hue, saturation, lightness);
+  }
+
+  /* Placeholder initial label shared with src/server-avatar.ts. */
+  function placeholderLabel(item) {
+    var candidates = [item.botName, item.agent, item.title, item.workspaceName];
+    for (var i = 0; i < candidates.length; i += 1) {
+      var value = typeof candidates[i] === 'string' ? candidates[i].trim() : '';
+      if (value) {
+        return value;
+      }
+    }
+    return 'Bot';
   }
 
   function islandItems(snapshot) {
@@ -715,7 +798,7 @@
   }
 
   function groupCounts(items) {
-    var counts = { needs: 0, waiting: 0, working: 0, finished: 0 };
+    var counts = { needs: 0, waiting: 0, working: 0, done: 0, failed: 0 };
     for (var i = 0; i < items.length; i += 1) {
       var stateName = items[i].state;
       if (stateName === 'blocked') {
@@ -724,8 +807,10 @@
         counts.waiting += 1;
       } else if (stateName === 'working') {
         counts.working += 1;
-      } else if (stateName === 'done' || stateName === 'failed') {
-        counts.finished += 1;
+      } else if (stateName === 'done') {
+        counts.done += 1;
+      } else if (stateName === 'failed') {
+        counts.failed += 1;
       }
     }
     return counts;
@@ -744,7 +829,10 @@
     if (counts.waiting > 0) {
       parts.push(t('summaryWaiting', { count: counts.waiting }));
     }
-    parts.push(t('summaryDone', { count: counts.finished }));
+    parts.push(t('summaryDone', { count: counts.done }));
+    if (counts.failed > 0) {
+      parts.push(t('summaryFailed', { count: counts.failed }));
+    }
     return parts.join(' · ');
   }
 
@@ -943,7 +1031,11 @@
          + Bot-initial placeholder; local Bots keep the dedicated glyph. */
       var serverKey = remoteServerKey(item);
       if (serverKey) {
-        return { kind: 'remote-initial', text: initialOf(name), bg: colorForServer(serverKey) };
+        return {
+          kind: 'remote-initial',
+          text: initialOf(placeholderLabel(item)),
+          bg: colorForServer(serverKey)
+        };
       }
       return { kind: 'bot-fallback' };
     }
@@ -1259,11 +1351,7 @@
 
     slot.addEventListener('click', function (event) {
       event.stopPropagation();
-      if (suppressNextClick) {
-        suppressNextClick = false;
-        if (typeof event.preventDefault === 'function') {
-          event.preventDefault();
-        }
+      if (consumeSuppressedClick(event)) {
         return;
       }
       jump(item.id);
@@ -1353,8 +1441,7 @@
         if (typeof event.preventDefault === 'function') {
           event.preventDefault();
         }
-        if (suppressNextClick) {
-          suppressNextClick = false;
+        if (consumeSuppressedClick(event)) {
           return;
         }
         if (shell.getAttribute('data-phase') === 'collapsing') {
@@ -1460,13 +1547,6 @@
     detailLine.appendChild(el('span', 'row-detail-label', t('inlineProject')));
     detailLine.appendChild(el('span', 'row-detail-value', detailProject));
     detail.appendChild(detailLine);
-    var branch = textOr(item.branch, '');
-    if (branch) {
-      var branchLine = el('div', 'row-detail-line');
-      branchLine.appendChild(el('span', 'row-detail-label', t('inlineBranch')));
-      branchLine.appendChild(el('span', 'row-detail-value', branch));
-      detail.appendChild(branchLine);
-    }
     var recent = textOr(item.question, '') || textOr(item.subtitle, '') || taskTitle(item);
     var recentLine = el('div', 'row-detail-line row-detail-recent');
     recentLine.appendChild(el('span', 'row-detail-label', t('inlineRecent')));
@@ -1799,7 +1879,7 @@
     var targetScrollTop =
       typeof restoreTop === 'number' && isFinite(restoreTop) ? restoreTop : liveScrollTop;
 
-    var existingRows = list.querySelectorAll('.row');
+    var existingRows = Array.from(list.querySelectorAll('.row'));
     var focusedRow = focusedRowFrom(existingRows);
 
     var rowsById = Object.create(null);
@@ -1850,7 +1930,7 @@
     syncChildren(list, desiredSections);
 
     // Remove any leftover rows that are no longer rendered.
-    var leftover = list.querySelectorAll('.row');
+    var leftover = Array.from(list.querySelectorAll('.row'));
     for (var r = leftover.length - 1; r >= 0; r -= 1) {
       if (leftover[r].getAttribute('data-id') === null) {
         removeChildNode(list, leftover[r]);
@@ -1862,7 +1942,7 @@
     restoreListScroll(list, targetScrollTop);
 
     if (focusedRow) {
-      var allRows = list.querySelectorAll('.row');
+      var allRows = Array.from(list.querySelectorAll('.row'));
       var focusTarget = allRows.indexOf(focusedRow) >= 0 ? focusedRow : null;
       if (!focusTarget) {
         focusTarget = replacementForRow(replacements, focusedRow);
@@ -2004,8 +2084,9 @@
     shell.setAttribute('data-card-side', state.cardSide);
     shell.setAttribute('data-expanded', state.expanded ? 'true' : 'false');
     shell.setAttribute('data-visible', state.visible ? 'true' : 'false');
-    if (capsule && typeof capsule.setAttribute === 'function') {
-      capsule.setAttribute('aria-expanded', state.expanded ? 'true' : 'false');
+    if (toggleButton && typeof toggleButton.setAttribute === 'function') {
+      toggleButton.setAttribute('aria-expanded', state.expanded ? 'true' : 'false');
+      toggleButton.setAttribute('aria-controls', 'card');
     }
 
     var snapshot = state.snapshot;
@@ -2024,6 +2105,17 @@
       if (active === card || (typeof card.contains === 'function' && card.contains(active))) {
         if (typeof active.blur === 'function') {
           active.blur();
+        }
+        if (state.visible && capsule && typeof capsule.focus === 'function') {
+          try {
+            capsule.focus({ preventScroll: true });
+          } catch (err) {
+            try {
+              capsule.focus();
+            } catch (fallbackErr) {
+              /* Focus is best-effort on teardown. */
+            }
+          }
         }
       }
     }
@@ -2199,6 +2291,14 @@
     if (!suppressNextClick) {
       return false;
     }
+    if (Date.now() > suppressNextClickUntil) {
+      suppressNextClick = false;
+      return false;
+    }
+    if (event && event.detail === 0) {
+      /* Keyboard / assistive activation never comes from a drag release. */
+      return false;
+    }
     suppressNextClick = false;
     if (event && typeof event.preventDefault === 'function') {
       event.preventDefault();
@@ -2209,7 +2309,11 @@
     return true;
   }
 
-  function clearDragState() {
+  function clearDragState(keepClickSuppression) {
+    if (keepClickSuppression !== true) {
+      suppressNextClick = false;
+      suppressNextClickUntil = 0;
+    }
     if (capturedPointerId !== null && typeof capsule.releasePointerCapture === 'function') {
       try {
         capsule.releasePointerCapture(capturedPointerId);
@@ -2239,6 +2343,7 @@
     event.preventDefault();
     event.stopPropagation();
     suppressNextClick = false;
+    suppressNextClickUntil = 0;
     dragging = true;
     dragStarted = false;
     dragPointerId = event.pointerId !== undefined ? event.pointerId : null;
@@ -2266,6 +2371,7 @@
       dragStartPosition = positionKey(state.position);
       dragStarted = true;
       suppressNextClick = true;
+      suppressNextClickUntil = Date.now() + SUPPRESS_CLICK_WINDOW_MS;
       if (dragPointerId !== null && typeof capsule.setPointerCapture === 'function') {
         try {
           capsule.setPointerCapture(dragPointerId);
@@ -2281,7 +2387,7 @@
     }
   }
 
-  function endDrag(event) {
+  function endDrag(event, keepClickSuppression) {
     if (!dragging) {
       return;
     }
@@ -2294,7 +2400,7 @@
       return;
     }
     var notifyEnd = dragStarted;
-    clearDragState();
+    clearDragState(keepClickSuppression === true && notifyEnd);
     if (notifyEnd) {
       send({ type: 'drag_end' });
     }
@@ -2310,19 +2416,28 @@
       toggleIslandExpanded(event);
     });
     capsule.addEventListener('keydown', function (event) {
+      if (event && event.target && event.target !== capsule) {
+        /* Focused slot/overflow buttons keep their native click activation. */
+        return;
+      }
       var key = event && event.key;
       if (key === 'Enter' || key === ' ' || key === 'Spacebar') {
         if (typeof event.preventDefault === 'function') event.preventDefault();
         if (typeof event.stopPropagation === 'function') event.stopPropagation();
-        if (consumeSuppressedClick(event)) {
-          return;
-        }
         toggleIslandExpanded(event);
       } else if (key === 'Escape' || key === 'Esc') {
         if (typeof event.stopPropagation === 'function') event.stopPropagation();
         collapseIfExpanded(event);
       }
     });
+    if (toggleButton) {
+      toggleButton.addEventListener('click', function (event) {
+        if (consumeSuppressedClick(event)) {
+          return;
+        }
+        toggleIslandExpanded(event);
+      });
+    }
     document.documentElement.addEventListener('keydown', function (event) {
       if (event && (event.key === 'Escape' || event.key === 'Esc')) {
         collapseIfExpanded(event);
@@ -2346,14 +2461,26 @@
     });
 
     window.addEventListener('pointermove', continueDrag);
-    window.addEventListener('pointerup', endDrag);
-    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('pointerup', function (event) {
+      /* A click can follow pointerup; keep suppression for it only. */
+      endDrag(event, true);
+    });
+    window.addEventListener('pointercancel', function (event) {
+      /* No click follows pointercancel; never leave a stale suppression. */
+      endDrag(event, false);
+    });
     window.addEventListener('blur', function () {
       /* Drag can end outside the window; make sure drag state is clean. */
+      var wasDragging = dragging;
       var notifyEnd = dragStarted;
       clearDragState();
       if (notifyEnd) {
         send({ type: 'drag_end' });
+      }
+      if (!wasDragging && state.expanded && state.visible) {
+        /* Losing window focus (e.g. clicking another app on Windows) closes
+           the expanded card instead of leaving it topmost. */
+        send({ type: 'hover', hovered: false });
       }
     });
   }

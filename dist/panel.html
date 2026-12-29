@@ -1559,6 +1559,20 @@ html.light .brand-mark {
   box-shadow: inset 0 0 0 1px var(--orca-border, var(--ai-border-f));
 }
 
+/* Remote Bot placeholders: stable server colour + Bot initial (same colour
+   contract as the floating-island helper). */
+.item-avatar-remote-initial,
+.remote-bot-avatar-placeholder {
+  color: #fff;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+
+.item-avatar-remote-initial {
+  font-size: 10.5px;
+}
+
 .item-avatar-bot-svg {
   display: block;
   flex: none;
@@ -2171,9 +2185,9 @@ html.light .brand-mark {
     "helper.steps.pathFallback": "Helper 路径",
     "helper.error.exitNone": "无退出信息",
     "settings.sortMode": "默认排序规则",
-    "settings.sortModeHint.status-recent": "需要你（待确认/等待）> 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。",
-    "settings.sortModeHint.unread-first": "需要你 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。",
-    "settings.sortModeHint.recent": "需要你优先，其余条目统一按最近活跃倒序。",
+    "settings.sortModeHint.status-recent": "需要你（待确认）> 等待中 > 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。",
+    "settings.sortModeHint.unread-first": "需要你（待确认）> 等待中 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。",
+    "settings.sortModeHint.recent": "需要你（待确认）> 等待中 优先，其余条目统一按最近活跃倒序。",
     "settings.capsuleHistoryWindow": "悬浮岛胶囊历史范围",
     "settings.capsuleHistoryHint.24h": "悬浮岛胶囊隐藏超过 24 小时的已读完工/失败记录；活跃与未读条目始终保留。",
     "settings.capsuleHistoryHint.7d": "悬浮岛胶囊隐藏超过 7 天的已读完工/失败记录；活跃与未读条目始终保留。",
@@ -2641,9 +2655,9 @@ html.light .brand-mark {
     "helper.steps.pathFallback": "Helper path",
     "helper.error.exitNone": "no exit information",
     "settings.sortMode": "Default sort order",
-    "settings.sortModeHint.status-recent": "Needs you (blocked/waiting) > Working > Unread done/failed > Read history; ties sorted by most recent activity.",
-    "settings.sortModeHint.unread-first": "Needs you > Unread done/failed > Working > Read history; ties sorted by most recent activity.",
-    "settings.sortModeHint.recent": "Needs you first; everything else sorted by most recent activity.",
+    "settings.sortModeHint.status-recent": "Needs you (blocked) > Waiting > Working > Unread done/failed > Read history; ties sorted by most recent activity.",
+    "settings.sortModeHint.unread-first": "Needs you (blocked) > Waiting > Unread done/failed > Working > Read history; ties sorted by most recent activity.",
+    "settings.sortModeHint.recent": "Needs you (blocked) > Waiting first; everything else sorted by most recent activity.",
     "settings.capsuleHistoryWindow": "Island capsule history window",
     "settings.capsuleHistoryHint.24h": "The island capsule hides read done/failed records older than 24 hours; active and unread items are always kept.",
     "settings.capsuleHistoryHint.7d": "The island capsule hides read done/failed records older than 7 days; active and unread items are always kept.",
@@ -3111,9 +3125,9 @@ html.light .brand-mark {
     "helper.steps.pathFallback": "Helper 경로",
     "helper.error.exitNone": "종료 정보 없음",
     "settings.sortMode": "기본 정렬 규칙",
-    "settings.sortModeHint.status-recent": "확인 필요(차단/대기) > 실행 중 > 미확인 완료/실패 > 읽은 기록, 동일 계층은 최근 활동 역순.",
-    "settings.sortModeHint.unread-first": "확인 필요 > 미확인 완료/실패 > 실행 중 > 읽은 기록, 동일 계층은 최근 활동 역순.",
-    "settings.sortModeHint.recent": "확인 필요 우선, 나머지는 최근 활동 역순.",
+    "settings.sortModeHint.status-recent": "확인 필요(차단) > 대기 중 > 실행 중 > 미확인 완료/실패 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+    "settings.sortModeHint.unread-first": "확인 필요(차단) > 대기 중 > 미확인 완료/실패 > 실행 중 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+    "settings.sortModeHint.recent": "확인 필요(차단) > 대기 중 우선, 나머지는 최근 활동 역순.",
     "settings.capsuleHistoryWindow": "플로팅 아일랜드 캡슐 기록 범위",
     "settings.capsuleHistoryHint.24h": "플로팅 아일랜드 캡슐은 24시간이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
     "settings.capsuleHistoryHint.7d": "플로팅 아일랜드 캡슐은 7일이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
@@ -3581,9 +3595,9 @@ html.light .brand-mark {
     "helper.steps.pathFallback": "ヘルパーパス",
     "helper.error.exitNone": "終了情報なし",
     "settings.sortMode": "既定の並べ替え規則",
-    "settings.sortModeHint.status-recent": "要確認（ブロック/待機）> 実行中 > 未読の完了/失敗 > 既読履歴、同層は最近のアクティビティ降順。",
-    "settings.sortModeHint.unread-first": "要確認 > 未読の完了/失敗 > 実行中 > 既読履歴、同層は最近のアクティビティ降順。",
-    "settings.sortModeHint.recent": "要確認を優先し、それ以外は最近のアクティビティ降順。",
+    "settings.sortModeHint.status-recent": "要確認（ブロック）> 待機中 > 実行中 > 未読の完了/失敗 > 既読履歴、同層は最近のアクティビティ降順。",
+    "settings.sortModeHint.unread-first": "要確認（ブロック）> 待機中 > 未読の完了/失敗 > 実行中 > 既読履歴、同層は最近のアクティビティ降順。",
+    "settings.sortModeHint.recent": "要確認（ブロック）> 待機中を優先し、それ以外は最近のアクティビティ降順。",
     "settings.capsuleHistoryWindow": "フローティングアイランドのカプセル履歴範囲",
     "settings.capsuleHistoryHint.24h": "フローティングアイランドのカプセルは 24 時間を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
     "settings.capsuleHistoryHint.7d": "フローティングアイランドのカプセルは 7 日を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
@@ -3901,7 +3915,7 @@ html.light .brand-mark {
       case "blocked":
         return "warning";
       case "waiting":
-        return "warning";
+        return "neutral";
       case "done":
         return "success";
       case "failed":
@@ -4418,32 +4432,70 @@ html.light .brand-mark {
   }
 
   // src/server-avatar.ts
-  var SERVER_AVATAR_COLORS = [
-    "#3b82f6",
-    "#8b5cf6",
-    "#ec4899",
-    "#f97316",
-    "#10b981",
-    "#06b6d4",
-    "#ef4444",
-    "#6366f1",
-    "#d946ef",
-    "#f59e0b"
-  ];
   function stripRemotePrefix(label) {
-    return label.replace(/^远程\s*/, "").trim();
+    const trimmed = String(label ?? "").trim();
+    const match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed);
+    return match ? match[1].trim() : trimmed;
+  }
+  function hashString(value) {
+    let hash = 0;
+    for (let i = 0; i < value.length; i += 1) {
+      hash = hash * 31 + value.charCodeAt(i) >>> 0;
+    }
+    return hash;
+  }
+  function hslToHex(hue, saturation, lightness) {
+    const s = saturation / 100;
+    const l = lightness / 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const hPrime = hue / 60;
+    const x = c * (1 - Math.abs(hPrime % 2 - 1));
+    const m = l - c / 2;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    if (hPrime < 1) {
+      r = c;
+      g = x;
+    } else if (hPrime < 2) {
+      r = x;
+      g = c;
+    } else if (hPrime < 3) {
+      g = c;
+      b = x;
+    } else if (hPrime < 4) {
+      g = x;
+      b = c;
+    } else if (hPrime < 5) {
+      r = x;
+      b = c;
+    } else {
+      r = c;
+      b = x;
+    }
+    const channel = (value) => Math.round(Math.max(0, Math.min(1, value + m)) * 255).toString(16).padStart(2, "0");
+    return `#${channel(r)}${channel(g)}${channel(b)}`;
   }
   function botInitialOf(name) {
     const chars = Array.from(typeof name === "string" ? name.trim() : "");
     return chars.length > 0 ? chars[0].toUpperCase() : "?";
   }
+  function mixHash(hash) {
+    let value = hash >>> 0;
+    value ^= value >>> 16;
+    value = Math.imul(value, 2146121005) >>> 0;
+    value ^= value >>> 15;
+    value = Math.imul(value, 2221713035) >>> 0;
+    value ^= value >>> 16;
+    return value >>> 0;
+  }
   function serverAvatarColor(serverKey) {
-    let hash = 0;
     const value = typeof serverKey === "string" ? serverKey : "";
-    for (let i = 0; i < value.length; i += 1) {
-      hash = hash * 31 + value.charCodeAt(i) >>> 0;
-    }
-    return SERVER_AVATAR_COLORS[hash % SERVER_AVATAR_COLORS.length];
+    const mixed = mixHash(hashString(value));
+    const hue = mixed % 360;
+    const saturation = 55 + (mixed >>> 9) % 12;
+    const lightness = 38 + (mixed >>> 17) % 9;
+    return hslToHex(hue, saturation, lightness);
   }
   function selectorFromRemoteId(id) {
     if (!id.startsWith("remote:")) return "";
@@ -4454,7 +4506,8 @@ html.light .brand-mark {
   }
   function remoteServerKeyForItem(item) {
     if (item.kind !== "bot") return "";
-    const host = typeof item.hostLabel === "string" ? stripRemotePrefix(item.hostLabel) : "";
+    const rawHostLabel = typeof item.hostLabel === "string" ? item.hostLabel.trim() : "";
+    const host = stripRemotePrefix(rawHostLabel);
     if (host) return host;
     const target = item.target;
     if (target && target.type === "bot_chat") {
@@ -4464,19 +4517,31 @@ html.light .brand-mark {
     const trimmedId = typeof item.id === "string" ? item.id.trim() : "";
     if (trimmedId) {
       if (trimmedId.startsWith("remote:")) return selectorFromRemoteId(trimmedId) || trimmedId;
-      if (typeof item.hostLabel === "string" && item.hostLabel.trim()) return item.hostLabel.trim();
+      if (rawHostLabel) return rawHostLabel;
     }
     return "";
+  }
+  function remotePlaceholderLabel(item) {
+    for (const candidate of [item.botName, item.agent, item.title, item.workspaceName]) {
+      const trimmed = typeof candidate === "string" ? candidate.trim() : "";
+      if (trimmed) return trimmed;
+    }
+    return "Bot";
   }
   function remoteBotPlaceholder(item) {
     const serverKey = remoteServerKeyForItem(item);
     if (!serverKey) return null;
-    const label = (item.botName || item.agent || item.title || "Bot").trim() || "Bot";
     return {
-      text: botInitialOf(label),
+      text: botInitialOf(remotePlaceholderLabel(item)),
       color: serverAvatarColor(serverKey),
       serverKey
     };
+  }
+
+  // src/item-rows.ts
+  function isSemanticBotItem(item) {
+    if (!item || typeof item !== "object") return false;
+    return item.kind === "bot" || item.source === "bot_item" || item.source === "bot_chat" || item.target?.type === "bot_chat" && Boolean(item.botName);
   }
 
   // src/panel/render.ts
@@ -4827,8 +4892,8 @@ html.light .brand-mark {
   }
   function panelItemGroups(state) {
     const language = languageOf(state);
-    const bots = state.items.filter((item) => item.kind === "bot");
-    const agents = state.items.filter((item) => item.kind !== "bot");
+    const bots = state.items.filter(isSemanticBotItem);
+    const agents = state.items.filter((item) => !isSemanticBotItem(item));
     const waitingItems = bots.filter((item) => item.state === "waiting");
     const groups = [
       {
@@ -5140,6 +5205,11 @@ html.light .brand-mark {
     ${steps}
   </div>`;
   }
+  function helperDownloadDisabled(h, pending2) {
+    const phaseBusy = h.phase === "downloading" || h.phase === "verifying" || h.phase === "starting";
+    const invalidCustomPath = h.customPath.trim() !== "" && h.phase === "error" && Boolean(h.lastError?.code.startsWith("custom_path"));
+    return pending2.has("helper-download") || phaseBusy || pending2.has("path") || !h.supported || invalidCustomPath;
+  }
   function renderHelper(state, options = {}) {
     const h = state.helper;
     const language = languageOf(state);
@@ -5159,7 +5229,7 @@ html.light .brand-mark {
     else if (pending2.has("helper-download")) downloadLabel = t(language, "helper.processing");
     const manifestText = h.manifestDigest ? escapeHtml(h.manifestDigest) : escapeHtml(t(language, "helper.manifestUnavailable"));
     const placeholderHint = !h.manifestReady && !hasCustomPath ? `<div class="hint-box"><strong>${escapeHtml(t(language, "helper.manifestWarningStrong"))}</strong>${escapeHtml(t(language, "helper.manifestWarningText"))}</div>` : "";
-    const downloadDisabled = downloadPending || pathPending || !h.supported;
+    const downloadDisabled = helperDownloadDisabled(h, pending2);
     const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported;
     const pathHint = `${t(language, "helper.pathHint")}${pathDirty2 ? t(language, "helper.pathDirty") : ""}`;
     const pathExpanded = options.pathExpanded ?? (pathDirty2 || pathValue.trim() !== "");
@@ -5230,7 +5300,7 @@ html.light .brand-mark {
     if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
       return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`;
     }
-    const serverKey = (bot.serverName || bot.selector || "").replace(/^远程\s*/, "").trim();
+    const serverKey = stripRemotePrefix(bot.serverName || bot.selector || "");
     if (serverKey) {
       const color = serverAvatarColor(serverKey);
       const initial = botInitialOf(bot.name || "Bot");
@@ -6020,7 +6090,9 @@ html.light .brand-mark {
         const installAction = sectionEl.querySelector("[data-helper-install-action]");
         if (installAction) {
           const notInstalled = isHelperNotInstalled(state.helper);
+          const installDisabled = helperDownloadDisabled(state.helper, pending);
           installAction.hidden = !notInstalled;
+          installAction.disabled = installDisabled;
           setTextIfChanged(installAction, t(language, "section.helperInstall"));
         }
       }

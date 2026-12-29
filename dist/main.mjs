@@ -1515,9 +1515,9 @@ var ZH_CN = {
   "helper.steps.pathFallback": "Helper 路径",
   "helper.error.exitNone": "无退出信息",
   "settings.sortMode": "默认排序规则",
-  "settings.sortModeHint.status-recent": "需要你（待确认/等待）> 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。",
-  "settings.sortModeHint.unread-first": "需要你 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。",
-  "settings.sortModeHint.recent": "需要你优先，其余条目统一按最近活跃倒序。",
+  "settings.sortModeHint.status-recent": "需要你（待确认）> 等待中 > 运行中 > 未读完工/失败 > 已读历史，同层按最近活跃倒序。",
+  "settings.sortModeHint.unread-first": "需要你（待确认）> 等待中 > 未读完工/失败 > 运行中 > 已读历史，同层按最近活跃倒序。",
+  "settings.sortModeHint.recent": "需要你（待确认）> 等待中 优先，其余条目统一按最近活跃倒序。",
   "settings.capsuleHistoryWindow": "悬浮岛胶囊历史范围",
   "settings.capsuleHistoryHint.24h": "悬浮岛胶囊隐藏超过 24 小时的已读完工/失败记录；活跃与未读条目始终保留。",
   "settings.capsuleHistoryHint.7d": "悬浮岛胶囊隐藏超过 7 天的已读完工/失败记录；活跃与未读条目始终保留。",
@@ -1985,9 +1985,9 @@ var EN = {
   "helper.steps.pathFallback": "Helper path",
   "helper.error.exitNone": "no exit information",
   "settings.sortMode": "Default sort order",
-  "settings.sortModeHint.status-recent": "Needs you (blocked/waiting) > Working > Unread done/failed > Read history; ties sorted by most recent activity.",
-  "settings.sortModeHint.unread-first": "Needs you > Unread done/failed > Working > Read history; ties sorted by most recent activity.",
-  "settings.sortModeHint.recent": "Needs you first; everything else sorted by most recent activity.",
+  "settings.sortModeHint.status-recent": "Needs you (blocked) > Waiting > Working > Unread done/failed > Read history; ties sorted by most recent activity.",
+  "settings.sortModeHint.unread-first": "Needs you (blocked) > Waiting > Unread done/failed > Working > Read history; ties sorted by most recent activity.",
+  "settings.sortModeHint.recent": "Needs you (blocked) > Waiting first; everything else sorted by most recent activity.",
   "settings.capsuleHistoryWindow": "Island capsule history window",
   "settings.capsuleHistoryHint.24h": "The island capsule hides read done/failed records older than 24 hours; active and unread items are always kept.",
   "settings.capsuleHistoryHint.7d": "The island capsule hides read done/failed records older than 7 days; active and unread items are always kept.",
@@ -2455,9 +2455,9 @@ var KO = {
   "helper.steps.pathFallback": "Helper 경로",
   "helper.error.exitNone": "종료 정보 없음",
   "settings.sortMode": "기본 정렬 규칙",
-  "settings.sortModeHint.status-recent": "확인 필요(차단/대기) > 실행 중 > 미확인 완료/실패 > 읽은 기록, 동일 계층은 최근 활동 역순.",
-  "settings.sortModeHint.unread-first": "확인 필요 > 미확인 완료/실패 > 실행 중 > 읽은 기록, 동일 계층은 최근 활동 역순.",
-  "settings.sortModeHint.recent": "확인 필요 우선, 나머지는 최근 활동 역순.",
+  "settings.sortModeHint.status-recent": "확인 필요(차단) > 대기 중 > 실행 중 > 미확인 완료/실패 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+  "settings.sortModeHint.unread-first": "확인 필요(차단) > 대기 중 > 미확인 완료/실패 > 실행 중 > 읽은 기록, 동일 계층은 최근 활동 역순.",
+  "settings.sortModeHint.recent": "확인 필요(차단) > 대기 중 우선, 나머지는 최근 활동 역순.",
   "settings.capsuleHistoryWindow": "플로팅 아일랜드 캡슐 기록 범위",
   "settings.capsuleHistoryHint.24h": "플로팅 아일랜드 캡슐은 24시간이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
   "settings.capsuleHistoryHint.7d": "플로팅 아일랜드 캡슐은 7일이 지난 읽은 완료/실패 기록을 숨깁니다. 활성 및 미확인 항목은 항상 유지됩니다.",
@@ -2925,9 +2925,9 @@ var JA = {
   "helper.steps.pathFallback": "ヘルパーパス",
   "helper.error.exitNone": "終了情報なし",
   "settings.sortMode": "既定の並べ替え規則",
-  "settings.sortModeHint.status-recent": "要確認（ブロック/待機）> 実行中 > 未読の完了/失敗 > 既読履歴、同層は最近のアクティビティ降順。",
-  "settings.sortModeHint.unread-first": "要確認 > 未読の完了/失敗 > 実行中 > 既読履歴、同層は最近のアクティビティ降順。",
-  "settings.sortModeHint.recent": "要確認を優先し、それ以外は最近のアクティビティ降順。",
+  "settings.sortModeHint.status-recent": "要確認（ブロック）> 待機中 > 実行中 > 未読の完了/失敗 > 既読履歴、同層は最近のアクティビティ降順。",
+  "settings.sortModeHint.unread-first": "要確認（ブロック）> 待機中 > 未読の完了/失敗 > 実行中 > 既読履歴、同層は最近のアクティビティ降順。",
+  "settings.sortModeHint.recent": "要確認（ブロック）> 待機中を優先し、それ以外は最近のアクティビティ降順。",
   "settings.capsuleHistoryWindow": "フローティングアイランドのカプセル履歴範囲",
   "settings.capsuleHistoryHint.24h": "フローティングアイランドのカプセルは 24 時間を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
   "settings.capsuleHistoryHint.7d": "フローティングアイランドのカプセルは 7 日を超えた既読の完了/失敗記録を非表示にします。アクティブと未読の項目は常に保持されます。",
@@ -7477,6 +7477,12 @@ function describeError3(error, language = "zh-CN") {
   return clipText(String(error ?? t(language, "panel.unknownError")), 300);
 }
 
+// src/item-rows.ts
+function isSemanticBotItem(item) {
+  if (!item || typeof item !== "object") return false;
+  return item.kind === "bot" || item.source === "bot_item" || item.source === "bot_chat" || item.target?.type === "bot_chat" && Boolean(item.botName);
+}
+
 // src/agent-brand-icons.generated.json
 var agent_brand_icons_generated_default = {
   png: {
@@ -10256,7 +10262,9 @@ function sanitizeRemoteBotAvatars(raw) {
   return out;
 }
 function stripRemotePrefix(label) {
-  return label.replace(/^远程\s*/, "").trim();
+  const trimmed = String(label ?? "").trim();
+  const match = /^(?:远程|Remote)\s+(.+)$/.exec(trimmed);
+  return match ? match[1].trim() : trimmed;
 }
 function parseStructuredRemoteBotId(id) {
   const parts = id.split(":");
@@ -10749,7 +10757,7 @@ function samePosition2(a, b) {
   return a?.x === b?.x && a?.y === b?.y;
 }
 function toSnapshotItem(item) {
-  const kind = item.kind === "bot" || item.source === "bot_item" || item.source === "bot_chat" || item.target?.type === "bot_chat" && Boolean(item.botName) ? "bot" : item.kind;
+  const kind = isSemanticBotItem(item) ? "bot" : item.kind;
   const out = {
     id: clipText(item.id, 512) || "item",
     kind,
@@ -11703,7 +11711,7 @@ var AgentIslandRuntime = class {
     try {
       const state = this.getState();
       const historyWindowMs = CAPSULE_HISTORY_WINDOW_MS[this.settings.capsuleHistoryWindow] ?? CAPSULE_HISTORY_WINDOW_MS["24h"];
-      const helperItems = state.items.filter((item) => item.kind === "bot").filter((item) => {
+      const helperItems = state.items.filter(isSemanticBotItem).filter((item) => {
         const active = item.state === "working" || item.state === "blocked" || item.state === "waiting";
         if (active || item.unread) return true;
         if (!Number.isFinite(historyWindowMs)) return true;
@@ -12321,6 +12329,7 @@ export {
   sanitizeRemoteBotAvatars,
   sanitizeStoredPosition,
   setRuntimeOverrides,
+  stripRemotePrefix,
   toSnapshotItem,
   withBrandAvatarFallback
 };

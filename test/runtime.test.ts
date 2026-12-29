@@ -5783,3 +5783,249 @@ describe('Issue #45/#46 helper Bot-only snapshots and forward-compatible auto av
     })
   })
 })
+
+// ---------------------------------------------------------------------------
+// PR #50 review fix H1: Bot-only Helper snapshot semantic filter
+// ---------------------------------------------------------------------------
+
+describe('Helper snapshot semantic Bot filter (H1)', () => {
+  const UUID = '12345678-1234-1234-1234-123456789abc'
+  const PNG_B = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42])
+  const PNG_URI_B = `data:image/png;base64,${PNG_B.toString('base64')}`
+
+  async function createCustomHelper(): Promise<string> {
+    const file = path.join(tempRoot, 'h1-helper.exe')
+    await writeFile(file, Buffer.from('custom helper bytes'))
+    if (process.platform !== 'win32') await chmod(file, 0o755)
+    return file
+  }
+
+  function baseSnapshot(botsRoot: string): BotAvatarSnapshot {
+    const tao: BotAvatarRecord = {
+      id: 'bot-tao',
+      name: 'Tao',
+      folder: 'tao',
+      avatarKey: 'mascot:A2',
+      dataUri: PNG_URI_B
+    }
+    return {
+      byId: new Map([[tao.id, tao]]),
+      byName: new Map([[tao.name, tao]]),
+      dataUris: { 'mascot:A2': PNG_URI_B },
+      botsRoot
+    }
+  }
+
+  function snapshotsFrom(child: FakeChildType): Array<{
+    counts: Record<string, number>
+    items: IslandItemView[]
+  }> {
+    return child.stdinChunks
+      .join('')
+      .split('\n')
+      .filter(Boolean)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            type?: string
+            counts?: Record<string, number>
+            items?: IslandItemView[]
+          }
+      )
+      .filter((message) => message.type === 'snapshot')
+      .map((message) => ({ counts: message.counts ?? {}, items: message.items ?? [] }))
+  }
+
+  async function readyRuntime(options: {
+    enableBotMonitor: boolean
+    withCliChats?: boolean
+    snapshotData?: Partial<SnapshotData>
+  }): Promise<{
+    mock: MockOrca
+    runtime: AgentIslandRuntime
+    child: FakeChildType
+    cli: ReturnType<typeof createFakeCli>
+  }> {
+    const custom = await createCustomHelper()
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const mock = createMockOrca({
+      settings: { helperBinaryPath: custom, enableBotMonitor: options.enableBotMonitor },
+      storage: { [HELPER_ENABLED_STORAGE_KEY]: true }
+    })
+    addSnapshotHost(mock, options.snapshotData ?? { workspaces: [], agents: {}, sessions: [] })
+    const cli = createFakeCli({
+      bots: [{ id: 'bot-tao', name: 'Tao', agent: 'claude', paused: false, remote: false }],
+      items: () => [],
+      chats: () =>
+        options.withCliChats
+          ? [
+              {
+                id: UUID,
+                title: '真实会话标题',
+                lastActivityAt: clock.t - 1000,
+                lastAsked: '请检查',
+                lastSaid: null,
+                home: false,
+                closed: false
+              }
+            ]
+          : []
+    })
+    const spawn = createFakeSpawn((child) => child.sendReady('win32-x64', '0.2.4'))
+    const snapshot = baseSnapshot(botsRoot)
+    const avatarResolver = {
+      async refresh(): Promise<BotAvatarSnapshot> {
+        return snapshot
+      }
+    }
+    const runtime = await boot(mock, cli, { spawn: spawn.spawn, avatarResolver })
+    expect(runtime.getState().helper.running).toBe(true)
+    return { mock, runtime, child: spawn.records[0].child, cli }
+  }
+
+  it('ships a structured pane merged with a Bot chat as normalized kind bot', async () => {
+    const { runtime, mock, child } = await readyRuntime({ enableBotMonitor: true, withCliChats: true })
+    await waitFor(() => runtime.getState().botMonitor.lastPolledAt !== null)
+    const paneKey = `structured-agent-session-${UUID}:pane-1`
+    await mock.emit('agent.status.changed', {
+      workspaceId: null,
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    runtime.pushState('h1-structured')
+    const state = runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      state: 'working',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    expect(last.counts).toMatchObject({ total: 1, working: 1 })
+  })
+
+  it('keeps the merged structured-pane Bot row when Bot monitoring is disabled', async () => {
+    const botsRoot = path.join(tempRoot, '.orca', 'bots')
+    const second = await readyRuntime({
+      enableBotMonitor: false,
+      snapshotData: {
+        workspaces: [
+          {
+            id: 'w1',
+            kind: 'worktree',
+            name: 'tao',
+            path: path.join(botsRoot, 'tao'),
+            branch: 'feat/x',
+            status: {
+              state: 'working',
+              unread: false,
+              terminalCount: 1,
+              lastActivityAt: clock.t - 1000
+            }
+          }
+        ],
+        agents: {},
+        sessions: []
+      }
+    })
+    const paneKey = `structured-agent-session-${UUID}:pane-1`
+    await second.mock.emit('agent.status.changed', {
+      workspaceId: 'w1',
+      paneKey,
+      title: 'Tao',
+      state: 'working',
+      receivedAt: clock.t + 10
+    })
+    second.runtime.pushState('h1-monitor-off')
+    const state = second.runtime.getState()
+    const merged = state.items.find((row) => row.id === `agent:pane:${paneKey}`)
+    expect(merged).toMatchObject({
+      kind: 'agent',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+    expect(state.botMonitor.enabled).toBe(false)
+    const last = snapshotsFrom(second.child).at(-1)!
+    expect(last.items).toHaveLength(1)
+    expect(last.items[0]).toMatchObject({
+      id: `agent:pane:${paneKey}`,
+      kind: 'bot',
+      source: 'terminal',
+      botName: 'Tao',
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID }
+    })
+  })
+
+  it('normalizes semantic rows with missing kind and drops invalid non-Bot kinds', async () => {
+    const { runtime, child } = await readyRuntime({ enableBotMonitor: false })
+    const base = runtime.getState()
+    const now = base.generatedAt
+    const semanticMissingKind = {
+      id: 'bot-missing-kind',
+      kind: undefined,
+      source: 'bot_item',
+      state: 'working',
+      unread: false,
+      title: 'Missing kind Bot',
+      botName: 'Tao',
+      startedAt: now - 1000,
+      updatedAt: now,
+      elapsedMs: 0,
+      target: { type: 'bot_chat', bot: 'Tao', chatId: UUID, environment: 'remote-a' }
+    } as unknown as IslandItemView
+    const semanticInvalidKind = {
+      id: 'bot-invalid-kind',
+      kind: 'robot',
+      source: 'bot_chat',
+      state: 'done',
+      unread: true,
+      title: 'Invalid kind Bot',
+      botName: 'Tao',
+      startedAt: now - 1000,
+      updatedAt: now,
+      elapsedMs: 0
+    } as unknown as IslandItemView
+    const nonBotInvalidKind = {
+      id: 'agent-invalid-kind',
+      kind: 'gremlin',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: 'Ordinary invalid Agent',
+      startedAt: now - 1000,
+      updatedAt: now,
+      elapsedMs: 0,
+      target: { type: 'terminal', terminalId: 't1' }
+    } as unknown as IslandItemView
+    const originalGetState = runtime.getState.bind(runtime)
+    runtime.getState = () =>
+      ({
+        ...originalGetState(),
+        items: [semanticMissingKind, semanticInvalidKind, nonBotInvalidKind]
+      }) as IslandStateView
+    runtime.pushState('h1-kind')
+    const last = snapshotsFrom(child).at(-1)!
+    expect(last.items.map((item) => item.id)).toEqual(['bot-missing-kind', 'bot-invalid-kind'])
+    expect(last.items.every((item) => item.kind === 'bot')).toBe(true)
+    expect(last.items.find((item) => item.id === 'bot-missing-kind')?.target).toEqual({
+      type: 'bot_chat',
+      bot: 'Tao',
+      chatId: UUID,
+      environment: 'remote-a'
+    })
+    expect(last.counts).toMatchObject({ total: 2, working: 1, done: 1, failed: 0, unreadDone: 1 })
+  })
+})

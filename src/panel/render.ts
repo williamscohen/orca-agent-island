@@ -29,8 +29,10 @@ import { helperSummary, languageLabel, normalizeLanguage, t, tPlural } from '../
 import {
   botInitialOf,
   remoteBotPlaceholder,
-  serverAvatarColor
+  serverAvatarColor,
+  stripRemotePrefix
 } from '../server-avatar'
+import { isSemanticBotItem } from '../item-rows'
 import {
   CAPSULE_HISTORY_WINDOW_LABELS,
   DOCK_LABELS,
@@ -621,8 +623,8 @@ export interface PanelItemGroup {
  *  collapsed-by-default reference group. */
 export function panelItemGroups(state: IslandStateView): PanelItemGroup[] {
   const language = languageOf(state)
-  const bots = state.items.filter((item) => item.kind === 'bot')
-  const agents = state.items.filter((item) => item.kind !== 'bot')
+  const bots = state.items.filter(isSemanticBotItem)
+  const agents = state.items.filter((item) => !isSemanticBotItem(item))
   const waitingItems = bots.filter((item) => item.state === 'waiting')
   const groups: PanelItemGroup[] = [
     {
@@ -1036,6 +1038,26 @@ export function renderHelperError(
   </div>`
 }
 
+/** Shared disabled condition for the Helper "Download & enable" actions
+ *  (body button and the collapsed header shortcut must stay in sync). */
+export function helperDownloadDisabled(
+  h: HelperStatusView,
+  pending: ReadonlySet<string>
+): boolean {
+  const phaseBusy = h.phase === 'downloading' || h.phase === 'verifying' || h.phase === 'starting'
+  const invalidCustomPath =
+    h.customPath.trim() !== '' &&
+    h.phase === 'error' &&
+    Boolean(h.lastError?.code.startsWith('custom_path'))
+  return (
+    pending.has('helper-download') ||
+    phaseBusy ||
+    pending.has('path') ||
+    !h.supported ||
+    invalidCustomPath
+  )
+}
+
 export function renderHelper(
   state: IslandStateView,
   options: {
@@ -1068,7 +1090,7 @@ export function renderHelper(
     !h.manifestReady && !hasCustomPath
       ? `<div class="hint-box"><strong>${escapeHtml(t(language, 'helper.manifestWarningStrong'))}</strong>${escapeHtml(t(language, 'helper.manifestWarningText'))}</div>`
       : ''
-  const downloadDisabled = downloadPending || pathPending || !h.supported
+  const downloadDisabled = helperDownloadDisabled(h, pending)
   const restartDisabled = restartPending || phaseBusy || pathPending || !h.supported
   const pathHint = `${t(language, 'helper.pathHint')}${pathDirty ? t(language, 'helper.pathDirty') : ''}`
   const pathExpanded = options.pathExpanded ?? (pathDirty || pathValue.trim() !== '')
@@ -1159,7 +1181,7 @@ function renderRemoteBotPreview(
   if (isAvatarEmoji(bot.effectiveAvatarEmoji)) {
     return `<span class="remote-bot-avatar-preview remote-bot-avatar-emoji" aria-hidden="true">${escapeHtml(bot.effectiveAvatarEmoji)}</span>`
   }
-  const serverKey = (bot.serverName || bot.selector || '').replace(/^远程\s*/, '').trim()
+  const serverKey = stripRemotePrefix(bot.serverName || bot.selector || '')
   if (serverKey) {
     const color = serverAvatarColor(serverKey)
     const initial = botInitialOf(bot.name || 'Bot')

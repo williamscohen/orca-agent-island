@@ -6,6 +6,7 @@ import {
   REMOTE_BOT_AVATAR_COLORS,
   itemRowSignature,
   isHelperErrorForPanel,
+  isHelperNotInstalled,
   keyedItemRowSnapshots,
   normalizePanelSectionHtml,
   panelSectionHeaderInfo,
@@ -732,7 +733,7 @@ describe('panel Bot avatars, custom position and island scale', () => {
       optionsOf(customDoc, 'setting-capsuleHistoryWindow').find((option) => option.selected)?.value
     ).toBe('all')
     const customHints = byClass(customDoc, 'setting-hint').map(textOf).join('\n')
-    expect(customHints).toContain('需要你优先，其余条目统一按最近活跃倒序')
+    expect(customHints).toContain('需要你（待确认）> 等待中 优先，其余条目统一按最近活跃倒序')
     expect(customHints).toContain('显示全部已读历史')
 
     const pendingHtml = renderView(
@@ -2257,7 +2258,12 @@ describe('Issue #45/#46/#48 panel Bot-only grouping, remote placeholders and wai
     const waiting = groups.find((el) => el.attrs['data-group'] === 'waiting')!
     expect(byClass(attention, 'item').map((el) => el.attrs['data-item-id'])).toEqual(['b-blocked'])
     expect(byClass(waiting, 'item').map((el) => el.attrs['data-item-id'])).toEqual(['b-waiting'])
-    expect(allElements(waiting).find((el) => el.attrs.class?.includes('item-dot'))?.attrs['data-tone']).toBe('neutral')
+    // Both the row dot and the state badge are neutral (no warning/amber).
+    const waitingRow = byClass(waiting, 'item').find((el) => el.attrs['data-item-id'] === 'b-waiting')!
+    const rowDot = byClass(waitingRow, 'item-dot')[0]
+    expect(rowDot.attrs['data-tone']).toBe('neutral')
+    const stateBadge = byClass(waitingRow, 'badge').find((el) => textOf(el).includes('等待中'))!
+    expect(stateBadge.attrs['data-tone']).toBe('neutral')
     // Terminal Agent row stays in the collapsed-by-default reference group.
     const agents = groups.find((el) => el.attrs['data-group'] === 'agents')!
     const agentsToggle = allElements(agents).find((el) => el.attrs['data-group-toggle'] === 'agents')!
@@ -2858,5 +2864,110 @@ describe('single-title section layout and compact items meta bar', () => {
     expect(botBar).toHaveLength(1)
     expect(textOf(byClass(botBar[0], 'card-subtitle')[0])).toBe('含 Orca Bot')
     expect(allElements(botBar[0]).some((el) => el.attrs['data-action'] === 'dismiss-all')).toBe(false)
+  })
+})
+
+
+describe('PR #50 review fixes (H1 panel grouping, Issue #49 not-installed branches)', () => {
+  it('H1: groups a merged structured-pane Bot row with Bots, not the Agent reference group', () => {
+    const merged: IslandItemView = {
+      id: 'agent:pane:structured-agent-session-12345678-1234-1234-1234-123456789abc:pane-1',
+      kind: 'agent',
+      source: 'terminal',
+      state: 'working',
+      unread: false,
+      title: '真实会话标题',
+      botName: 'Tao',
+      startedAt: NOW - 1000,
+      updatedAt: NOW,
+      elapsedMs: 1000,
+      target: {
+        type: 'bot_chat',
+        bot: 'Tao',
+        chatId: '12345678-1234-1234-1234-123456789abc'
+      }
+    }
+    const plainAgent: IslandItemView = {
+      ...merged,
+      id: 'agent:w1:t1',
+      title: '普通终端任务',
+      botName: undefined,
+      target: { type: 'terminal', terminalId: 't1' }
+    }
+    const state = stateWithItems([merged, plainAgent])
+    const groups = panelItemGroups(state)
+    expect(groups.find((group) => group.key === 'working')?.items.map((item) => item.id)).toEqual([
+      merged.id
+    ])
+    expect(groups.find((group) => group.key === 'agents')?.items.map((item) => item.id)).toEqual([
+      plainAgent.id
+    ])
+    const doc = parseHtml(renderView(state, { now: NOW }))
+    const workingGroup = allElements(doc).find(
+      (el) => el.attrs.class?.includes('group') && el.attrs['data-group'] === 'working'
+    )!
+    expect(byClass(workingGroup, 'item').map((el) => el.attrs['data-item-id'])).toEqual([merged.id])
+  })
+
+  it('covers every isHelperNotInstalled failure branch', () => {
+    const base = stateWithItems([]).helper
+    const helper = (overrides: Partial<HelperStatusView>): HelperStatusView => ({
+      ...base,
+      running: false,
+      supported: true,
+      phase: 'error',
+      source: 'none',
+      binaryPath: null,
+      lastError: {
+        code: 'download_failed',
+        title: 't',
+        message: 'm',
+        unsignedGuidance: false,
+        at: NOW
+      },
+      ...overrides
+    })
+    const withCode = (code: string, extra: Partial<HelperStatusView> = {}): HelperStatusView =>
+      helper({
+        lastError: {
+          code,
+          title: 't',
+          message: 'm',
+          unsignedGuidance: false,
+          at: NOW
+        },
+        ...extra
+      })
+    for (const code of [
+      'download_failed',
+      'custom_path_missing',
+      'custom_path_not_executable',
+      'manifest_placeholder',
+      'cache_unavailable',
+      'binary_missing',
+      'unsupported_platform'
+    ]) {
+      expect(isHelperNotInstalled(withCode(code)), code).toBe(true)
+    }
+    // A cache/custom binary behind an unrelated error stays installed.
+    expect(isHelperNotInstalled(withCode('spawn_failed', { source: 'cache', binaryPath: '/x' }))).toBe(
+      false
+    )
+    expect(isHelperNotInstalled(withCode('spawn_failed', { source: 'custom', binaryPath: '/x' }))).toBe(
+      false
+    )
+    // Busy phases and a running helper are never "not installed".
+    for (const phase of ['downloading', 'verifying', 'starting'] as const) {
+      expect(isHelperNotInstalled(helper({ phase })), phase).toBe(false)
+    }
+    expect(isHelperNotInstalled(helper({ running: true, supported: false }))).toBe(false)
+    expect(isHelperNotInstalled(helper({ supported: false }))).toBe(true)
+    // idle/ready/stopped without a cached or custom binary is not installed.
+    expect(isHelperNotInstalled(helper({ phase: 'idle', lastError: null }))).toBe(true)
+    expect(
+      isHelperNotInstalled(
+        helper({ phase: 'stopped', source: 'cache', binaryPath: '/x', lastError: null })
+      )
+    ).toBe(false)
   })
 })

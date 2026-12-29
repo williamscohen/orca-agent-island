@@ -981,6 +981,11 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
     expect(installAction.hidden).toBe(false)
     expect(installAction.textContent).toBe('下载并启用')
     expect(installAction.getAttribute('data-action')).toBe('helper-download')
+    // Unsupported platforms disable both the header shortcut and the body CTA.
+    expect((installAction as unknown as { disabled?: boolean }).disabled).toBe(true)
+    const bodyDownload = fakeDoc.querySelector('#helper-card [data-action="helper-download"]')
+    expect(bodyDownload).not.toBeNull()
+    expect(bodyDownload?.getAttribute('disabled')).not.toBeNull()
 
     resetPanelCollapsibleState()
     resetItemsSlotState()
@@ -1034,6 +1039,7 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
     const action = helper.section.querySelector('[data-helper-install-action]')!
     expect(action.hidden).toBe(false)
     expect(action.textContent).toBe('下载并启用')
+    expect((action as unknown as { disabled?: boolean }).disabled).toBe(false)
     // The existing download button inside the expanded body remains available.
     expect(fakeDoc.querySelector('#helper-card [data-action="helper-download"]')).not.toBeNull()
     // Clicking the header toggles the section and remembers the manual choice.
@@ -1063,6 +1069,37 @@ describe('4-5. helper error edge auto-expand and focus-helper navigation', () =>
     expect(running.section.getAttribute('data-tone')).toBe('neutral')
     expect(running.summary.textContent).toBe('运行中 · v0.2.4')
     expect(running.section.querySelector('[data-helper-install-action]')!.hidden).toBe(true)
+  })
+
+  it('disables the header install shortcut for an invalid custom Helper path', () => {
+    resetPanelCollapsibleState()
+    resetItemsSlotState()
+    const invalid = makeState({
+      degraded: true,
+      settings: { ...makeSettings(), helperBinaryPath: '/missing/helper' },
+      helper: makeHelper({
+        supported: true,
+        phase: 'error',
+        running: false,
+        source: 'custom',
+        customPath: '/missing/helper',
+        binaryPath: '/missing/helper',
+        lastError: {
+          code: 'custom_path_missing',
+          title: '未找到自定义 Helper',
+          message: 'not found',
+          unsignedGuidance: false,
+          at: 1_700_000_000_000
+        },
+        summary: '错误'
+      })
+    })
+    mountPanel(invalid)
+    const action = sectionState('helper').section.querySelector('[data-helper-install-action]')!
+    expect(action.hidden).toBe(false)
+    expect((action as unknown as { disabled?: boolean }).disabled).toBe(true)
+    const bodyDownload = fakeDoc.querySelector('#helper-card [data-action="helper-download"]')
+    expect(bodyDownload?.getAttribute('disabled')).not.toBeNull()
   })
 
   it('focus-helper expands first then scrolls smooth, respects reduced motion, and no-ops without target DOM', () => {

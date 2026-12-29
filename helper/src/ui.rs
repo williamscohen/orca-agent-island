@@ -461,8 +461,8 @@ mod tests {
     fn drag_ui_uses_threshold_and_pointer_lifecycle_without_race_timer() {
         assert!(APP_JS.contains("var DRAG_START_THRESHOLD_PX = 4;"));
         assert!(APP_JS.contains("addEventListener('pointermove', continueDrag)"));
-        assert!(APP_JS.contains("addEventListener('pointerup', endDrag)"));
-        assert!(APP_JS.contains("addEventListener('pointercancel', endDrag)"));
+        assert!(APP_JS.contains("addEventListener('pointerup', function (event)"));
+        assert!(APP_JS.contains("addEventListener('pointercancel', function (event)"));
         assert!(APP_JS.contains("clearDragState();"));
         // The old 1200 ms auto-clear raced with the native drag; it is gone.
         // (The literal "1200" still appears inside the original Droid SVG path.)
@@ -797,5 +797,56 @@ mod tests {
         assert!(APP_JS.contains("if (edge === 'bottom')"));
         assert!(STYLES_CSS.contains(".shell[data-edge=\"bottom\"] .capsule"));
         assert!(STYLES_CSS.contains("cursor: pointer"));
+    }
+    #[test]
+    fn shared_remote_placeholder_fixture_flows_from_decode_to_payload() {
+        let raw = include_str!("../../test/fixtures/remote-placeholder.json");
+        let fixture: serde_json::Value = serde_json::from_str(raw).expect("fixture json");
+        let cases = fixture["cases"].as_array().expect("cases");
+        assert!(!cases.is_empty());
+        for case in cases {
+            let mut item = case["item"].as_object().expect("item object").clone();
+            item.entry("state").or_insert_with(|| json!("working"));
+            item.entry("unread").or_insert_with(|| json!(false));
+            item.entry("title").or_insert_with(|| json!(""));
+            item.entry("startedAt").or_insert_with(|| json!(1.0));
+            item.entry("updatedAt").or_insert_with(|| json!(2.0));
+            item.entry("elapsedMs").or_insert_with(|| json!(0.0));
+            let frame = json!({
+                "type": "snapshot",
+                "seq": 1,
+                "generatedAt": 1.0,
+                "counts": { "working": 1, "blocked": 0, "waiting": 0, "done": 0, "failed": 0, "unreadDone": 0, "needsYou": 0, "total": 1 },
+                "items": [item]
+            });
+            let decoded = crate::protocol::decode_worker_line(frame.to_string().as_bytes())
+                .unwrap_or_else(|err| panic!("case {} decode failed: {err:?}", case["name"]));
+            let mut state = SessionState::new();
+            state.apply(decoded);
+            assert_eq!(state.item_count(), 1);
+            let payload = build_state_payload(&state, true, 0.0);
+            let out = &payload["snapshot"]["items"][0];
+            let src = &case["item"];
+            assert_eq!(
+                out.get("hostLabel").and_then(|v| v.as_str()),
+                src.get("hostLabel").and_then(|v| v.as_str()),
+                "case {} hostLabel",
+                case["name"]
+            );
+            assert_eq!(
+                out.get("botName").and_then(|v| v.as_str()),
+                src.get("botName").and_then(|v| v.as_str()),
+                "case {} botName",
+                case["name"]
+            );
+            assert_eq!(
+                out["target"].get("environment").and_then(|v| v.as_str()),
+                src.get("target")
+                    .and_then(|t| t.get("environment"))
+                    .and_then(|v| v.as_str()),
+                "case {} target.environment",
+                case["name"]
+            );
+        }
     }
 }

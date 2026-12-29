@@ -1,13 +1,14 @@
-//! Pure native pointer state machine shared by the macOS backend.
+//! Pure native pointer state machine shared by the macOS and Windows backends.
 //!
 //! Issue #47 removed hover-to-expand: moving the cursor over the collapsed
-//! capsule must never open the card (Windows and macOS behave identically).
-//! The macOS backend still samples the global cursor every 20 ms for two
-//! reasons:
+//! capsule must never open the card on either platform. Both backends sample
+//! the global cursor/primary button every 20 ms and use this tracker to
+//! collapse an expanded card when the user performs a fresh primary click
+//! outside the panel (a click that never reaches the inert WebView).
 //!
-//! * `IslandHitView` / `ignoresMouseEvents` click-through regions; and
-//! * collapsing an expanded card when the user performs a fresh primary click
-//!   outside the panel (a click that never reaches the inert WebView).
+//! Platform differences: macOS additionally supports keyboard activation
+//! (`tabindex` + `Enter`/`Space` expand, `Esc` collapse); Windows is
+//! mouse-only because its window is non-activating (`WS_EX_NOACTIVATE`).
 //!
 //! Everything here is pure and clock-free so it can be unit tested on all CI
 //! operating systems.

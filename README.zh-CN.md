@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.4 概览：只显示 Bot 的深色右侧悬浮岛与点击展开的分组卡片、浅色底部悬浮岛，以及 Helper 区块置顶的控制台">
+  <img src="docs/screenshots/cover.png" alt="Agent Island v0.2.5 概览：只显示 Bot 的深色右侧悬浮岛与点击展开的分组卡片、浅色底部悬浮岛，以及 Helper 区块置顶的控制台">
 </p>
 
 Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插件：在 Orca 最小化或失焦时，于桌面边缘以无边框胶囊悬浮岛实时展示 **Orca Bot**（本机与配对远程主机）的干活进度、完工 / `Needs you` 提醒，并支持一键跳回对应 Bot 对话；终端 Coding Agent 行保留在控制台面板默认折叠的「终端 Agent（追溯）」分组中。
@@ -21,7 +21,9 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.4（Stage 1 升版准备中，尚未发布）。** 基线 `main` 为 **`31b9ce1405fdf785c4a289a8f71eff7b57b8ca0d`**（v0.2.3，插件与 Helper 均为 `0.2.3`）。本分支将插件与 Helper 统一升至 **`0.2.4`**（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、`helper/Cargo.toml`、`helper/Cargo.lock` 本包条目、`helper/README.md`、`HELPER_VERSION = '0.2.4'`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`），并新增 **`HELPER_SHA256['0.2.4']` 三平台空字符串占位**；占位期间 `detect()` 报告 `manifestReady: false`，`downloadAndEnable()` 在任何网络请求前以 `manifest_placeholder` 拒绝，待合并后打 `helper-v0.2.4` tag → Release 工作流出产物 → Stage 2 回填真实摘要。历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 真实摘要逐字不变且就绪。**v0.2.4 亮点：** Issue #45 悬浮岛/Helper 只显示 Bot 行（终端 Agent 保留在控制台默认折叠的 Agent 分组）；Issue #46 远程 Bot 无头像时显示稳定的「服务器色 + Bot 名首字母」占位（按 server selector / `hostLabel` 确定性配色，面板与悬浮岛一致；`bot list` 的合法 `avatar`/`avatarColor` 与面板手选仍优先）；Issue #47 移除悬停展开（悬停仅纯 CSS 高亮），单击岛面 / `Enter` / `Space` 展开 360–400px 分组卡片（待你确认 → 等待中 → 进行中 → 已完成/失败默认折叠，高度上限 60% 屏幕并内部滚动，拖拽后抑制点击，`Esc`/点击卡片外收起），项目名完整换行、任务标题单行省略，行上悬停在该行下方展开项目 / 最近消息 / 消息数与 token 二级信息；Issue #48 等待中不再计入待确认（独立中性分组、排序与通知同步调整）；Issue #49 控制台「桌面悬浮岛 Helper」区块移到顶部、默认折叠，未安装时折叠标题行显示「未安装 Helper」提醒标签与「下载并启用」入口。capabilities 保持 7 项、无新增网络请求/遥测/外链，`.github/workflows/` 零改动；v0.2.3 及更早历史与 tag/Release 保持不动，未创建/触发 `helper-v0.2.4` tag、Release 或 workflow。
+> **当前状态：v0.2.5（纯插件侧修复发布，分支 `fix/v0.2.5-issue-51-remote-bot-main-window`，基于 v0.2.4 分支 `feat/v0.2.4-bot-island-click-expand` @ `35650d27bdc8ab18913a00bda4a4a6996438a6f8`；停在合并前）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败（远程机离线、`workspace_not_found`、`owned-by-other-window` 等）时回退到现有新窗口逻辑，存活主窗口已显示该精确远程工作区时仍优先聚焦主窗口。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。插件版本标记为 `0.2.5`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`）；`HELPER_VERSION` 保持 `'0.2.4'`，`helper/` 与 `src/helper-manifest.ts`（`HELPER_VERSION` / `HELPER_SHA256`）相对 v0.2.4 基座零改动（不发布新 Helper）。capabilities 保持 7 项、无新增网络请求/遥测/外链。
+>
+> **v0.2.4 基座分支状态（Stage 1 升版准备中，尚未发布）。** 基线 `main` 为 **`31b9ce1405fdf785c4a289a8f71eff7b57b8ca0d`**（v0.2.3，插件与 Helper 均为 `0.2.3`）。本分支将插件与 Helper 统一升至 **`0.2.4`**（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、`helper/Cargo.toml`、`helper/Cargo.lock` 本包条目、`helper/README.md`、`HELPER_VERSION = '0.2.4'`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`），并新增 **`HELPER_SHA256['0.2.4']` 三平台空字符串占位**；占位期间 `detect()` 报告 `manifestReady: false`，`downloadAndEnable()` 在任何网络请求前以 `manifest_placeholder` 拒绝，待合并后打 `helper-v0.2.4` tag → Release 工作流出产物 → Stage 2 回填真实摘要。历史 `0.1.0` / `0.1.1` / `0.2.0` / `0.2.1` / `0.2.3` 真实摘要逐字不变且就绪。**v0.2.4 亮点：** Issue #45 悬浮岛/Helper 只显示 Bot 行（终端 Agent 保留在控制台默认折叠的 Agent 分组）；Issue #46 远程 Bot 无头像时显示稳定的「服务器色 + Bot 名首字母」占位（按 server selector / `hostLabel` 确定性配色，面板与悬浮岛一致；`bot list` 的合法 `avatar`/`avatarColor` 与面板手选仍优先）；Issue #47 移除悬停展开（悬停仅纯 CSS 高亮），单击岛面 / `Enter` / `Space` 展开 360–400px 分组卡片（待你确认 → 等待中 → 进行中 → 已完成/失败默认折叠，高度上限 60% 屏幕并内部滚动，拖拽后抑制点击，`Esc`/点击卡片外收起），项目名完整换行、任务标题单行省略，行上悬停在该行下方展开项目 / 最近消息 / 消息数与 token 二级信息；Issue #48 等待中不再计入待确认（独立中性分组、排序与通知同步调整）；Issue #49 控制台「桌面悬浮岛 Helper」区块移到顶部、默认折叠，未安装时折叠标题行显示「未安装 Helper」提醒标签与「下载并启用」入口。capabilities 保持 7 项、无新增网络请求/遥测/外链，`.github/workflows/` 零改动；v0.2.3 及更早历史与 tag/Release 保持不动，未创建/触发 `helper-v0.2.4` tag、Release 或 workflow。
 
 ## 截图
 
@@ -62,7 +64,7 @@ v0.2.4 已用 `node scripts/capture-panel-demo.mjs` 配合 100% 虚构演示数�
 - **v0.2.3 面板与 macOS Helper 行为**：
   - **控制台分区折叠**：「实时概览」「悬浮岛控制」「桌面悬浮岛 Helper」分区与「完工与失败」分组可通过标题切换按钮折叠/展开，偏好持久化在本地；每个分区标题实时显示本地化摘要（`{total} 个条目 · 待确认 {needsYou}`、`已开启 · {percent}%` / `已关闭 · {percent}%`、`{summary} · v{version}`、`{count} 条未读`）及本地化收起/展开 aria 标签。Helper 分区仅对真实故障（`error` 阶段、不支持的平台，或忙碌阶段之外的致命 `lastError`）自动展开一次并显示提醒徽标；`downloading/verifying/starting/stopped/idle/ready` 等正常阶段以及健康 → 停止 → 启动中 → 运行中的正常重启保持中性，不会误报降级警告。新增未读完工条目仍会自动展开一次完工分组。
   - **macOS 固定画布平滑悬浮岛**：可见状态下的 macOS 面板在整个生命周期内保持展开画布尺寸；原生阶段（`hidden / showing / collapsed-stable / expanding / expanded-stable / collapsing / hiding`）与槽位 CSS 变量通过 `window.__agentIsland.setPhase` / `setSlots` 下发，悬停展开/收起仅切换合成层透明度/变换阶段而不调用 `SetFrame`。过渡时长（显示 120 ms、展开 160 ms、收起 140 ms、隐藏 120 ms，含 24 ms 显示延迟）在 `prefers-reduced-motion: reduce` 下归零。透明区域点击穿透（`ignoresMouseEvents` 加原生命中区域）；延迟窗口边框提交等待双 rAF `frame_applied` token 确认或 150 ms 兜底，仅在 token 匹配且目标矩形仍与期望布局一致时提交，过期帧直接丢弃，并将 CSS 槽位、命中区域与引擎度量随边框原子提交，使拖拽释放及换朝向/换卡片侧时保持一致。悬停卡片问题气泡限制为 3 行，完整文本通过 title 提示展示。
-- **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。
+- **点击跳转**：`orca window focus main` 还原窗口 → host `terminal.focus` / `workspace.open`，或 `orca bot chats open <chat-id> --bot <name> --focus`；失败时按稳定错误码返回原因并自动回退。远程 Bot 会先 best-effort 打开远程对话、若本机存活窗口已显示匹配的 Bot 窗口或精确远程工作区则聚焦它，随后（v0.2.5，Issue #51）聚焦主窗口并调用宿主 `workspace.open { workspaceId: 'folder:<id>' }` 在当前主窗口打开该 Bot 首页，失败或宿主不支持时才回退 `orca open --new-window --bot <bot> --host runtime:<environmentId>` 新窗口逻辑。
 - **桌面 Helper 管理**：按平台从 GitHub Releases 下载（仅允许 HTTPS 且主机为 `github.com` 或 `*.githubusercontent.com`，手动跟随最多 5 次重定向，流式读取超限立即取消并中止）→ 校验 SHA-256（磁盘临时文件，限时覆盖整个响应体读取）→ 原子移入用户缓存目录 → 以无 shell 子进程启动；缓存命中启动前再次复核摘要防止检测后替换，校验不通过绝不执行；Helper 报告 `fatal` 错误时主动终止并回收子进程，不阻塞后续启动/重启。支持自定义 `helperBinaryPath` 供本地开发；被 macOS Gatekeeper / Windows SmartScreen 拦截时给出三步放行指引。
 - **Rust 悬浮岛 Helper**：无边框、透明、始终置顶、不抢焦点的原生悬浮窗，WebView 内嵌胶囊与悬停卡片 UI：
   - 仅在 Orca 最小化 / 失焦 / 始终显示（按 `visibility`）且总开关打开时显示；Orca 窗口最小化、恢复、焦点变化由 OS 钩子（Windows `SetWinEventHook` + 兜底轮询；macOS `NSWorkspace` 通知 + 轮询）驱动，默认隐藏且无 Orca 窗口时绝不显示；双端按严格身份（`Orca.exe` / macOS `com.stablyai.orca*` 或精确 `Orca`/`Orca DEV` 名称）并排除 Helper 自身，聚合全部顶层窗口判定可见与焦点（macOS 以 CoreGraphics 屏幕窗口 `layer == 0` 覆盖 `Cmd+H`/`Cmd+M`）
@@ -191,7 +193,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（768 个用例，23 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（790 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -263,6 +265,14 @@ orca plugin dev unload .
 - **Helper 构建**（矩阵 Windows x64、macOS arm64、macOS x64）：`cargo build --release --locked --target ...`，Windows 任务额外以 `HELPER_BIN=<矩阵二进制路径>` 运行 `node scripts/helper-smoke.mjs` 冒烟验证，macOS 二进制执行 ad-hoc `codesign --force --sign -` 并 `codesign --verify`，随后上传资产 artifact。
 
 **如实说明**：CI 中没有官方 `orca` CLI（它随 Orca 桌面端分发，不在 npm 上）。因此 `npm run typecheck`（依赖 `orca plugin types .` 生成的 `.orca/types`）与 `orca plugin validate .` 只在本地执行；CI 用 `scripts/validate-plugin.mjs` 对提交的 schema 副本做离线等价校验，并运行全部 Vitest 测试与构建可复现检查。macOS 二进制在 CI 上真实编译链接，但 macOS 运行时行为在本机（Windows）无法执行，只做了类型检查（`DOCS_RS=1 cargo check --target aarch64-apple-darwin`）。
+
+### v0.2.5 发布说明
+
+- **纯插件侧修复发布（Issue #51）：** 基于 v0.2.4 分支（`feat/v0.2.4-bot-island-click-expand` @ `35650d27bdc8ab18913a00bda4a4a6996438a6f8`），分支为 `fix/v0.2.5-issue-51-remote-bot-main-window`；停在合并前，不创建/修改 tag 或 Release。
+- **远程 Bot 优先在主窗口打开：** `jumpRemoteBotChat` 保留原有的 best-effort 打开远程对话与存活窗口/主窗口工作区聚焦步骤，之后（`openBotWindow` 之前）在目标带远程 folder 工作区且宿主支持 `workspace.open` 时先聚焦主窗口并调用宿主 `workspace.open { workspaceId: target.workspaceId }`；成功记录 `workspace-open` 步骤且不新开窗口，失败或宿主不支持则回退现有新窗口逻辑。本机 Bot 跳转行为不变。
+- **已知局限：** `workspace.open` 只能把主窗口切到远程 Bot 首页，无法定位具体对话（逐对话远程聚焦接口尚不可用）；若该工作区被独立 Bot 窗口拥有，请求可能被路由到子窗口或失败后回退。
+- **复用 v0.2.4 Helper：** 插件版本标记为 `0.2.5`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version` 与 `cover.alt`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256` 保留 `0.2.4` 占位条目，`helper/` 零改动（不发布新 Helper）。
+- 测试规模：24 个测试文件 / 790 个 Vitest 用例；Rust 单测 Windows/Linux 本地 169 个（`helper/` 零改动）。
 
 ### v0.2.3 发布说明
 
@@ -518,7 +528,7 @@ v0.1.0、v0.1.1、v0.2.0、v0.2.1 与 v0.2.3 的 Helper 二进制**未做 Window
 - **Bot 监控依赖本机 `orca` CLI**：找不到 CLI、未登录或命令失败时，`botMonitor.lastError` 会展示原因，其余功能不受影响。
 - **历史会话字段**：`agent.listSessions` 需要 host API 1.9；旧版 Orca 上 Token / 消息数显示为 `—`。
 - **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响 Agent/Bot 条目展示；远程 Bot 优先使用手动设置的吉祥物覆盖，未设置时回退到专属内联 Bot 图形。
-- **远程监控依赖本机 `orca` CLI 与配对的 Remote Orca Server 连接**：`orca worktree ps --environment <selector>` 失败时本地 Agent/Bot 监控仍正常工作并静默降级；远程 Bot 本地桌面窗口通过 `orca window list` 匹配，匹配不到时会回退到打开新的本地 Bot 窗口。
+- **远程监控依赖本机 `orca` CLI 与配对的 Remote Orca Server 连接**：`orca worktree ps --environment <selector>` 失败时本地 Agent/Bot 监控仍正常工作并静默降级；远程 Bot 本地桌面窗口通过 `orca window list` 匹配，匹配不到时会回退到打开新的本地 Bot 窗口。v0.2.5（Issue #51）起，点击远程 Bot 会先尝试对宿主 `workspace.open` 传入该 Bot 的 folder 工作区以让现有主窗口切到 Bot 首页；该方式不能定位具体对话，且被独立窗口拥有的工作区仍可能优先或失败后回退新窗口。
 - **原版品牌图标与商标**：10 个 SVG 图形与 35 个 PNG 文件均来自 MIT 许可的 `stablyai/orca` 图标集（见 [`assets/agent-icons/NOTICE.md`](assets/agent-icons/NOTICE.md)）；第三方名称、商标与图标归各原品牌所有，仅用于标识对应 Coding Agent。`openclaude` 按 Orca 行为归一化到 Claude SVG（其 PNG 素材仍随包保留）；OMP 使用纯品牌紫填充而非 gradient id，避免多实例 DOM 冲突；35 个 PNG 均在构建期离线嵌入（单个 ≤16 KiB，运行时不扫盘）。
 - **固定 16px 阴影边距**：窗口透明边距固定为 16 逻辑像素且不随 UI 缩放缩小；布局与 CSS 单测已验证阴影传播范围在其内，真实桌面观感仍建议手动确认。
 - **仅支持三个平台**：其他平台（Linux、Windows arm64 等）会报 `unsupported_platform`，但状态栏、控制台与通知仍可用；Linux 上 Rust crate 可编译为无窗口 stub 用于单测，不参与发布。

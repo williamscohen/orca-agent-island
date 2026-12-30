@@ -8213,9 +8213,9 @@ var HELPER_SHA256 = {
     "darwin-x64": "143c15eb2ba7335b08a49eebabf205b524b9e37aaaaa6a1eb376f5b330af74e3"
   },
   "0.2.7": {
-    "win32-x64": "",
-    "darwin-arm64": "",
-    "darwin-x64": ""
+    "win32-x64": "2e3bdd67f5a0dfca05241969ecedf3883340a06375000edb8f7a66f1e7663d72",
+    "darwin-arm64": "e1f08b61e07d8be80e3176ee5090dfff532e17fb90ec642552aa048db3287af9",
+    "darwin-x64": "120eae84ebec8cde1471cafcec97d72fc2983d6a77fa0b012e580aa1d8e824a5"
   }
 };
 function helperAssetName(platform) {

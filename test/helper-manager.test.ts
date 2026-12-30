@@ -34,21 +34,8 @@ import type { IslandItemView } from '../src/types'
 import { isHelperNotInstalled } from '../src/panel/render'
 import { FakeChild, createFakeFetch, createFakeSpawn, makeResponse, waitFor } from './helpers/fakes'
 
-const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.2.4-\u0000\u0001\u0002-payload')
+const GOOD_BYTES = Buffer.from('ELF-fake-helper-binary-v0.2.7-\u0000\u0001\u0002-payload')
 const GOOD_DIGEST = sha256Hex(GOOD_BYTES)
-
-const EXPECTED_024_DIGESTS: Record<'win32-x64' | 'darwin-arm64' | 'darwin-x64', string> = {
-  'win32-x64': '76d6c90b5e63a07692bd7adf80751e60f89053c77bd35dac6c955682a8fd4a43',
-  'darwin-arm64': 'd57b2e8c610750f1565440ec41c3b688dd4646e059d4a836dbaf0e2d8000c9f4',
-  'darwin-x64': '143c15eb2ba7335b08a49eebabf205b524b9e37aaaaa6a1eb376f5b330af74e3'
-}
-
-function hostDefaultDigest(): string | null {
-  if (process.platform === 'win32' && process.arch === 'x64') return EXPECTED_024_DIGESTS['win32-x64']
-  if (process.platform === 'darwin' && process.arch === 'arm64') return EXPECTED_024_DIGESTS['darwin-arm64']
-  if (process.platform === 'darwin' && process.arch === 'x64') return EXPECTED_024_DIGESTS['darwin-x64']
-  return null
-}
 
 let tempRoot = ''
 
@@ -309,7 +296,7 @@ describe('HelperManager download, verify and cache', () => {
     expect(changes).toContain('download-refused')
   })
 
-  it('ships the backfilled v0.2.4 default manifest without touching the network on detect', async () => {
+  it('ships an empty v0.2.7 placeholder default manifest without touching the network on detect', async () => {
     const fetch = createFakeFetch(() => {
       throw new Error('detect must not fetch')
     })
@@ -318,63 +305,40 @@ describe('HelperManager download, verify and cache', () => {
     const status = await manager.detect()
     expect(status).toMatchObject({
       phase: 'idle',
-      version: '0.2.4',
-      manifestReady: true,
-      manifestDigest: EXPECTED_024_DIGESTS['win32-x64']
+      version: '0.2.7',
+      manifestReady: false,
+      manifestDigest: null
     })
     expect(status.lastError).toBeNull()
-    expect(HELPER_SHA256['0.2.4']).toEqual(EXPECTED_024_DIGESTS)
-    expect(fetch.urls).toEqual([])
-    expect(spawn.records).toEqual([])
-
-    for (const platform of ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const) {
-      const perPlatform = makeManager({
-        platform,
-        nodePlatform: platform.startsWith('win32') ? 'win32' : 'darwin',
-        fetch: fetch.fetch,
-        spawn: spawn.spawn
-      })
-      const perStatus = await perPlatform.manager.detect()
-      expect(perStatus.phase).toBe('idle')
-      expect(perStatus.manifestReady).toBe(true)
-      expect(perStatus.manifestDigest).toBe(EXPECTED_024_DIGESTS[platform])
-    }
-
-    const hostDigest = hostDefaultDigest()
-    if (hostDigest) {
-      const hostCase = makeManager({
-        platform: undefined,
-        nodePlatform: process.platform,
-        arch: process.arch,
-        fetch: fetch.fetch,
-        spawn: spawn.spawn
-      })
-      const hostStatus = await hostCase.manager.detect()
-      expect(hostStatus.manifestReady).toBe(true)
-      expect(hostStatus.manifestDigest).toBe(hostDigest)
-    }
+    expect(HELPER_SHA256['0.2.7']).toEqual({
+      'win32-x64': '',
+      'darwin-arm64': '',
+      'darwin-x64': ''
+    })
     expect(fetch.urls).toEqual([])
     expect(spawn.records).toEqual([])
   })
 
-  it('starts the v0.2.4 download from the Release URL with the default manifest, rejects mismatched bytes, and refuses injected empty or malformed manifests', async () => {
-    const fetch = createFakeFetch(() => makeResponse(Buffer.from('not-the-verified-helper')))
-    const spawn = createFakeSpawn()
-    const { manager } = makeManager({ fetch: fetch.fetch, spawn: spawn.spawn })
-    const status = await manager.downloadAndEnable()
-    expect(fetch.urls).toEqual([helperDownloadUrl('0.2.4', 'win32-x64')])
-    expect(status.phase).toBe('error')
-    expect(status.lastError?.code).toBe('checksum_mismatch')
-    expect(status.running).toBe(false)
-    expect(status.manifestReady).toBe(true)
-    expect(status.manifestDigest).toBe(EXPECTED_024_DIGESTS['win32-x64'])
-    expect(spawn.records).toEqual([])
-    expect(await partFiles(path.dirname(cachePath()))).toEqual([])
+  it('refuses the default v0.2.7 placeholder manifest and injected empty or malformed manifests without fetching or spawning', async () => {
+    const fetchDefault = createFakeFetch(() => {
+      throw new Error('must not fetch')
+    })
+    const spawnDefault = createFakeSpawn()
+    const defaultCase = makeManager({ fetch: fetchDefault.fetch, spawn: spawnDefault.spawn })
+    const defaultStatus = await defaultCase.manager.downloadAndEnable()
+    expect(defaultStatus.phase).toBe('error')
+    expect(defaultStatus.lastError?.code).toBe('manifest_placeholder')
+    expect(defaultStatus.version).toBe(HELPER_VERSION)
+    expect(defaultStatus.version).toBe('0.2.7')
+    expect(defaultStatus.manifestReady).toBe(false)
+    expect(fetchDefault.urls).toEqual([])
+    expect(spawnDefault.records).toEqual([])
+    expect(defaultCase.changes).toContain('download-refused')
 
     const manifests: ChecksumManifest[] = [
-      { '0.2.4': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } },
-      { '0.2.4': { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) } },
-      { '0.2.4': { 'win32-x64': `sha256:${GOOD_DIGEST}`, 'darwin-arm64': `${GOOD_DIGEST}00`, 'darwin-x64': 'a'.repeat(65) } }
+      { '0.2.7': { 'win32-x64': '', 'darwin-arm64': '', 'darwin-x64': '' } },
+      { '0.2.7': { 'win32-x64': 'not-hex', 'darwin-arm64': 'a'.repeat(63), 'darwin-x64': 'z'.repeat(64) } },
+      { '0.2.7': { 'win32-x64': `sha256:${GOOD_DIGEST}`, 'darwin-arm64': `${GOOD_DIGEST}00`, 'darwin-x64': 'a'.repeat(65) } }
     ]
     for (const manifest of manifests) {
       const fetch = createFakeFetch(() => {
@@ -387,7 +351,7 @@ describe('HelperManager download, verify and cache', () => {
       expect(status.lastError?.code).toBe('manifest_placeholder')
       expect(status.running).toBe(false)
       expect(status.manifestReady).toBe(false)
-      expect(status.version).toBe('0.2.4')
+      expect(status.version).toBe('0.2.7')
       expect(fetch.urls).toEqual([])
       expect(spawn.records).toEqual([])
       expect(changes).toContain('download-refused')
@@ -570,7 +534,7 @@ describe('HelperManager download, verify and cache', () => {
   it('downloads the platform-specific asset for darwin-arm64', async () => {
     const dest = cachePath('darwin-arm64')
     const fetch = createFakeFetch((url) => {
-      expect(url).toBe('https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.4/orca-agent-island-helper-darwin-arm64')
+      expect(url).toBe('https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.7/orca-agent-island-helper-darwin-arm64')
       return makeResponse(GOOD_BYTES)
     })
     const spawn = createFakeSpawn((child) => child.sendReady('darwin-arm64', '0.2.4'))

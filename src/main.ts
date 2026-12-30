@@ -2354,9 +2354,10 @@ export class AgentIslandRuntime {
       .getEntries()
       .map((raw) => this.enrichAgentItem(raw, avatarSnapshot))
     const remoteEntries = this.remoteTracker.getEntries()
+    const remoteBotHomes = this.remoteTracker.getBotHomeEntries()
     const botItems = this.botTracker
       .getEntries()
-      .map((item) => withRemoteBotWorkspace(item, remoteEntries))
+      .map((item) => withRemoteBotWorkspace(item, remoteBotHomes))
       .map(enrichRemoteBot)
       .map(withBrandAvatarFallback)
     const remoteItems = remoteEntries
@@ -2955,10 +2956,9 @@ export class AgentIslandRuntime {
   private findAnyEntry(id: string): IslandItemView | undefined {
     const rawEntry = this.tracker.getEntry(id)
     if (rawEntry) return this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot())
-    const remoteEntries = this.remoteTracker.getEntries()
     const botEntry = this.botTracker.getEntries().find((item) => item.id === id)
-    if (botEntry) return withRemoteBotWorkspace(botEntry, remoteEntries)
-    return remoteEntries.find((item) => item.id === id)
+    if (botEntry) return withRemoteBotWorkspace(botEntry, this.remoteTracker.getBotHomeEntries())
+    return this.remoteTracker.getEntries().find((item) => item.id === id)
   }
 
   private markItemRead(id: string): void {

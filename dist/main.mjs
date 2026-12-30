@@ -5521,6 +5521,31 @@ function projectRemoteWorktree(worktree, serverName, selector, now, recentWindow
   }
   return items;
 }
+function projectRemoteBotHomeWorkspace(worktree, serverName, selector, resolveBotId) {
+  if (worktree.botHome !== true) return null;
+  const workspaceId = clipText(worktree.worktreeId, 500);
+  if (!workspaceId) return null;
+  const botName = remoteBotName(worktree);
+  const botId = resolveRemoteBotId(worktree, selector, botName, resolveBotId);
+  const label = serverName || selector;
+  const updatedAt = typeof worktree.lastActivityAt === "number" && Number.isFinite(worktree.lastActivityAt) ? worktree.lastActivityAt : 0;
+  return {
+    id: clipText(`remote:bot-home:${selector}:${workspaceId}`, 512),
+    kind: "bot",
+    source: "terminal",
+    state: "done",
+    unread: false,
+    title: clipText(botName, 200),
+    workspaceId,
+    workspaceName: clipText(worktreeLabel(worktree), 500),
+    botName,
+    hostLabel: clipText(label, 120),
+    startedAt: 0,
+    updatedAt,
+    elapsedMs: 0,
+    target: remoteBotTarget(worktree, botName, null, selector, botId)
+  };
+}
 async function runWithConcurrency(tasks, concurrency) {
   const results = new Array(tasks.length);
   const limit = Math.max(1, Math.min(Math.trunc(concurrency), tasks.length || 1));
@@ -5565,6 +5590,8 @@ var RemoteTracker = class {
   manualPollGeneration = null;
   serverMeta = /* @__PURE__ */ new Map();
   entries = [];
+  /** All Bot-home folder ids from each server's latest successful poll. */
+  botHomesByServer = /* @__PURE__ */ new Map();
   previousStates = /* @__PURE__ */ new Map();
   initializedServers = /* @__PURE__ */ new Set();
   discoveryError = null;
@@ -5644,6 +5671,7 @@ var RemoteTracker = class {
         this.timer = null;
       }
       this.entries = [];
+      this.botHomesByServer.clear();
       this.previousStates.clear();
       this.initializedServers.clear();
       this.serverMeta.clear();
@@ -5792,6 +5820,7 @@ var RemoteTracker = class {
       for (const selector of previousMeta.keys()) {
         if (nextMeta.has(selector)) continue;
         this.entries = this.entries.filter((entry) => entry.serverKey !== selector);
+        this.botHomesByServer.delete(selector);
         this.initializedServers.delete(selector);
       }
       this.serverMeta = nextMeta;
@@ -5837,7 +5866,15 @@ var RemoteTracker = class {
     const previousMap = this.previousStates;
     const nextPrevious = new Map(previousMap);
     const candidates = [];
+    const botHomes = [];
     for (const worktree of worktrees) {
+      const botHome = projectRemoteBotHomeWorkspace(
+        worktree,
+        server.name,
+        server.selector,
+        this.resolveBotId
+      );
+      if (botHome) botHomes.push(botHome);
       const projected = projectRemoteWorktree(
         worktree,
         server.name,
@@ -5902,6 +5939,7 @@ var RemoteTracker = class {
       ...this.entries.filter((entry) => entry.serverKey !== server.selector),
       ...nextEntries
     ]);
+    this.botHomesByServer.set(server.selector, botHomes);
     this.refreshAggregate(generation, completedAt);
     if (!this.isPollValid(generation)) return;
     if (fresh.length > 0) {
@@ -6006,6 +6044,7 @@ var RemoteTracker = class {
   applyServerFailure(generation, server, completedAt) {
     if (!this.isPollValid(generation)) return;
     this.entries = this.entries.filter((entry) => entry.serverKey !== server.selector);
+    this.botHomesByServer.delete(server.selector);
     this.refreshAggregate(generation, completedAt);
   }
   refreshAggregate(generation, at) {
@@ -6066,6 +6105,19 @@ ${lastError ?? ""}`;
       ...item,
       elapsedMs: isTerminalState(item.state) ? Math.max(0, item.elapsedMs) : item.startedAt > 0 ? Math.max(0, now - item.startedAt) : 0
     }));
+  }
+  /**
+   * Remote Bot home rows for jump enrichment, including homes omitted from
+   * `getEntries()` by the visibility filter. A failed or removed server is
+   * dropped until the next successful poll.
+   */
+  getBotHomeEntries() {
+    return [...this.botHomesByServer.values()].flatMap(
+      (entries) => entries.map((item) => ({
+        ...item,
+        ...item.target ? { target: { ...item.target } } : {}
+      }))
+    );
   }
   getCounts() {
     return countItems(this.entries.map(({ item }) => item));
@@ -13429,7 +13481,8 @@ var AgentIslandRuntime = class {
     };
     const agentItems = this.tracker.getEntries().map((raw) => this.enrichAgentItem(raw, avatarSnapshot));
     const remoteEntries = this.remoteTracker.getEntries();
-    const botItems = this.botTracker.getEntries().map((item) => withRemoteBotWorkspace(item, remoteEntries)).map(enrichRemoteBot).map(withBrandAvatarFallback);
+    const remoteBotHomes = this.remoteTracker.getBotHomeEntries();
+    const botItems = this.botTracker.getEntries().map((item) => withRemoteBotWorkspace(item, remoteBotHomes)).map(enrichRemoteBot).map(withBrandAvatarFallback);
     const remoteItems = remoteEntries.map(enrichRemoteBot).map(withBrandAvatarFallback);
     const items = sortItems(dedupeBotItems(agentItems, botItems, remoteItems), this.settings.sortMode);
     const counts = countItems(items);
@@ -13947,10 +14000,9 @@ var AgentIslandRuntime = class {
   findAnyEntry(id) {
     const rawEntry = this.tracker.getEntry(id);
     if (rawEntry) return this.enrichAgentItem(rawEntry, this.currentAvatarSnapshot());
-    const remoteEntries = this.remoteTracker.getEntries();
     const botEntry = this.botTracker.getEntries().find((item) => item.id === id);
-    if (botEntry) return withRemoteBotWorkspace(botEntry, remoteEntries);
-    return remoteEntries.find((item) => item.id === id);
+    if (botEntry) return withRemoteBotWorkspace(botEntry, this.remoteTracker.getBotHomeEntries());
+    return this.remoteTracker.getEntries().find((item) => item.id === id);
   }
   markItemRead(id) {
     this.tracker.markRead(id);

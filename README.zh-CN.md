@@ -21,7 +21,7 @@ Agent Island 是一款面向 **Windows** 与 **macOS** 的 **Orca** 悬浮岛插
 - 没有 Helper 时自动降级：状态栏计数、控制面板、系统通知照常工作
 - MIT 许可
 
-> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；下载失败复用现有下载错误文案，而缓存删除/进程停止失败有各自的可读错误；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：24 个测试文件 / 919 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
+> **当前状态：v0.2.6（纯插件侧功能发布）。** Issue #56：控制台「桌面悬浮岛 Helper」区块新增 **重新下载 Helper**（Helper 运行中先停止，只删除当前 `HELPER_VERSION` 对应的缓存文件，从该版本官方 GitHub Release 重新下载、校验 SHA-256 后写入缓存并重新启动；下载失败复用现有下载错误文案，而缓存删除/进程停止失败有各自的可读错误；旧文件已删除而下载失败时回到「未安装 Helper」状态并提供「下载并启用」入口；下载/重下过程中按钮置灰并显示进度）与 **清理旧版本**（列出缓存目录中除 `HELPER_VERSION` 以外的版本文件夹及占用空间，只删除 `bin` 缓存根目录下名称形如版本号、非符号链接的文件夹，保留当前版本，不触碰 `bin` 之外或自定义 `helperBinaryPath` 指向的文件；无法删除的条目跳过并在结果中说明）。插件版本标记为 `0.2.6`（`package.json`、`package-lock.json` 顶层与根包条目、`orca-plugin.json` 的 `version`、控制台顶栏四语言副标题与 `build.mjs` 的 `WORKER_BANNER`；`orca-plugin.json` 的 `cover.alt` 仅为沿用 v0.2.4 截图的说明，不作为 0.2.6 版本标记）；`HELPER_VERSION` 保持 `'0.2.4'`，`HELPER_SHA256['0.2.4']` 保留已回填摘要，`helper/` 与 `src/helper-manifest.ts` 零改动（不发布新 Helper）。capabilities 保持 7 项、无新增遥测/外链，网络访问仍仅限用户显式触发的 GitHub Release 下载。测试规模：加入 Issue #60 回归测试后共 24 个测试文件 / 928 个 Vitest 用例；Rust 单测 Windows 本地 176 个（`helper/` 零改动）。
 >
 > **上一版本：v0.2.5（纯插件侧修复发布）。** Issue #51：点击配对远程 Bot 时先聚焦现有主窗口并调用宿主 `workspace.open`（目标为远程 Bot 的 `folder:<id>` 工作区），让 Bot 首页直接在当前主窗口打开而不新开窗口；宿主不支持 `workspace.open` 或调用失败时回退到现有新窗口逻辑。已知局限：只能切到远程 Bot 首页，不能定位某一条具体对话；若该远程 Bot 工作区正被独立 Bot 子窗口拥有，请求可能被路由到子窗口或失败后回退。本机 Bot 跳转行为不变。
 >
@@ -196,7 +196,7 @@ npm run typecheck
 # 构建：dist/main.mjs（Worker）与 dist/panel.html（内联面板）
 npm run build
 
-# 全部单元测试（919 个用例，24 个测试文件；不访问真实 Orca / 网络）
+# 全部单元测试（928 个用例，24 个测试文件；不访问真实 Orca / 网络）
 npm run test
 
 # 清单校验（本地使用随 Orca 安装的官方 CLI）
@@ -569,7 +569,7 @@ v0.1.0、v0.1.1、v0.2.0、v0.2.1 与 v0.2.3 的 Helper 二进制**未做 Window
 - **Bot 监控依赖本机 `orca` CLI**：找不到 CLI、未登录或命令失败时，`botMonitor.lastError` 会展示原因，其余功能不受影响。
 - **历史会话字段**：`agent.listSessions` 需要 host API 1.9；旧版 Orca 上 Token / 消息数显示为 `—`。
 - **Bot 头像降级**：找不到 `~/.orca/bots`、安装资源目录或头像文件不合法/超大时，桌面悬浮岛与面板自动回退到 emoji、内置 Agent 品牌图标或首字母，不影响 Agent/Bot 条目展示；远程 Bot 优先使用手动设置的吉祥物覆盖，未设置时回退到稳定的「服务器色 + Bot 名首字母」占位。
-- **远程监控依赖本机 `orca` CLI 与配对的 Remote Orca Server 连接**：`orca worktree ps --environment <selector>` 失败时本地 Agent/Bot 监控仍正常工作并静默降级；远程 Bot 本地桌面窗口通过 `orca window list` 匹配，匹配不到时会回退到打开新的本地 Bot 窗口。 v0.2.5（Issue #51）起，点击远程 Bot 会先尝试对宿主 `workspace.open` 传入该 Bot 的 folder 工作区以让现有主窗口切到 Bot 首页；该方式不能定位具体对话，且被独立窗口拥有的工作区仍可能优先或失败后回退新窗口。若 RemoteTracker Bot 首页行因不活跃、已完成且已读等原因没有出现在列表中，点击该 Bot 的任务行时无法解析出 folder `workspaceId`，会回退到新开 Bot 窗口。
+- **远程监控依赖本机 `orca` CLI 与配对的 Remote Orca Server 连接**：`orca worktree ps --environment <selector>` 失败时本地 Agent/Bot 监控仍正常工作并静默降级；远程 Bot 本地桌面窗口通过 `orca window list` 匹配，匹配不到时会回退到打开新的本地 Bot 窗口。 v0.2.5（Issue #51）起，点击远程 Bot 会先尝试对宿主 `workspace.open` 传入该 Bot 的 folder 工作区以让现有主窗口切到 Bot 首页；该方式不能定位具体对话，且被独立窗口拥有的工作区仍可能优先或失败后回退新窗口。RemoteTracker 会从每次成功的 `worktree ps` 轮询中独立保留所有 Bot 首页的 folder ID，不因可见行过滤（例如首页不活跃、已完成且已读）而丢失；服务器轮询失败或从配对列表移除时丢弃该索引，并在下次成功后恢复。
 - **原版品牌图标与商标**：10 个 SVG 图形与 35 个 PNG 文件均来自 MIT 许可的 `stablyai/orca` 图标集（见 [`assets/agent-icons/NOTICE.md`](assets/agent-icons/NOTICE.md)）；第三方名称、商标与图标归各原品牌所有，仅用于标识对应 Coding Agent。`openclaude` 按 Orca 行为归一化到 Claude SVG（其 PNG 素材仍随包保留）；OMP 使用纯品牌紫填充而非 gradient id，避免多实例 DOM 冲突；35 个 PNG 均在构建期离线嵌入（单个 ≤16 KiB，运行时不扫盘）。
 - **固定 16px 阴影边距**：窗口透明边距固定为 16 逻辑像素且不随 UI 缩放缩小；布局与 CSS 单测已验证阴影传播范围在其内，真实桌面观感仍建议手动确认。
 - **仅支持三个平台**：其他平台（Linux、Windows arm64 等）会报 `unsupported_platform`，但状态栏、控制台与通知仍可用；Linux 上 Rust crate 可编译为无窗口 stub 用于单测，不参与发布。

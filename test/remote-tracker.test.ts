@@ -10,6 +10,7 @@ import {
   computeRemotePollDelay,
   mapRemoteAgentState,
   positiveTimestamp,
+  projectRemoteBotHomeWorkspace,
   projectRemoteWorktree,
   remoteAgentCompletionTimestamp,
   remoteAgentStartedAt,
@@ -2199,6 +2200,81 @@ describe('remote Bot home projection (Issue #21)', () => {
     await tracker.pollNow()
     expect(changes.length).toBeGreaterThan(initialChanges)
     expect(tracker.getEntries()[0].title).toBe('Second remote bot task')
+  })
+})
+
+describe('remote Bot home jump index (Issue #60)', () => {
+  function inactiveHome(overrides: Partial<OrcaRemoteWorktree> = {}): OrcaRemoteWorktree {
+    return worktree({
+      worktreeId: 'folder:wt-hidden',
+      displayName: 'RemoteAlpha',
+      repo: 'bots',
+      workspaceKind: 'bot-home',
+      bot: 'RemoteAlpha',
+      botHome: true,
+      botOwner: { botId: 'bot-hidden' },
+      status: 'inactive',
+      workspaceStatus: 'inactive',
+      sidebarStatus: 'inactive',
+      unread: false,
+      lastActivityAt: T0 - 86_400_000,
+      agents: [],
+      ...overrides
+    })
+  }
+
+  it('projects a filtered inactive Bot home into a jump-only workspace row', () => {
+    const home = inactiveHome()
+    expect(projectRemoteWorktree(home, 'remote-a', 'remote-a', T0)).toEqual([])
+    expect(projectRemoteBotHomeWorkspace(home, 'remote-a', 'remote-a')).toMatchObject({
+      kind: 'bot',
+      botName: 'RemoteAlpha',
+      workspaceId: 'folder:wt-hidden',
+      target: {
+        type: 'bot_chat',
+        bot: 'RemoteAlpha',
+        environment: 'remote-a',
+        environmentId: 'env-a',
+        botId: 'bot-hidden',
+        workspaceId: 'folder:wt-hidden'
+      }
+    })
+    expect(projectRemoteBotHomeWorkspace(worktree({ botHome: false }), 'remote-a', 'remote-a')).toBeNull()
+  })
+
+  it('retains hidden homes across polls and drops them while the server is offline', async () => {
+    const cli = makeCli()
+    cli.environments = [env('env-a', 'remote-a')]
+    cli.worktrees = { 'remote-a': [inactiveHome()] }
+    const { tracker, nowRef } = makeTracker(cli)
+
+    await tracker.pollNow()
+    expect(tracker.getEntries()).toEqual([])
+    expect(tracker.getBotHomeEntries()).toMatchObject([
+      {
+        workspaceId: 'folder:wt-hidden',
+        target: { workspaceId: 'folder:wt-hidden', botId: 'bot-hidden' }
+      }
+    ])
+
+    nowRef.value = T0 + 20_000
+    cli.worktrees['remote-a'] = () => {
+      throw new Error('remote host offline')
+    }
+    await tracker.pollNow()
+    expect(tracker.getBotHomeEntries()).toEqual([])
+
+    nowRef.value = T0 + 60_000
+    cli.worktrees['remote-a'] = [
+      inactiveHome({ worktreeId: 'folder:wt-restored', botOwner: { botId: 'bot-restored' } })
+    ]
+    await tracker.pollNow()
+    expect(tracker.getBotHomeEntries()).toMatchObject([
+      {
+        workspaceId: 'folder:wt-restored',
+        target: { workspaceId: 'folder:wt-restored', botId: 'bot-restored' }
+      }
+    ])
   })
 })
 

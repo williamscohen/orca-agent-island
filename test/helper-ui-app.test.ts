@@ -873,6 +873,36 @@ function slotEvent(prevented: { value: boolean }): Record<string, unknown> {
   }
 }
 
+describe('helper app.js collapsed avatar and expanded row jump parity (Issue #60)', () => {
+  it('emits the same jump command for a collapsed slot avatar and the expanded row', () => {
+    const app = bootApp()
+    const items = [
+      makeItem('remote-bot-task', {
+        kind: 'bot',
+        source: 'bot_item',
+        botName: 'remote-bot-1',
+        hostLabel: 'host-a'
+      })
+    ]
+    const snapshot = {
+      ...((makePayload(app).snapshot) as Record<string, unknown>),
+      items
+    }
+
+    app.applyState(makePayload(app, { expanded: false, snapshot }))
+    app.sent.length = 0
+    const slot = app.capsule.querySelectorAll('.slot')[0]!
+    slot.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'jump', id: 'remote-bot-task' }])
+
+    app.applyState(makePayload(app, { expanded: true, snapshot }))
+    app.sent.length = 0
+    const row = app.card.querySelectorAll('.row')[0]!
+    row.dispatch('click', slotEvent({ value: false }))
+    expect(app.sent).toEqual([{ type: 'jump', id: 'remote-bot-task' }])
+  })
+})
+
 describe('helper app.js Bot identity, avatars and brand icons', () => {
   it('prefers botName for Bot items while agents keep the agent label', () => {
     const app = bootApp()

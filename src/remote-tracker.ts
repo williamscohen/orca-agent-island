@@ -560,6 +560,46 @@ export function projectRemoteWorktree(
   return items
 }
 
+/**
+ * Projects a remote Bot home into the lightweight row used only by the jump
+ * lookup. Visible entries are intentionally filtered for activity, but a Bot's
+ * folder id is still required to open that Bot in the existing main window
+ * after its home becomes inactive.
+ */
+export function projectRemoteBotHomeWorkspace(
+  worktree: OrcaRemoteWorktree,
+  serverName: string,
+  selector: string,
+  resolveBotId?: (selector: string, botName: string) => string | undefined
+): IslandItemView | null {
+  if (worktree.botHome !== true) return null
+  const workspaceId = clipText(worktree.worktreeId, 500)
+  if (!workspaceId) return null
+  const botName = remoteBotName(worktree)
+  const botId = resolveRemoteBotId(worktree, selector, botName, resolveBotId)
+  const label = serverName || selector
+  const updatedAt =
+    typeof worktree.lastActivityAt === 'number' && Number.isFinite(worktree.lastActivityAt)
+      ? worktree.lastActivityAt
+      : 0
+  return {
+    id: clipText(`remote:bot-home:${selector}:${workspaceId}`, 512),
+    kind: 'bot',
+    source: 'terminal',
+    state: 'done',
+    unread: false,
+    title: clipText(botName, 200),
+    workspaceId,
+    workspaceName: clipText(worktreeLabel(worktree), 500),
+    botName,
+    hostLabel: clipText(label, 120),
+    startedAt: 0,
+    updatedAt,
+    elapsedMs: 0,
+    target: remoteBotTarget(worktree, botName, null, selector, botId)
+  }
+}
+
 async function runWithConcurrency<T>(
   tasks: ReadonlyArray<() => Promise<T>>,
   concurrency: number
@@ -681,6 +721,8 @@ export class RemoteTracker {
 
   private serverMeta = new Map<string, ServerMeta>()
   private entries: RemoteEntryInternal[] = []
+  /** All Bot-home folder ids from each server's latest successful poll. */
+  private botHomesByServer = new Map<string, IslandItemView[]>()
   private previousStates = new Map<string, PreviousState>()
   private initializedServers = new Set<string>()
   private discoveryError: string | null = null
@@ -771,6 +813,7 @@ export class RemoteTracker {
         this.timer = null
       }
       this.entries = []
+      this.botHomesByServer.clear()
       this.previousStates.clear()
       this.initializedServers.clear()
       this.serverMeta.clear()
@@ -963,6 +1006,7 @@ export class RemoteTracker {
       for (const selector of previousMeta.keys()) {
         if (nextMeta.has(selector)) continue
         this.entries = this.entries.filter((entry) => entry.serverKey !== selector)
+        this.botHomesByServer.delete(selector)
         this.initializedServers.delete(selector)
       }
       this.serverMeta = nextMeta
@@ -1017,7 +1061,15 @@ export class RemoteTracker {
     const nextPrevious = new Map(previousMap)
 
     const candidates: ServerCandidate[] = []
+    const botHomes: IslandItemView[] = []
     for (const worktree of worktrees) {
+      const botHome = projectRemoteBotHomeWorkspace(
+        worktree,
+        server.name,
+        server.selector,
+        this.resolveBotId
+      )
+      if (botHome) botHomes.push(botHome)
       const projected = projectRemoteWorktree(
         worktree,
         server.name,
@@ -1084,6 +1136,7 @@ export class RemoteTracker {
       ...this.entries.filter((entry) => entry.serverKey !== server.selector),
       ...nextEntries
     ])
+    this.botHomesByServer.set(server.selector, botHomes)
     this.refreshAggregate(generation, completedAt)
     if (!this.isPollValid(generation)) return
     if (fresh.length > 0) {
@@ -1220,6 +1273,7 @@ export class RemoteTracker {
     // Drop only this server's visible rows; previousStates/initializedServers
     // are preserved so recovery neither re-notifies nor resurrects read rows.
     this.entries = this.entries.filter((entry) => entry.serverKey !== server.selector)
+    this.botHomesByServer.delete(server.selector)
     this.refreshAggregate(generation, completedAt)
   }
 
@@ -1287,6 +1341,20 @@ export class RemoteTracker {
           ? Math.max(0, now - item.startedAt)
           : 0
     }))
+  }
+
+  /**
+   * Remote Bot home rows for jump enrichment, including homes omitted from
+   * `getEntries()` by the visibility filter. A failed or removed server is
+   * dropped until the next successful poll.
+   */
+  getBotHomeEntries(): IslandItemView[] {
+    return [...this.botHomesByServer.values()].flatMap((entries) =>
+      entries.map((item) => ({
+        ...item,
+        ...(item.target ? { target: { ...item.target } } : {})
+      }))
+    )
   }
 
   getCounts(): IslandCounts {

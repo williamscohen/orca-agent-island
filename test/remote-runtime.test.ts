@@ -1287,3 +1287,285 @@ describe('v0.2.5 remote Bot task rows open in the main window (Issue #51)', () =
     expect(runtime.getState().helper.running).toBe(true)
   })
 })
+
+describe('filtered remote Bot homes still jump to the existing window (Issue #60)', () => {
+  const hiddenWorkspaceId = 'folder:wt-hidden'
+
+  function setupScenario(
+    mock: MockOrca,
+    options: { homePresent?: boolean; workspaceOpenError?: Error } = {}
+  ) {
+    addBaseHost(mock)
+    mock.host.on('workspace.open', () => {
+      if (options.workspaceOpenError) throw options.workspaceOpenError
+      return { opened: true }
+    })
+    const backend = createFakeBackend()
+    const extraCalls = {
+      listWindows: 0,
+      focusWindow: [] as string[],
+      openBotWindow: [] as (string | undefined)[][]
+    }
+    let windows: unknown[] = []
+    Object.assign(backend.cli as object, {
+      async listWindows() {
+        extraCalls.listWindows += 1
+        return windows
+      },
+      async focusWindow(windowKey: string) {
+        extraCalls.focusWindow.push(windowKey)
+      },
+      async openBotWindow(bot: string, host?: string) {
+        extraCalls.openBotWindow.push([bot, host])
+      }
+    })
+    backend.state.environments = [
+      { id: 'env-a', name: 'remote-a', hostPlatform: 'linux', runtimeId: 'rt-a', endpoints: [] }
+    ]
+    backend.state.bots = [
+      {
+        id: 'bot-hidden',
+        name: 'RemoteAlpha',
+        agent: 'claude',
+        paused: false,
+        remote: true,
+        server: { name: 'remote-a', on: 'remote-a' }
+      }
+    ]
+    backend.state.items = {
+      RemoteAlpha: [
+        item(5, {
+          owner: { botId: 'bot-hidden', name: 'RemoteAlpha' },
+          title: '折叠头像任务',
+          chat: { id: 'chat-5', title: '折叠会话' }
+        }),
+        item(6, {
+          owner: { botId: 'bot-hidden', name: 'RemoteAlpha' },
+          title: '展开行任务',
+          chat: { id: 'chat-6', title: '展开会话' }
+        })
+      ]
+    }
+    backend.state.chats = { RemoteAlpha: [] }
+    const inactiveHome = remoteWorktree({
+      worktreeId: hiddenWorkspaceId,
+      displayName: 'RemoteAlpha',
+      repo: 'bots',
+      workspaceKind: 'bot-home',
+      bot: 'RemoteAlpha',
+      botHome: true,
+      botOwner: { botId: 'bot-hidden' },
+      status: 'inactive',
+      workspaceStatus: 'inactive',
+      sidebarStatus: 'inactive',
+      unread: false,
+      lastActivityAt: clock.t - 86_400_000,
+      agents: []
+    })
+    backend.state.worktrees = {
+      'remote-a': options.homePresent === false ? [] : [inactiveHome]
+    }
+    return {
+      backend,
+      extraCalls,
+      setWindows(next: unknown[]) {
+        windows = next
+      }
+    }
+  }
+
+  it.each([
+    { label: 'Windows', platform: 'win32-x64' as const, nodePlatform: 'win32' as const },
+    { label: 'macOS', platform: 'darwin-x64' as const, nodePlatform: 'darwin' as const }
+  ])(
+    'uses workspace.open for collapsed-slot and expanded-row helper events on $label',
+    async ({ platform, nodePlatform }) => {
+      const file = path.join(tempRoot, `issue60-${nodePlatform}-helper`)
+      await writeFile(file, Buffer.from('custom helper bytes'))
+      if (process.platform !== 'win32') await chmod(file, 0o755)
+      const mock = createMockOrca({ settings: { helperBinaryPath: file } })
+      const { backend, extraCalls } = setupScenario(mock)
+      const spawn = createFakeSpawn((child) => {
+        child.sendReady(platform, '0.2.4')
+      })
+      const runtime = await boot(mock, backend, {
+        platform,
+        nodePlatform,
+        spawn: spawn.spawn
+      })
+      const started = (await mock.request('island.helper.download')) as IslandActionResult
+      expect(started.ok).toBe(true)
+      const child = spawn.records[0].child
+
+      await mock.request('island.refresh')
+      await waitFor(() =>
+        runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+      )
+      await waitFor(() =>
+        runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:6')
+      )
+      const state = runtime.getState()
+      expect(state.items.some((row) => row.id.startsWith('remote:'))).toBe(false)
+      expect(
+        state.items
+          .filter((row) => row.id.startsWith('bot:item:remote-a:RemoteAlpha:'))
+          .map((row) => row.target)
+      ).toEqual([
+        expect.objectContaining({ type: 'bot_chat', workspaceId: hiddenWorkspaceId }),
+        expect.objectContaining({ type: 'bot_chat', workspaceId: hiddenWorkspaceId })
+      ])
+
+      child.emitStdout(
+        `${JSON.stringify({
+          type: 'open_bot_chat',
+          itemId: 'bot:item:remote-a:RemoteAlpha:5',
+          bot: 'RemoteAlpha',
+          chatId: 'chat-5'
+        })}\n`
+      )
+      await waitFor(() => mock.host.callsOf('workspace.open').length === 1)
+      child.emitStdout(
+        `${JSON.stringify({
+          type: 'open_bot_chat',
+          itemId: 'bot:item:remote-a:RemoteAlpha:6',
+          bot: 'RemoteAlpha',
+          chatId: 'chat-6'
+        })}\n`
+      )
+      await waitFor(() => mock.host.callsOf('workspace.open').length === 2)
+
+      expect(mock.host.callsOf('workspace.open')).toEqual([
+        { workspaceId: hiddenWorkspaceId },
+        { workspaceId: hiddenWorkspaceId }
+      ])
+      expect(backend.calls.focusMainWindow).toBe(2)
+      expect(extraCalls.focusWindow).toEqual([])
+      expect(extraCalls.openBotWindow).toEqual([])
+      expect(runtime.getState().helper.running).toBe(true)
+    }
+  )
+
+  it('falls back to a new Bot window when no filtered home id is available', async () => {
+    const mock = createMockOrca()
+    const { backend, extraCalls } = setupScenario(mock, { homePresent: false })
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+    const row = runtime
+      .getState()
+      .items.find((item) => item.id === 'bot:item:remote-a:RemoteAlpha:5')!
+    expect(row.target).toMatchObject({ type: 'bot_chat', environment: 'remote-a' })
+    expect(row.target && 'workspaceId' in row.target).toBe(false)
+
+    const jump = (await mock.request('island.jump', { id: row.id })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(jump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'open-bot-window', ok: true }
+    ])
+    expect(mock.host.callsOf('workspace.open')).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([['bot-hidden', 'runtime:env-a']])
+  })
+
+  it('clears the home id and falls back after the paired server goes offline', async () => {
+    const mock = createMockOrca()
+    const { backend, extraCalls } = setupScenario(mock)
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+    expect(
+      runtime
+        .getState()
+        .items.find((item) => item.id === 'bot:item:remote-a:RemoteAlpha:5')?.target
+    ).toMatchObject({ workspaceId: hiddenWorkspaceId })
+
+    backend.cli.listWorktreePs = async () => {
+      throw new Error('remote host offline')
+    }
+    await mock.request('island.refresh')
+    const offlineRow = runtime
+      .getState()
+      .items.find((item) => item.id === 'bot:item:remote-a:RemoteAlpha:5')!
+    expect(offlineRow.target).toMatchObject({ type: 'bot_chat', environment: 'remote-a' })
+    expect(offlineRow.target && 'workspaceId' in offlineRow.target).toBe(false)
+
+    const jump = (await mock.request('island.jump', { id: offlineRow.id })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(jump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'open-bot-window', ok: true }
+    ])
+    expect(mock.host.callsOf('workspace.open')).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([['bot-hidden', 'runtime:env-a']])
+  })
+
+  it('keeps the existing Bot-window focus path ahead of workspace.open', async () => {
+    const mock = createMockOrca()
+    const { backend, extraCalls, setWindows } = setupScenario(mock)
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+    setWindows([
+      {
+        windowKey: 'bot-win',
+        kind: 'bot',
+        title: 'RemoteAlpha (remote-a)',
+        focused: true,
+        live: true,
+        claims: [
+          {
+            kind: 'bot',
+            hostId: 'runtime:env-a',
+            botId: 'bot-hidden',
+            homeWorkspaceKey: hiddenWorkspaceId
+          }
+        ],
+        view: { activeWorkspace: null }
+      }
+    ])
+
+    const jump = (await mock.request('island.jump', {
+      id: 'bot:item:remote-a:RemoteAlpha:5'
+    })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(jump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'focus-bot-window', ok: true }
+    ])
+    expect(extraCalls.focusWindow).toEqual(['bot-win'])
+    expect(mock.host.callsOf('workspace.open')).toEqual([])
+    expect(extraCalls.openBotWindow).toEqual([])
+  })
+
+  it('retains the new-window fallback when workspace.open rejects the folder', async () => {
+    const error = Object.assign(new Error('remote workspace unavailable'), {
+      code: 'workspace_not_found'
+    })
+    const mock = createMockOrca()
+    const { backend, extraCalls } = setupScenario(mock, { workspaceOpenError: error })
+    const runtime = await boot(mock, backend)
+    await mock.request('island.refresh')
+    await waitFor(() =>
+      runtime.getState().items.some((row) => row.id === 'bot:item:remote-a:RemoteAlpha:5')
+    )
+
+    const jump = (await mock.request('island.jump', {
+      id: 'bot:item:remote-a:RemoteAlpha:5'
+    })) as JumpResponse
+    expect(jump.ok).toBe(true)
+    expect(jump.steps).toEqual([
+      { step: 'open-bot-chat', ok: true },
+      { step: 'window-focus', ok: true },
+      { step: 'workspace-open', ok: false, detail: 'remote workspace unavailable' },
+      { step: 'open-bot-window', ok: true }
+    ])
+    expect(mock.host.callsOf('workspace.open')).toEqual([{ workspaceId: hiddenWorkspaceId }])
+    expect(extraCalls.openBotWindow).toEqual([['bot-hidden', 'runtime:env-a']])
+  })
+})

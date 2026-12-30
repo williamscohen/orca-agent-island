@@ -283,9 +283,30 @@ define_class!(
     }
 );
 
+fn allow_fixed_canvas_beyond_visible_frame(frame_rect: NSRect) -> NSRect {
+    frame_rect
+}
+
+// NSWindow's default `constrainFrameRect:toScreen:` keeps a visible panel
+// inside the screen's visible frame. The fixed transparent canvas is larger
+// than the collapsed capsule, so it must extend beyond the screen edge during
+// edge drags or the visible capsule can never reach the work-area top/sides.
+define_class!(
+    #[unsafe(super(NSPanel))]
+    #[ivars = ()]
+    struct IslandPanel;
+
+    impl IslandPanel {
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain_frame_rect(&self, frame_rect: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            allow_fixed_canvas_beyond_visible_frame(frame_rect)
+        }
+    }
+);
+
 struct MacApp {
     engine: Engine,
-    panel: Retained<NSPanel>,
+    panel: Retained<IslandPanel>,
     webview: Option<WebView>,
     proxy: EventLoopProxy<UserEvent>,
     mtm: MainThreadMarker,
@@ -1144,13 +1165,18 @@ pub fn run() -> ! {
     // Create the non-activating floating panel.
     let initial_rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(72.0, 76.0));
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-    let panel: Retained<NSPanel> = NSPanel::initWithContentRect_styleMask_backing_defer(
-        NSPanel::alloc(mtm),
-        initial_rect,
-        style,
-        NSBackingStoreType::Buffered,
-        false,
-    );
+    let panel: Retained<IslandPanel> = {
+        let alloc = IslandPanel::alloc(mtm).set_ivars(());
+        unsafe {
+            msg_send![
+                super(alloc),
+                initWithContentRect: initial_rect,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
+        }
+    };
     panel.setFloatingPanel(true);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setHidesOnDeactivate(false);
@@ -1343,6 +1369,36 @@ mod tests {
 
     fn objc_hit_test(view: &NSView, point: NSPoint) -> Option<Retained<NSView>> {
         unsafe { msg_send![view, hitTest: point] }
+    }
+
+    #[test]
+    fn island_panel_override_allows_fixed_canvas_above_visible_frame() {
+        use objc2::ClassType;
+
+        // A 0.75-scale four-item capsule sits 181 points below the top of the
+        // fixed canvas. Moving its top to the visible-frame top therefore
+        // requires the canvas top to be 181 points above that visible boundary.
+        let desired = NSRect::new(NSPoint::new(298.0, 722.0), NSSize::new(453.0, 514.0));
+        assert_eq!(1080.0 - (desired.origin.y + desired.size.height), -156.0);
+        let constrained = allow_fixed_canvas_beyond_visible_frame(desired);
+        assert_eq!(constrained.origin.x, desired.origin.x);
+        assert_eq!(constrained.origin.y, desired.origin.y);
+        assert_eq!(constrained.size.width, desired.size.width);
+        assert_eq!(constrained.size.height, desired.size.height);
+
+        // Ensure the Objective-C class actually overrides AppKit's default
+        // constrainFrameRect:toScreen: implementation, so a visible panel does
+        // not clamp the extended drag frame back to the visible screen.
+        let selector = objc2::sel!(constrainFrameRect:toScreen:);
+        let custom = IslandPanel::class()
+            .instance_method(selector)
+            .expect("IslandPanel must implement constrainFrameRect:toScreen:")
+            .implementation() as usize;
+        let default = NSPanel::class()
+            .instance_method(selector)
+            .expect("NSPanel must inherit constrainFrameRect:toScreen:")
+            .implementation() as usize;
+        assert_ne!(custom, default);
     }
 
     fn same_view(a: &Option<Retained<NSView>>, b: &NSView) -> bool {

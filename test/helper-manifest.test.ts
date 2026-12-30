@@ -341,17 +341,26 @@ describe('helper release manifest', () => {
     )
   })
 
-  it('ships v0.2.7 placeholder digests awaiting the Stage 2 backfill', () => {
+  it('ships v0.2.7 digests matching the Release run 52687160913 SHA256SUMS.txt', () => {
     expect(HELPER_VERSION).toBe('0.2.7')
-    expect(HELPER_SHA256['0.2.7']).toEqual({
-      'win32-x64': '',
-      'darwin-arm64': '',
-      'darwin-x64': ''
-    })
+    const expected = {
+      'win32-x64': '2e3bdd67f5a0dfca05241969ecedf3883340a06375000edb8f7a66f1e7663d72',
+      'darwin-arm64': 'e1f08b61e07d8be80e3176ee5090dfff532e17fb90ec642552aa048db3287af9',
+      'darwin-x64': '120eae84ebec8cde1471cafcec97d72fc2983d6a77fa0b012e580aa1d8e824a5'
+    } as const
     const platforms = ['win32-x64', 'darwin-arm64', 'darwin-x64'] as const
+    const sums = platforms
+      .map((platform) => `${expected[platform]}  ${helperAssetName(platform)}`)
+      .join('\n')
+    const parsed = parseSha256Sums(sums)
+    expect(HELPER_SHA256['0.2.7']).toEqual(expected)
     for (const platform of platforms) {
-      expect(digestFor('0.2.7', platform)).toBeNull()
-      expect(isDigestReady('0.2.7', platform)).toBe(false)
+      const digest = parsed[helperAssetName(platform)]
+      expect(digest).toBe(expected[platform])
+      expect(digest).toMatch(/^[0-9a-f]{64}$/)
+      expect(HELPER_SHA256['0.2.7']?.[platform]).toBe(digest)
+      expect(digestFor('0.2.7', platform)).toBe(digest)
+      expect(isDigestReady('0.2.7', platform)).toBe(true)
     }
     expect(helperDownloadUrl(HELPER_VERSION, 'win32-x64')).toBe(
       'https://github.com/williamscohen/orca-agent-island/releases/download/v0.2.7/orca-agent-island-helper-win32-x64.exe'
